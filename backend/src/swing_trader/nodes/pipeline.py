@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from .errors import PipelineValidationError
+from .registry import get_node_class
 
 
 class NodeSpec(BaseModel):
@@ -27,7 +31,64 @@ class PipelineResult(BaseModel):
 
 
 class Pipeline:
-    """다음 Task에서 검증·실행 로직 추가."""
-
     def __init__(self, spec: PipelineSpec):
         self.spec = spec
+        self._adjacency: dict[str, list[str]] = defaultdict(list)
+        self._reverse_adjacency: dict[str, list[str]] = defaultdict(list)
+        self._instances: dict = {}  # node_id -> Node instance
+        self._topological_order: list[str] = []
+        self._validate()
+
+    def _validate(self) -> None:
+        node_ids_list = [n.id for n in self.spec.nodes]
+        node_ids = set(node_ids_list)
+
+        if len(node_ids) != len(node_ids_list):
+            raise PipelineValidationError("Duplicate node id")
+
+        for edge in self.spec.edges:
+            if edge.source not in node_ids:
+                raise PipelineValidationError(f"Edge source not found: {edge.source}")
+            if edge.target not in node_ids:
+                raise PipelineValidationError(f"Edge target not found: {edge.target}")
+
+        for edge in self.spec.edges:
+            self._adjacency[edge.source].append(edge.target)
+            self._reverse_adjacency[edge.target].append(edge.source)
+
+        for target_id, sources in self._reverse_adjacency.items():
+            if len(sources) > 1:
+                raise PipelineValidationError(
+                    f"Node {target_id} has {len(sources)} inputs; "
+                    f"MVP 0 supports single input only"
+                )
+
+        for node_spec in self.spec.nodes:
+            try:
+                cls = get_node_class(node_spec.type)
+            except KeyError as e:
+                raise PipelineValidationError(f"Unknown node type: {node_spec.type}") from e
+            try:
+                params = cls.Params(**node_spec.params)
+            except Exception as e:
+                raise PipelineValidationError(
+                    f"Invalid params for node {node_spec.id} ({node_spec.type}): {e}"
+                ) from e
+            self._instances[node_spec.id] = cls(params)
+
+        self._topological_order = self._topological_sort(node_ids)
+
+    def _topological_sort(self, node_ids: set[str]) -> list[str]:
+        in_degree = {nid: len(self._reverse_adjacency[nid]) for nid in node_ids}
+        queue = deque(sorted([nid for nid, deg in in_degree.items() if deg == 0]))
+        order: list[str] = []
+        while queue:
+            nid = queue.popleft()
+            order.append(nid)
+            for next_id in sorted(self._adjacency[nid]):
+                in_degree[next_id] -= 1
+                if in_degree[next_id] == 0:
+                    queue.append(next_id)
+        if len(order) != len(node_ids):
+            raise PipelineValidationError("Cycle detected in pipeline graph")
+        return order
