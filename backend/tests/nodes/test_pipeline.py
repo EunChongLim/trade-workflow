@@ -1,6 +1,6 @@
 import pytest
 
-from swing_trader.nodes.errors import PipelineValidationError
+from swing_trader.nodes.errors import NodeExecutionError, PipelineValidationError
 from swing_trader.nodes.pipeline import (
     EdgeSpec,
     NodeSpec,
@@ -182,3 +182,93 @@ def test_validation_valid_linear_pipeline_succeeds():
     )
     # 예외 발생 안 함
     Pipeline(spec)
+
+
+def test_run_linear_pipeline_propagates_dataframe():
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="n1", type="dummy_source"),
+            NodeSpec(id="n2", type="dummy_add_column", params={"column": "tagged", "value": 7}),
+            NodeSpec(id="n3", type="dummy_output"),
+        ],
+        edges=[
+            EdgeSpec(source="n1", target="n2"),
+            EdgeSpec(source="n2", target="n3"),
+        ],
+    )
+    result = Pipeline(spec).run()
+
+    assert set(result.node_results.keys()) == {"n1", "n2", "n3"}
+    assert result.terminal_node_ids == ["n3"]
+
+    n1_rows = result.node_results["n1"]
+    assert len(n1_rows) == 3
+    assert "tagged" not in n1_rows[0]
+
+    n2_rows = result.node_results["n2"]
+    assert all(row["tagged"] == 7 for row in n2_rows)
+
+    n3_rows = result.node_results["n3"]
+    assert all(row["tagged"] == 7 for row in n3_rows)
+
+
+def test_run_branch_pipeline_has_two_terminals():
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="left", type="dummy_output"),
+            NodeSpec(id="mid", type="dummy_add_column"),
+            NodeSpec(id="right", type="dummy_output"),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="left"),
+            EdgeSpec(source="src", target="mid"),
+            EdgeSpec(source="mid", target="right"),
+        ],
+    )
+    result = Pipeline(spec).run()
+    assert set(result.terminal_node_ids) == {"left", "right"}
+    # 좌측 분기는 컬럼 추가 안 됨
+    assert "score_dummy" not in result.node_results["left"][0]
+    # 우측 분기는 컬럼 추가됨
+    assert "score_dummy" in result.node_results["right"][0]
+
+
+def test_run_propagates_node_execution_error():
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="n1", type="dummy_source"),
+            NodeSpec(id="n2", type="dummy_failing"),
+        ],
+        edges=[EdgeSpec(source="n1", target="n2")],
+    )
+    with pytest.raises(NodeExecutionError) as exc_info:
+        Pipeline(spec).run()
+
+    err = exc_info.value
+    assert err.node_id == "n2"
+    assert err.node_type == "dummy_failing"
+    assert isinstance(err.cause, RuntimeError)
+    assert "boom" in str(err.cause)
+
+
+def test_run_filter_drops_rows():
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="n1", type="dummy_source"),
+            NodeSpec(id="n2", type="dummy_drop_rows", params={"keep_top_n": 1}),
+            NodeSpec(id="n3", type="dummy_output"),
+        ],
+        edges=[
+            EdgeSpec(source="n1", target="n2"),
+            EdgeSpec(source="n2", target="n3"),
+        ],
+    )
+    result = Pipeline(spec).run()
+    assert len(result.node_results["n1"]) == 3
+    assert len(result.node_results["n2"]) == 1
+    assert len(result.node_results["n3"]) == 1

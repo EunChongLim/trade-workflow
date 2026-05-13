@@ -3,9 +3,10 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from typing import Any
 
+import pandas as pd
 from pydantic import BaseModel, Field
 
-from .errors import PipelineValidationError
+from .errors import NodeExecutionError, PipelineValidationError
 from .registry import get_node_class
 
 
@@ -92,3 +93,33 @@ class Pipeline:
         if len(order) != len(node_ids):
             raise PipelineValidationError("Cycle detected in pipeline graph")
         return order
+
+    def run(self) -> PipelineResult:
+        results: dict[str, pd.DataFrame] = {}
+
+        for nid in self._topological_order:
+            node = self._instances[nid]
+            incoming = self._reverse_adjacency[nid]
+            if len(incoming) == 0:
+                df_in: pd.DataFrame | None = None
+            else:
+                df_in = results[incoming[0]]
+
+            try:
+                df_out = node.run(df_in)
+            except Exception as e:
+                raise NodeExecutionError(
+                    node_id=nid,
+                    node_type=node.type_name,
+                    cause=e,
+                ) from e
+
+            results[nid] = df_out
+
+        terminal_ids = [nid for nid in self._topological_order if not self._adjacency[nid]]
+        return PipelineResult(
+            node_results={
+                nid: df.to_dict(orient="records") for nid, df in results.items()
+            },
+            terminal_node_ids=terminal_ids,
+        )
