@@ -1,0 +1,14 @@
+{
+  "name": "swing-trader",
+  "private": true,
+  "version": "0.0.0",
+  "description": "swing-trader dev orchestrator (backend + frontend)",
+  "scripts": {
+    "dev": "concurrently -n backend,frontend -c blue,green \"pnpm run dev:backend\" \"pnpm run dev:frontend\"",
+    "dev:backend": "cd backend && uv run uvicorn swing_trader.main:app --reload --port 8000",
+    "dev:frontend": "cd frontend && pnpm dev"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}
