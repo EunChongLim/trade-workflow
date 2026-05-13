@@ -60,8 +60,7 @@ class Pipeline:
         for target_id, sources in self._reverse_adjacency.items():
             if len(sources) > 1:
                 raise PipelineValidationError(
-                    f"Node {target_id} has {len(sources)} inputs; "
-                    f"MVP 0 supports single input only"
+                    f"Node {target_id} has {len(sources)} inputs; MVP 0 supports single input only"
                 )
 
         for node_spec in self.spec.nodes:
@@ -118,8 +117,6 @@ class Pipeline:
 
         terminal_ids = [nid for nid in self._topological_order if not self._adjacency[nid]]
         return PipelineResult(
-            node_results={
-                nid: df.to_dict(orient="records") for nid, df in results.items()
-            },
+            node_results={nid: df.to_dict(orient="records") for nid, df in results.items()},
             terminal_node_ids=terminal_ids,
         )
