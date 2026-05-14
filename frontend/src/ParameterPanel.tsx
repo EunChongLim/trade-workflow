@@ -2,7 +2,7 @@ import type { ChangeEvent } from "react";
 
 import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
-import type { JsonSchema, JsonSchemaProperty, NodeMeta } from "./types";
+import type { JsonSchemaProperty, NodeMeta } from "./types";
 
 export interface ParameterPanelProps {
   library: NodeMeta[];
@@ -119,14 +119,3 @@ function ParamField({
   );
 }
 
-export function defaultParamsFromSchema(
-  schema: JsonSchema,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, prop] of Object.entries(schema.properties ?? {})) {
-    if (prop.default !== undefined) {
-      out[key] = prop.default;
-    }
-  }
-  return out;
-}

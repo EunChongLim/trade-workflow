@@ -3,7 +3,6 @@ import {
   ReactFlow,
   Background,
   Controls,
-  addEdge,
   useReactFlow,
   type Connection,
   type Edge,
@@ -16,7 +15,7 @@ import {
 
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
 import { NODE_MIME } from "./LibraryPanel";
-import { defaultParamsFromSchema } from "./ParameterPanel";
+import { defaultParamsFromSchema } from "./schema-utils";
 import type { NodeMeta } from "./types";
 
 export interface PipelineCanvasProps {
@@ -130,5 +129,3 @@ export function PipelineCanvas({
   );
 }
 
-// Pipeline 그래프 → 백엔드 PipelineSpec 변환
-export { addEdge };

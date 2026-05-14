@@ -1,0 +1,73 @@
+.message {
+  color: #8e8e93;
+  font-size: 13px;
+  padding: 12px;
+}
+
+.error {
+  color: #ff3b30;
+  background: #ffebee;
+  border-radius: 6px;
+  margin: 8px 12px;
+  padding: 10px;
+  white-space: pre-wrap;
+}
+
+.section {
+  padding: 8px 12px;
+  border-bottom: 1px solid #e5e5e7;
+}
+
+.section:last-child {
+  border-bottom: none;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.nodeId {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1a1a1a;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.rowCount {
+  font-size: 11px;
+  color: #8e8e93;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 600;
+  color: #6e6e73;
+  padding: 4px 6px;
+  border-bottom: 1px solid #e5e5e7;
+  background: #f8f8fa;
+  position: sticky;
+  top: 0;
+}
+
+.table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #f0f0f2;
+  color: #1a1a1a;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
+}

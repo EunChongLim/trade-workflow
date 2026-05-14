@@ -72,9 +72,33 @@
   grid-area: sidebar;
   border-left: 1px solid #e5e5e7;
   background: #ffffff;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.sidebarSection {
+  flex: 1 1 0;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.sidebarSection + .sidebarSection {
+  border-top: 1px solid #e5e5e7;
+}
+
+.sidebarHeading {
+  position: sticky;
+  top: 0;
+  background: #ffffff;
+  padding: 12px 12px 4px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #6e6e73;
+  border-bottom: 1px solid #f0f0f2;
+  z-index: 1;
 }
 
 .sectionTitle {

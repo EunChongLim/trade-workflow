@@ -12,12 +12,14 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
-import { getNodes } from "./api";
+import { ApiCallError, getNodes, runPipeline } from "./api";
 import type { CanvasNodeData } from "./CanvasNode";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas } from "./PipelineCanvas";
-import type { NodeMeta } from "./types";
+import { ResultPanel } from "./ResultPanel";
+import { buildPipelineSpec } from "./pipeline-spec";
+import type { NodeMeta, PipelineResult } from "./types";
 
 export default function App() {
   const [library, setLibrary] = useState<NodeMeta[]>([]);
@@ -25,6 +27,10 @@ export default function App() {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const [running, setRunning] = useState(false);
+  const [runResult, setRunResult] = useState<PipelineResult | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
 
   useEffect(() => {
     getNodes()
@@ -74,13 +80,41 @@ export default function App() {
     return node ? (node.data as CanvasNodeData) : null;
   }, [nodes, selectedId]);
 
+  const onRun = useCallback(async () => {
+    setRunning(true);
+    setRunError(null);
+    try {
+      const spec = buildPipelineSpec(nodes, edges);
+      const result = await runPipeline(spec);
+      setRunResult(result);
+    } catch (e) {
+      if (e instanceof ApiCallError) {
+        const node_id = e.payload.node_id ? ` [${e.payload.node_id}]` : "";
+        setRunError(`(${e.status})${node_id} ${e.payload.detail}`);
+      } else if (e instanceof Error) {
+        setRunError(e.message);
+      } else {
+        setRunError(String(e));
+      }
+      setRunResult(null);
+    } finally {
+      setRunning(false);
+    }
+  }, [nodes, edges]);
+
+  const canRun = nodes.length > 0 && !running;
+
   return (
     <div className={styles.layout}>
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
         <div className={styles.headerActions}>
-          <button className={styles.runButton} disabled>
-            실행
+          <button
+            className={styles.runButton}
+            onClick={onRun}
+            disabled={!canRun}
+          >
+            {running ? "실행 중..." : "실행"}
           </button>
         </div>
       </header>
@@ -112,12 +146,23 @@ export default function App() {
       </main>
 
       <aside className={styles.sidebar}>
-        <ParameterPanel
-          library={library}
-          selectedNodeId={selectedId}
-          selectedData={selectedData}
-          onParamChange={onParamChange}
-        />
+        <div className={styles.sidebarSection}>
+          <h2 className={styles.sidebarHeading}>파라미터</h2>
+          <ParameterPanel
+            library={library}
+            selectedNodeId={selectedId}
+            selectedData={selectedData}
+            onParamChange={onParamChange}
+          />
+        </div>
+        <div className={styles.sidebarSection}>
+          <h2 className={styles.sidebarHeading}>결과</h2>
+          <ResultPanel
+            result={runResult}
+            error={runError}
+            running={running}
+          />
+        </div>
       </aside>
     </div>
   );
