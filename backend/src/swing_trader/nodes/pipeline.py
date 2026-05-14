@@ -57,12 +57,6 @@ class Pipeline:
             self._adjacency[edge.source].append(edge.target)
             self._reverse_adjacency[edge.target].append(edge.source)
 
-        for target_id, sources in self._reverse_adjacency.items():
-            if len(sources) > 1:
-                raise PipelineValidationError(
-                    f"Node {target_id} has {len(sources)} inputs; MVP 0 supports single input only"
-                )
-
         for node_spec in self.spec.nodes:
             try:
                 cls = get_node_class(node_spec.type)
@@ -74,6 +68,17 @@ class Pipeline:
                 raise PipelineValidationError(
                     f"Invalid params for node {node_spec.id} ({node_spec.type}): {e}"
                 ) from e
+            incoming_count = len(self._reverse_adjacency[node_spec.id])
+            if incoming_count < cls.min_inputs:
+                raise PipelineValidationError(
+                    f"Node {node_spec.id} ({node_spec.type}) needs at least "
+                    f"{cls.min_inputs} inputs, got {incoming_count}"
+                )
+            if cls.max_inputs is not None and incoming_count > cls.max_inputs:
+                raise PipelineValidationError(
+                    f"Node {node_spec.id} ({node_spec.type}) accepts at most "
+                    f"{cls.max_inputs} inputs, got {incoming_count}"
+                )
             self._instances[node_spec.id] = cls(params)
 
         self._topological_order = self._topological_sort(node_ids)

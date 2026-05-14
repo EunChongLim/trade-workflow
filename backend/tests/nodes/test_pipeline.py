@@ -12,6 +12,7 @@ from swing_trader.nodes.registry import register_node
 
 from ._dummies import (
     DummyAddColumn,
+    DummyCombine,
     DummyDropRows,
     DummyFailing,
     DummyOutput,
@@ -24,6 +25,7 @@ def _register_basic_dummies():
     register_node(DummyAddColumn)
     register_node(DummyDropRows)
     register_node(DummyOutput)
+    register_node(DummyCombine)
     register_node(DummyFailing)
 
 
@@ -134,7 +136,8 @@ def test_validation_invalid_params():
         Pipeline(spec)
 
 
-def test_validation_multiple_inputs_rejected():
+def test_validation_output_rejects_two_inputs():
+    # Output 노드는 max_inputs=1; 두 source가 연결되면 검증 단계 실패
     _register_basic_dummies()
     spec = PipelineSpec(
         nodes=[
@@ -147,8 +150,66 @@ def test_validation_multiple_inputs_rejected():
             EdgeSpec(source="b", target="c"),
         ],
     )
-    with pytest.raises(PipelineValidationError, match="single input"):
+    with pytest.raises(PipelineValidationError, match="at most 1"):
         Pipeline(spec)
+
+
+def test_validation_source_rejects_incoming_edges():
+    # Source 노드는 min/max_inputs=0; incoming edge 있으면 실패
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="a", type="dummy_source"),
+            NodeSpec(id="b", type="dummy_source"),
+        ],
+        edges=[EdgeSpec(source="a", target="b")],
+    )
+    with pytest.raises(PipelineValidationError, match="at most 0"):
+        Pipeline(spec)
+
+
+def test_validation_filter_rejects_zero_inputs():
+    # Filter 노드는 min_inputs=1; incoming 없으면 실패
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[NodeSpec(id="n", type="dummy_drop_rows")],
+        edges=[],
+    )
+    with pytest.raises(PipelineValidationError, match="at least 1"):
+        Pipeline(spec)
+
+
+def test_validation_combine_rejects_single_input():
+    # Combine 노드는 min_inputs=2; incoming 1개면 실패
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="cmb", type="dummy_combine"),
+        ],
+        edges=[EdgeSpec(source="src", target="cmb")],
+    )
+    with pytest.raises(PipelineValidationError, match="at least 2"):
+        Pipeline(spec)
+
+
+def test_validation_combine_pipeline_succeeds():
+    # 두 source → 한 combine → output. multi-input 그래프 검증 통과.
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="a", type="dummy_source"),
+            NodeSpec(id="b", type="dummy_source"),
+            NodeSpec(id="cmb", type="dummy_combine"),
+            NodeSpec(id="out", type="dummy_output"),
+        ],
+        edges=[
+            EdgeSpec(source="a", target="cmb"),
+            EdgeSpec(source="b", target="cmb"),
+            EdgeSpec(source="cmb", target="out"),
+        ],
+    )
+    Pipeline(spec)  # 예외 없음
 
 
 def test_validation_cycle_detected():
@@ -272,3 +333,22 @@ def test_run_filter_drops_rows():
     assert len(result.node_results["n1"]) == 3
     assert len(result.node_results["n2"]) == 1
     assert len(result.node_results["n3"]) == 1
+
+
+def test_run_combine_pipeline_merges_two_inputs():
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="a", type="dummy_source"),
+            NodeSpec(id="b", type="dummy_source"),
+            NodeSpec(id="cmb", type="dummy_combine"),
+        ],
+        edges=[
+            EdgeSpec(source="a", target="cmb"),
+            EdgeSpec(source="b", target="cmb"),
+        ],
+    )
+    result = Pipeline(spec).run()
+    # 두 source가 각자 3개 행 → concat 결과 6개
+    assert len(result.node_results["cmb"]) == 6
+    assert result.terminal_node_ids == ["cmb"]
