@@ -7,6 +7,8 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pandas>=2.2",
+    "pykrx>=1.0.51",
+    "setuptools<81",
 ]
 
 [dependency-groups]
