@@ -3,16 +3,24 @@
 
 def test_public_api_imports():
     from swing_trader.nodes import (
+        CombineNode,
         EdgeSpec,
+        FilterNode,
+        MetaNode,
         Node,
         NodeCategory,
+        NodeContractError,
         NodeExecutionError,
         NodeSpec,
+        OutputNode,
         ParamsBase,
         Pipeline,
         PipelineResult,
         PipelineSpec,
         PipelineValidationError,
+        RegularNode,
+        ScoreNode,
+        SourceNode,
         clear_registry,
         get_node_class,
         list_nodes,
@@ -29,8 +37,18 @@ def test_public_api_imports():
     assert NodeCategory.FILTER.value == "filter"
     assert issubclass(PipelineValidationError, Exception)
     assert issubclass(NodeExecutionError, Exception)
+    assert issubclass(NodeContractError, Exception)
     assert hasattr(ParamsBase, "model_config")
     assert hasattr(NodeSpec, "model_fields")
     assert hasattr(EdgeSpec, "model_fields")
     assert hasattr(PipelineSpec, "model_fields")
     assert hasattr(PipelineResult, "model_fields")
+
+    # 카테고리 베이스 관계
+    assert issubclass(RegularNode, Node)
+    assert issubclass(MetaNode, Node)
+    assert issubclass(SourceNode, RegularNode)
+    assert issubclass(FilterNode, RegularNode)
+    assert issubclass(ScoreNode, RegularNode)
+    assert issubclass(CombineNode, RegularNode)
+    assert issubclass(OutputNode, RegularNode)
