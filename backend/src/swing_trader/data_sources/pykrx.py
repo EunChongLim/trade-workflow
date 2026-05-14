@@ -35,9 +35,22 @@ def _normalize_ohlcv_frame(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
 
 
 class PyKrxDataSource(DataSource):
-    """pykrx (KRX 공식 무료) 기반 데이터 소스. MVP 0 ~ MVP 1 용."""
+    """pykrx (KRX 공식 무료) 기반 데이터 소스. MVP 0 ~ MVP 1 용.
+
+    인스턴스 단위 메모리 캐시: 같은 인스턴스를 통해 동일 인자로 호출하면
+    pykrx 외부 호출을 한 번만 한다. Pipeline 1회 실행 단위로 인스턴스를
+    공유하면 노드 간 중복 fetch가 방지된다. (MVP 2에서 SQLite/Parquet
+    캐시로 교체될 두 번째 adapter.)
+    """
+
+    def __init__(self) -> None:
+        self._kospi200_cache: dict[date | None, pd.DataFrame] = {}
+        self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+        if reference_date in self._kospi200_cache:
+            return self._kospi200_cache[reference_date]
+
         query = f"get_kospi200(reference_date={reference_date!r})"
         try:
             tickers = stock.get_index_portfolio_deposit_file(
@@ -50,7 +63,10 @@ class PyKrxDataSource(DataSource):
             ]
         except Exception as e:
             raise DataSourceError(source="pykrx", query=query, cause=e) from e
-        return pd.DataFrame(rows, columns=["ticker", "name"])
+
+        df = pd.DataFrame(rows, columns=["ticker", "name"])
+        self._kospi200_cache[reference_date] = df
+        return df
 
     def get_ohlcv(
         self, tickers: list[str], start: date, end: date
@@ -62,14 +78,21 @@ class PyKrxDataSource(DataSource):
         query = (
             f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
         )
-        try:
-            frames = [
-                _normalize_ohlcv_frame(
+
+        frames: list[pd.DataFrame] = []
+        for ticker in tickers:
+            key = (ticker, start, end)
+            cached = self._ohlcv_cache.get(key)
+            if cached is not None:
+                frames.append(cached)
+                continue
+            try:
+                normalized = _normalize_ohlcv_frame(
                     stock.get_market_ohlcv_by_date(fromdate, todate, ticker),
                     ticker,
                 )
-                for ticker in tickers
-            ]
-        except Exception as e:
-            raise DataSourceError(source="pykrx", query=query, cause=e) from e
+            except Exception as e:
+                raise DataSourceError(source="pykrx", query=query, cause=e) from e
+            self._ohlcv_cache[key] = normalized
+            frames.append(normalized)
         return pd.concat(frames, ignore_index=True)

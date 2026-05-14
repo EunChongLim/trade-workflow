@@ -182,3 +182,80 @@ def test_get_ohlcv_wraps_pykrx_error(monkeypatch):
     assert exc_info.value.source == "pykrx"
     assert "get_ohlcv" in exc_info.value.query
     assert isinstance(exc_info.value.cause, RuntimeError)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 메모리 캐시 (인스턴스 단위)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_get_kospi200_caches_per_reference_date(monkeypatch):
+    from pykrx import stock
+
+    call_count = {"index": 0, "name": 0}
+
+    def fake_index(ticker, date=None, alternative=False):
+        call_count["index"] += 1
+        return ["005930"]
+
+    def fake_name(ticker):
+        call_count["name"] += 1
+        return "삼성전자"
+
+    monkeypatch.setattr(stock, "get_index_portfolio_deposit_file", fake_index)
+    monkeypatch.setattr(stock, "get_market_ticker_name", fake_name)
+
+    ds = PyKrxDataSource()
+    ds.get_kospi200()
+    ds.get_kospi200()  # 같은 reference_date → cache hit
+    assert call_count["index"] == 1
+    assert call_count["name"] == 1
+
+    # 다른 reference_date는 분리되어 캐싱
+    ds.get_kospi200(reference_date=date(2026, 3, 14))
+    assert call_count["index"] == 2
+
+
+def test_get_ohlcv_caches_per_ticker(monkeypatch):
+    from pykrx import stock
+
+    captured: list[str] = []
+
+    def fake_ohlcv(fromdate, todate, ticker, **kwargs):
+        captured.append(ticker)
+        return _pykrx_ohlcv_frame(
+            ["2026-05-01"],
+            [(1.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0)],
+        )
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", fake_ohlcv)
+
+    ds = PyKrxDataSource()
+    start = date(2026, 5, 1)
+    end = date(2026, 5, 1)
+    ds.get_ohlcv(["005930", "000660"], start, end)
+    ds.get_ohlcv(["000660", "035420"], start, end)  # 000660은 cache hit
+
+    # 005930(1회) + 000660(1회) + 035420(1회) = 3
+    assert captured == ["005930", "000660", "035420"]
+
+
+def test_get_ohlcv_cache_key_includes_date_range(monkeypatch):
+    from pykrx import stock
+
+    captured: list[tuple] = []
+
+    def fake_ohlcv(fromdate, todate, ticker, **kwargs):
+        captured.append((ticker, fromdate, todate))
+        return _pykrx_ohlcv_frame(
+            ["2026-05-01"],
+            [(1.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0)],
+        )
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", fake_ohlcv)
+
+    ds = PyKrxDataSource()
+    ds.get_ohlcv(["005930"], date(2026, 5, 1), date(2026, 5, 1))
+    ds.get_ohlcv(["005930"], date(2026, 5, 2), date(2026, 5, 2))  # 다른 범위 → 재호출
+
+    assert len(captured) == 2
