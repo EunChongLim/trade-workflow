@@ -1,34 +1,38 @@
-import { useEffect, useState } from "react";
+import { ReactFlow, Background, Controls } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
 
-type HealthStatus = "loading" | "ok" | "error";
+import styles from "./App.module.css";
 
 export default function App() {
-  const [status, setStatus] = useState<HealthStatus>("loading");
-  const [detail, setDetail] = useState<string>("");
-
-  useEffect(() => {
-    fetch("/api/health")
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        setStatus("ok");
-        setDetail(JSON.stringify(data));
-      })
-      .catch((err) => {
-        setStatus("error");
-        setDetail(String(err));
-      });
-  }, []);
-
   return (
-    <main style={{ fontFamily: "sans-serif", padding: 24 }}>
-      <h1>swing-trader</h1>
-      <p>
-        백엔드 헬스체크: <strong>{status}</strong>
-      </p>
-      <pre>{detail}</pre>
-    </main>
+    <div className={styles.layout}>
+      <header className={styles.header}>
+        <h1 className={styles.title}>swing-trader</h1>
+        <div className={styles.headerActions}>
+          <button className={styles.runButton} disabled>
+            실행
+          </button>
+        </div>
+      </header>
+
+      <aside className={styles.library}>
+        <h2 className={styles.sectionTitle}>노드 라이브러리</h2>
+        <p className={styles.emptyState}>(다음 슬라이스에서 채움)</p>
+      </aside>
+
+      <main className={styles.canvas}>
+        <ReactFlow nodes={[]} edges={[]} fitView>
+          <Background />
+          <Controls />
+        </ReactFlow>
+      </main>
+
+      <aside className={styles.sidebar}>
+        <div style={{ padding: 12 }}>
+          <h2 className={styles.sectionTitle}>파라미터</h2>
+          <p className={styles.emptyState}>노드를 선택하세요</p>
+        </div>
+      </aside>
+    </div>
   );
 }
