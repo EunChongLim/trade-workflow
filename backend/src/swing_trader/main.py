@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
 from .data_sources import PyKrxDataSource
@@ -28,6 +29,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+register_exception_handlers(app)
 app.include_router(nodes_router)
 app.include_router(pipeline_router)
 
