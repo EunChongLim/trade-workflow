@@ -9,6 +9,7 @@ from swing_trader.nodes.base import (
     NodeCategory,
     ParamsBase,
     RegularNode,
+    ScoreNode,
     SourceNode,
 )
 from swing_trader.nodes.errors import NodeContractError
@@ -177,3 +178,53 @@ def test_filter_node_rejects_column_set_change():
     node_drop = _make_filter_node(lambda df: df.drop(columns=["name"]))
     with pytest.raises(NodeContractError, match="columns"):
         node_drop.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])
+
+
+# ─────────────────────────────────────────────────────────────────────
+# ScoreNode
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _make_score_node(score_impl):
+    class MyScore(ScoreNode):
+        type_name = "my_score"
+        display_name = "My Score"
+
+        def _score(self, df: pd.DataFrame) -> pd.DataFrame:
+            return score_impl(df)
+
+    return MyScore(ParamsBase())
+
+
+def test_score_node_fixes_category_and_arity():
+    assert ScoreNode.category == NodeCategory.SCORE
+    assert ScoreNode.min_inputs == 1
+    assert ScoreNode.max_inputs == 1
+
+
+def test_score_node_run_invokes_score_hook_and_keeps_row_count():
+    node = _make_score_node(lambda df: df.assign(score_volume=87.5))
+    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])])
+    assert list(out["ticker"]) == ["005930", "000660"]
+    assert list(out["score_volume"]) == [87.5, 87.5]
+
+
+def test_score_node_rejects_wrong_arity():
+    node = _make_score_node(lambda df: df)
+    with pytest.raises(NodeContractError, match="1 input"):
+        node.run([])
+
+
+def test_score_node_rejects_row_count_change():
+    node = _make_score_node(lambda df: df.head(0))  # 행 줄임
+    with pytest.raises(NodeContractError, match="row count"):
+        node.run([pd.DataFrame([{"ticker": "005930"}])])
+
+
+def test_score_node_rejects_dropping_input_columns():
+    # Score는 입력 컬럼을 잃을 수 없음
+    node = _make_score_node(
+        lambda df: df[["ticker"]].assign(score_x=1.0)  # name 컬럼 누락
+    )
+    with pytest.raises(NodeContractError, match="columns"):
+        node.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])

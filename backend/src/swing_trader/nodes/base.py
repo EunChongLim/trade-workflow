@@ -128,3 +128,44 @@ class FilterNode(RegularNode, ABC):
 
     @abstractmethod
     def _filter(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+
+class ScoreNode(RegularNode, ABC):
+    """Score 카테고리 — 행 수 그대로, 입력 컬럼 보존 + 점수 컬럼 추가."""
+
+    category: ClassVar[NodeCategory] = NodeCategory.SCORE
+    min_inputs: ClassVar[int] = 1
+    max_inputs: ClassVar[int | None] = 1
+
+    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        if len(inputs) != 1:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Score node expects 1 input, got {len(inputs)}",
+            )
+        df_in = inputs[0]
+        _require_ticker_column(df_in, type_name=self.type_name, role="input")
+        df_out = self._score(df_in)
+        _require_ticker_column(df_out, type_name=self.type_name, role="output")
+        if len(df_out) != len(df_in):
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    f"Score node must preserve row count: "
+                    f"in={len(df_in)} out={len(df_out)}"
+                ),
+            )
+        in_cols = set(df_in.columns)
+        out_cols = set(df_out.columns)
+        missing = in_cols - out_cols
+        if missing:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    f"Score node must keep input columns; missing={sorted(missing)}"
+                ),
+            )
+        return df_out
+
+    @abstractmethod
+    def _score(self, df: pd.DataFrame) -> pd.DataFrame: ...
