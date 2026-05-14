@@ -2,6 +2,7 @@
 
 from .base import (
     CombineNode,
+    ExecutionContext,
     FilterNode,
     MetaNode,
     Node,
@@ -25,6 +26,7 @@ from .registry import clear_registry, get_node_class, list_nodes, register_node
 __all__ = [
     "CombineNode",
     "EdgeSpec",
+    "ExecutionContext",
     "FilterNode",
     "MetaNode",
     "Node",

@@ -350,9 +350,7 @@ def test_run_propagates_contract_error_with_node_id():
         display_name = "Bad Filter"
         Params = ParamsBase
 
-        def _filter(
-            self, df: pd.DataFrame, context: ExecutionContext
-        ) -> pd.DataFrame:
+        def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
             # 행을 늘림 → FilterNode invariant 위반
             return pd.concat([df, df], ignore_index=True)
 

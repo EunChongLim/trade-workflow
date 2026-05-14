@@ -5,6 +5,7 @@ def test_public_api_imports():
     from swing_trader.nodes import (
         CombineNode,
         EdgeSpec,
+        ExecutionContext,
         FilterNode,
         MetaNode,
         Node,
@@ -52,3 +53,6 @@ def test_public_api_imports():
     assert issubclass(ScoreNode, RegularNode)
     assert issubclass(CombineNode, RegularNode)
     assert issubclass(OutputNode, RegularNode)
+
+    # ExecutionContext는 dataclass — 기본 인스턴스화 가능
+    assert ExecutionContext().data_source is None

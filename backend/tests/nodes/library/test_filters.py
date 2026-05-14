@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from swing_trader.data_sources import DataSource
-from swing_trader.nodes.base import ExecutionContext, NodeCategory, ParamsBase
+from swing_trader.nodes.base import ExecutionContext, NodeCategory
 from swing_trader.nodes.library import filters as filters_module
 from swing_trader.nodes.library.filters import BoxBreakoutFilterNode
 
@@ -22,25 +22,29 @@ class _FakeDataSource(DataSource):
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
-    def get_ohlcv(
-        self, tickers: list[str], start: date, end: date
-    ) -> pd.DataFrame:
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         self.calls.append((list(tickers), start, end))
         return self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
 
 
-def _ohlcv_rows(ticker: str, dates: list[str], closes: list[float], highs: list[float], lows: list[float]) -> list[dict]:
+def _ohlcv_rows(
+    ticker: str,
+    dates: list[str],
+    closes: list[float],
+    highs: list[float],
+    lows: list[float],
+) -> list[dict]:
     return [
         {
             "ticker": ticker,
             "date": pd.Timestamp(d),
             "open": c,
             "high": h,
-            "low": l,
+            "low": low,
             "close": c,
             "volume": 0,
         }
-        for d, c, h, l in zip(dates, closes, highs, lows)
+        for d, c, h, low in zip(dates, closes, highs, lows)
     ]
 
 
@@ -71,9 +75,7 @@ def test_box_breakout_passes_ticker_that_broke_out(fixed_today):
     ctx = ExecutionContext(data_source=fake)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
-    node = BoxBreakoutFilterNode(
-        BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0)
-    )
+    node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
     out = node.run([df_in], ctx)
     assert list(out["ticker"]) == ["005930"]
 
@@ -93,9 +95,7 @@ def test_box_breakout_filters_out_non_breakout(fixed_today):
     ctx = ExecutionContext(data_source=fake)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
-    node = BoxBreakoutFilterNode(
-        BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0)
-    )
+    node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
     out = node.run([df_in], ctx)
     assert len(out) == 0
     assert list(out.columns) == ["ticker", "name"]  # 컬럼 보존
@@ -128,9 +128,7 @@ def test_box_breakout_mixed_tickers(fixed_today):
         ]
     )
 
-    node = BoxBreakoutFilterNode(
-        BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0)
-    )
+    node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
     out = node.run([df_in], ctx)
     assert list(out["ticker"]) == ["005930"]
 
@@ -150,9 +148,7 @@ def test_box_breakout_skips_tickers_with_insufficient_data(fixed_today):
     ctx = ExecutionContext(data_source=fake)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
-    node = BoxBreakoutFilterNode(
-        BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0)
-    )
+    node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
     out = node.run([df_in], ctx)
     assert len(out) == 0
 

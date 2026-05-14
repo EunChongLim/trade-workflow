@@ -75,9 +75,7 @@ class RegularNode(Node, ABC):
     """
 
     @abstractmethod
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame: ...
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame: ...
 
 
 class MetaNode(Node, ABC):
@@ -91,9 +89,7 @@ class SourceNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 0
     max_inputs: ClassVar[int | None] = 0
 
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         if len(inputs) != 0:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -114,9 +110,7 @@ class FilterNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -130,8 +124,7 @@ class FilterNode(RegularNode, ABC):
             raise NodeContractError(
                 type_name=self.type_name,
                 message=(
-                    f"Filter node must not increase row count: "
-                    f"in={len(df_in)} out={len(df_out)}"
+                    f"Filter node must not increase row count: in={len(df_in)} out={len(df_out)}"
                 ),
             )
         in_cols = set(df_in.columns)
@@ -149,9 +142,7 @@ class FilterNode(RegularNode, ABC):
         return df_out
 
     @abstractmethod
-    def _filter(
-        self, df: pd.DataFrame, context: ExecutionContext
-    ) -> pd.DataFrame: ...
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame: ...
 
 
 class ScoreNode(RegularNode, ABC):
@@ -161,9 +152,7 @@ class ScoreNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -176,10 +165,7 @@ class ScoreNode(RegularNode, ABC):
         if len(df_out) != len(df_in):
             raise NodeContractError(
                 type_name=self.type_name,
-                message=(
-                    f"Score node must preserve row count: "
-                    f"in={len(df_in)} out={len(df_out)}"
-                ),
+                message=(f"Score node must preserve row count: in={len(df_in)} out={len(df_out)}"),
             )
         in_cols = set(df_in.columns)
         out_cols = set(df_out.columns)
@@ -192,9 +178,7 @@ class ScoreNode(RegularNode, ABC):
         return df_out
 
     @abstractmethod
-    def _score(
-        self, df: pd.DataFrame, context: ExecutionContext
-    ) -> pd.DataFrame: ...
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame: ...
 
 
 class CombineNode(RegularNode, ABC):
@@ -204,9 +188,7 @@ class CombineNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 2
     max_inputs: ClassVar[int | None] = None  # 무제한
 
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         if len(inputs) < 2:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -219,9 +201,7 @@ class CombineNode(RegularNode, ABC):
         return df_out
 
     @abstractmethod
-    def _combine(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame: ...
+    def _combine(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame: ...
 
 
 class OutputNode(RegularNode, ABC):
@@ -231,9 +211,7 @@ class OutputNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,

@@ -59,9 +59,7 @@ def test_regular_node_subclass_can_be_instantiated_and_run():
         display_name = "Trivial Regular"
         Params = ParamsBase
 
-        def run(
-            self, inputs: list[pd.DataFrame], context: ExecutionContext
-        ) -> pd.DataFrame:
+        def run(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
             return inputs[0] if inputs else pd.DataFrame()
 
     node = TrivialRegular(ParamsBase())
@@ -258,9 +256,7 @@ def _make_combine_node(combine_impl):
         type_name = "my_combine"
         display_name = "My Combine"
 
-        def _combine(
-            self, inputs: list[pd.DataFrame], context: ExecutionContext
-        ) -> pd.DataFrame:
+        def _combine(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
             return combine_impl(inputs)
 
     return MyCombine(ParamsBase())
@@ -367,9 +363,7 @@ def test_output_node_rejects_wrong_arity():
     with pytest.raises(NodeContractError, match="1 input"):
         node.run([], CTX)
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run(
-            [pd.DataFrame([{"ticker": "x"}]), pd.DataFrame([{"ticker": "y"}])], CTX
-        )
+        node.run([pd.DataFrame([{"ticker": "x"}]), pd.DataFrame([{"ticker": "y"}])], CTX)
 
 
 def test_output_node_rejects_missing_ticker():

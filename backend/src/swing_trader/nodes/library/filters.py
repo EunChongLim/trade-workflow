@@ -17,9 +17,7 @@ def _today() -> date:
 
 class BoxBreakoutFilterParams(ParamsBase):
     box_period: int = Field(default=60, ge=2, description="직전 N일 박스권 길이")
-    breakout_pct: float = Field(
-        default=5.0, ge=0, description="박스권 상단 대비 돌파 임계 (%)"
-    )
+    breakout_pct: float = Field(default=5.0, ge=0, description="박스권 상단 대비 돌파 임계 (%)")
 
 
 class BoxBreakoutFilterNode(FilterNode):

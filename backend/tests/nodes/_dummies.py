@@ -76,9 +76,7 @@ class DummyCombine(CombineNode):
     display_name = "Dummy Combine"
     Params = ParamsBase
 
-    def _combine(
-        self, inputs: list[pd.DataFrame], context: ExecutionContext
-    ) -> pd.DataFrame:
+    def _combine(self, inputs: list[pd.DataFrame], context: ExecutionContext) -> pd.DataFrame:
         return pd.concat(inputs, ignore_index=True)
 
 
