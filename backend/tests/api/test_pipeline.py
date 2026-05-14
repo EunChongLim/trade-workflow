@@ -22,9 +22,7 @@ class _FakeDataSource(DataSource):
             ]
         )
 
-    def get_ohlcv(
-        self, tickers: list[str], start: date, end: date
-    ) -> pd.DataFrame:
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         dates = ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
         rows = []
         if "005930" in tickers:
@@ -65,18 +63,14 @@ def fake_data_source():
 
 
 def test_post_pipeline_run_with_empty_spec_returns_empty_result(client):
-    response = client.post(
-        "/pipeline/run", json={"nodes": [], "edges": []}
-    )
+    response = client.post("/pipeline/run", json={"nodes": [], "edges": []})
     assert response.status_code == 200
     data = response.json()
     assert data["node_results"] == {}
     assert data["terminal_node_ids"] == []
 
 
-def test_post_pipeline_run_executes_three_node_scenario(
-    client, fake_data_source, monkeypatch
-):
+def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source, monkeypatch):
     monkeypatch.setattr(filters_module, "_today", lambda: date(2026, 5, 14))
 
     payload = {

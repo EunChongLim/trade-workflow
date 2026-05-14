@@ -197,7 +197,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 0 / 작업 단위 2 (노드 시스템 핵심 추상화)
 - [x] MVP 0 / 작업 단위 3 (데이터 소스 추상화 + pykrx 구현체)
 - [x] MVP 0 / 작업 단위 4 (노드 3개 구현 — KOSPI200 Source / 박스권 돌파 Filter / 결과 리스트 Output)
-- [ ] **다음 작업: MVP 0 / 작업 단위 5 (FastAPI 백엔드 API — `POST /pipeline/run`, `GET /nodes`)**
+- [x] MVP 0 / 작업 단위 5 (FastAPI 백엔드 API — `POST /pipeline/run`, `GET /nodes`)
+- [ ] **다음 작업: MVP 0 / 작업 단위 6 (프론트엔드 노드 캔버스 — React Flow + 라이브러리 패널 + 파라미터 폼 + 실행 버튼 + 결과 리스트)**
 
 ---
 

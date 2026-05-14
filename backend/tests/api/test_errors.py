@@ -90,9 +90,7 @@ def test_node_contract_error_returns_500(client):
         display_name = "Bad Filter"
         Params = ParamsBase
 
-        def _filter(
-            self, df: pd.DataFrame, context: ExecutionContext
-        ) -> pd.DataFrame:
+        def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
             # Filter invariant 위반: 행 늘림
             return pd.concat([df, df], ignore_index=True)
 
