@@ -1,0 +1,52 @@
+.node {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 2px solid #e5e5e7;
+  min-width: 120px;
+  text-align: center;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: border-color 0.1s, box-shadow 0.1s;
+}
+
+.node.selected {
+  border-color: #0a84ff;
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.2);
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.type {
+  font-size: 10px;
+  color: #8e8e93;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.handle {
+  width: 8px !important;
+  height: 8px !important;
+  background: #b0b0b5 !important;
+  border: 2px solid #ffffff !important;
+}
+
+/* 카테고리별 강조 색 */
+.category-source {
+  border-top: 4px solid #34c759;
+}
+.category-filter {
+  border-top: 4px solid #0a84ff;
+}
+.category-score {
+  border-top: 4px solid #af52de;
+}
+.category-combine {
+  border-top: 4px solid #ff9500;
+}
+.category-output {
+  border-top: 4px solid #ff3b30;
+}
