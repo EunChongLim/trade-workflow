@@ -169,3 +169,26 @@ class ScoreNode(RegularNode, ABC):
 
     @abstractmethod
     def _score(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+
+class CombineNode(RegularNode, ABC):
+    """Combine 카테고리 — 두 개 이상 입력을 하나로 합침."""
+
+    category: ClassVar[NodeCategory] = NodeCategory.COMBINE
+    min_inputs: ClassVar[int] = 2
+    max_inputs: ClassVar[int | None] = None  # 무제한
+
+    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        if len(inputs) < 2:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Combine node expects at least 2 inputs, got {len(inputs)}",
+            )
+        for i, df in enumerate(inputs):
+            _require_ticker_column(df, type_name=self.type_name, role=f"input[{i}]")
+        df_out = self._combine(inputs)
+        _require_ticker_column(df_out, type_name=self.type_name, role="output")
+        return df_out
+
+    @abstractmethod
+    def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame: ...

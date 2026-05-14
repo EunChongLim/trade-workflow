@@ -3,6 +3,7 @@ import pytest
 from pydantic import ValidationError
 
 from swing_trader.nodes.base import (
+    CombineNode,
     FilterNode,
     MetaNode,
     Node,
@@ -228,3 +229,76 @@ def test_score_node_rejects_dropping_input_columns():
     )
     with pytest.raises(NodeContractError, match="columns"):
         node.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])
+
+
+# ─────────────────────────────────────────────────────────────────────
+# CombineNode
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _make_combine_node(combine_impl):
+    class MyCombine(CombineNode):
+        type_name = "my_combine"
+        display_name = "My Combine"
+
+        def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+            return combine_impl(inputs)
+
+    return MyCombine(ParamsBase())
+
+
+def test_combine_node_fixes_category_and_arity():
+    assert CombineNode.category == NodeCategory.COMBINE
+    assert CombineNode.min_inputs == 2
+    assert CombineNode.max_inputs is None  # 무제한
+
+
+def test_combine_node_run_invokes_combine_hook():
+    node = _make_combine_node(lambda dfs: pd.concat(dfs, ignore_index=True))
+    out = node.run(
+        [
+            pd.DataFrame([{"ticker": "005930"}]),
+            pd.DataFrame([{"ticker": "000660"}]),
+        ]
+    )
+    assert set(out["ticker"]) == {"005930", "000660"}
+
+
+def test_combine_node_accepts_more_than_two_inputs():
+    node = _make_combine_node(lambda dfs: pd.concat(dfs, ignore_index=True))
+    out = node.run(
+        [
+            pd.DataFrame([{"ticker": "005930"}]),
+            pd.DataFrame([{"ticker": "000660"}]),
+            pd.DataFrame([{"ticker": "035420"}]),
+        ]
+    )
+    assert len(out) == 3
+
+
+def test_combine_node_rejects_fewer_than_two_inputs():
+    node = _make_combine_node(lambda dfs: dfs[0])
+    with pytest.raises(NodeContractError, match="2"):
+        node.run([pd.DataFrame([{"ticker": "005930"}])])
+
+
+def test_combine_node_rejects_missing_ticker_in_any_input():
+    node = _make_combine_node(lambda dfs: pd.concat(dfs, ignore_index=True))
+    with pytest.raises(NodeContractError, match="ticker"):
+        node.run(
+            [
+                pd.DataFrame([{"ticker": "005930"}]),
+                pd.DataFrame([{"name": "삼성"}]),  # ticker 없음
+            ]
+        )
+
+
+def test_combine_node_output_must_have_ticker():
+    node = _make_combine_node(lambda dfs: dfs[0].drop(columns=["ticker"]))
+    with pytest.raises(NodeContractError, match="ticker"):
+        node.run(
+            [
+                pd.DataFrame([{"ticker": "005930"}]),
+                pd.DataFrame([{"ticker": "000660"}]),
+            ]
+        )
