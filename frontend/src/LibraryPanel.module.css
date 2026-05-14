@@ -1,0 +1,70 @@
+.section {
+  margin-bottom: 16px;
+}
+
+.categoryTitle {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #6e6e73;
+  margin: 0 0 6px 0;
+}
+
+.card {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #e5e5e7;
+  cursor: grab;
+  user-select: none;
+  transition: border-color 0.1s, box-shadow 0.1s;
+}
+
+.card:hover {
+  border-color: #0a84ff;
+  box-shadow: 0 1px 3px rgba(10, 132, 255, 0.15);
+}
+
+.card:active {
+  cursor: grabbing;
+}
+
+.cardName {
+  font-size: 13px;
+  font-weight: 500;
+  color: #1a1a1a;
+}
+
+.cardType {
+  font-size: 11px;
+  color: #8e8e93;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+/* 카테고리별 좌측 색상 표시 */
+.category-source {
+  border-left: 3px solid #34c759;
+}
+.category-filter {
+  border-left: 3px solid #0a84ff;
+}
+.category-score {
+  border-left: 3px solid #af52de;
+}
+.category-combine {
+  border-left: 3px solid #ff9500;
+}
+.category-output {
+  border-left: 3px solid #ff3b30;
+}
+
+.error {
+  color: #ff3b30;
+  font-size: 13px;
+  padding: 8px;
+  background: #ffebee;
+  border-radius: 6px;
+}

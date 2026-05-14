@@ -2,6 +2,7 @@ import { ReactFlow, Background, Controls } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
+import { LibraryPanel } from "./LibraryPanel";
 
 export default function App() {
   return (
@@ -17,7 +18,7 @@ export default function App() {
 
       <aside className={styles.library}>
         <h2 className={styles.sectionTitle}>노드 라이브러리</h2>
-        <p className={styles.emptyState}>(다음 슬라이스에서 채움)</p>
+        <LibraryPanel />
       </aside>
 
       <main className={styles.canvas}>
