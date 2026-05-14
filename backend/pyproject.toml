@@ -9,6 +9,7 @@ dependencies = [
     "pandas>=2.2",
     "pykrx>=1.0.51",
     "setuptools<81",
+    "finance-datareader>=0.9.202",
 ]
 
 [dependency-groups]

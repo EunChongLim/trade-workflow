@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
-from .data_sources import PyKrxDataSource
+from .data_sources import FinanceDataReaderDataSource
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 
@@ -15,7 +15,9 @@ from .nodes.registry import clear_registry
 async def lifespan(app: FastAPI):
     clear_registry()
     register_all_nodes()
-    app.state.data_source = PyKrxDataSource()
+    # FinanceDataReader: pykrx의 KRX 호출이 현재 호환성 이슈로 빈 응답을 받기
+    # 때문에 기본 어댑터로 채택. KRX 정상화되면 PyKrxDataSource로 교체 가능.
+    app.state.data_source = FinanceDataReaderDataSource()
     yield
     clear_registry()
 
