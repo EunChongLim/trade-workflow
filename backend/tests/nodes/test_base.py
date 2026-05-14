@@ -8,6 +8,7 @@ from swing_trader.nodes.base import (
     MetaNode,
     Node,
     NodeCategory,
+    OutputNode,
     ParamsBase,
     RegularNode,
     ScoreNode,
@@ -302,3 +303,58 @@ def test_combine_node_output_must_have_ticker():
                 pd.DataFrame([{"ticker": "000660"}]),
             ]
         )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# OutputNode
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_output_node_fixes_category_and_arity():
+    assert OutputNode.category == NodeCategory.OUTPUT
+    assert OutputNode.min_inputs == 1
+    assert OutputNode.max_inputs == 1
+
+
+def test_output_node_returns_input_passthrough_and_calls_emit():
+    emitted: list[pd.DataFrame] = []
+
+    class MyOutput(OutputNode):
+        type_name = "my_output"
+        display_name = "My Output"
+
+        def _emit(self, df: pd.DataFrame) -> None:
+            emitted.append(df)
+
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
+    out = MyOutput(ParamsBase()).run([df_in])
+    assert out is df_in  # passthrough — 새 객체 아닌 동일 객체
+    assert len(emitted) == 1
+    assert emitted[0] is df_in
+
+
+def test_output_node_rejects_wrong_arity():
+    class MyOutput(OutputNode):
+        type_name = "my_output"
+        display_name = "My Output"
+
+        def _emit(self, df: pd.DataFrame) -> None:  # pragma: no cover
+            pass
+
+    node = MyOutput(ParamsBase())
+    with pytest.raises(NodeContractError, match="1 input"):
+        node.run([])
+    with pytest.raises(NodeContractError, match="1 input"):
+        node.run([pd.DataFrame([{"ticker": "x"}]), pd.DataFrame([{"ticker": "y"}])])
+
+
+def test_output_node_rejects_missing_ticker():
+    class MyOutput(OutputNode):
+        type_name = "my_output"
+        display_name = "My Output"
+
+        def _emit(self, df: pd.DataFrame) -> None:  # pragma: no cover
+            pass
+
+    with pytest.raises(NodeContractError, match="ticker"):
+        MyOutput(ParamsBase()).run([pd.DataFrame([{"name": "삼성"}])])

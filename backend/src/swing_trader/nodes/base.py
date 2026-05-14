@@ -192,3 +192,25 @@ class CombineNode(RegularNode, ABC):
 
     @abstractmethod
     def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame: ...
+
+
+class OutputNode(RegularNode, ABC):
+    """Output 카테고리 — 파이프라인 종착점. 외부 효과는 _emit, run은 passthrough."""
+
+    category: ClassVar[NodeCategory] = NodeCategory.OUTPUT
+    min_inputs: ClassVar[int] = 1
+    max_inputs: ClassVar[int | None] = 1
+
+    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        if len(inputs) != 1:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Output node expects 1 input, got {len(inputs)}",
+            )
+        df_in = inputs[0]
+        _require_ticker_column(df_in, type_name=self.type_name, role="input")
+        self._emit(df_in)
+        return df_in
+
+    @abstractmethod
+    def _emit(self, df: pd.DataFrame) -> None: ...
