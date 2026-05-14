@@ -68,16 +68,12 @@ class PyKrxDataSource(DataSource):
         self._kospi200_cache[reference_date] = df
         return df
 
-    def get_ohlcv(
-        self, tickers: list[str], start: date, end: date
-    ) -> pd.DataFrame:
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         if not tickers:
             return pd.DataFrame(columns=_OHLCV_COLUMNS)
         fromdate = _to_yyyymmdd(start)
         todate = _to_yyyymmdd(end)
-        query = (
-            f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
-        )
+        query = f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
 
         frames: list[pd.DataFrame] = []
         for ticker in tickers:

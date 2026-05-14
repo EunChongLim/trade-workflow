@@ -26,9 +26,7 @@ def test_complete_subclass_can_be_instantiated_and_called():
         def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
             return pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
-        def get_ohlcv(
-            self, tickers: list[str], start: date, end: date
-        ) -> pd.DataFrame:
+        def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
             return pd.DataFrame(
                 [
                     {
