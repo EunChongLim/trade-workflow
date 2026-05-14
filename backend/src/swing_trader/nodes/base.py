@@ -85,3 +85,46 @@ class SourceNode(RegularNode, ABC):
 
     @abstractmethod
     def _produce(self) -> pd.DataFrame: ...
+
+
+class FilterNode(RegularNode, ABC):
+    """Filter 카테고리 — 행만 줄이고 컬럼 집합은 보존."""
+
+    category: ClassVar[NodeCategory] = NodeCategory.FILTER
+    min_inputs: ClassVar[int] = 1
+    max_inputs: ClassVar[int | None] = 1
+
+    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        if len(inputs) != 1:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Filter node expects 1 input, got {len(inputs)}",
+            )
+        df_in = inputs[0]
+        _require_ticker_column(df_in, type_name=self.type_name, role="input")
+        df_out = self._filter(df_in)
+        _require_ticker_column(df_out, type_name=self.type_name, role="output")
+        if len(df_out) > len(df_in):
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    f"Filter node must not increase row count: "
+                    f"in={len(df_in)} out={len(df_out)}"
+                ),
+            )
+        in_cols = set(df_in.columns)
+        out_cols = set(df_out.columns)
+        if in_cols != out_cols:
+            added = out_cols - in_cols
+            dropped = in_cols - out_cols
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    f"Filter node must preserve columns: "
+                    f"added={sorted(added)} dropped={sorted(dropped)}"
+                ),
+            )
+        return df_out
+
+    @abstractmethod
+    def _filter(self, df: pd.DataFrame) -> pd.DataFrame: ...

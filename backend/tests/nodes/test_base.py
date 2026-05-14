@@ -3,6 +3,7 @@ import pytest
 from pydantic import ValidationError
 
 from swing_trader.nodes.base import (
+    FilterNode,
     MetaNode,
     Node,
     NodeCategory,
@@ -114,3 +115,65 @@ def test_source_node_output_must_have_ticker_column():
     with pytest.raises(NodeContractError) as exc_info:
         BadSource(ParamsBase()).run([])
     assert "ticker" in exc_info.value.message
+
+
+# ─────────────────────────────────────────────────────────────────────
+# FilterNode
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _make_filter_node(filter_impl):
+    class MyFilter(FilterNode):
+        type_name = "my_filter"
+        display_name = "My Filter"
+
+        def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
+            return filter_impl(df)
+
+    return MyFilter(ParamsBase())
+
+
+def test_filter_node_fixes_category_and_arity():
+    assert FilterNode.category == NodeCategory.FILTER
+    assert FilterNode.min_inputs == 1
+    assert FilterNode.max_inputs == 1
+
+
+def test_filter_node_run_invokes_filter_hook():
+    node = _make_filter_node(lambda df: df.head(1))
+    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])])
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_filter_node_rejects_wrong_arity():
+    node = _make_filter_node(lambda df: df)
+    with pytest.raises(NodeContractError, match="1 input"):
+        node.run([])
+    with pytest.raises(NodeContractError, match="1 input"):
+        node.run([pd.DataFrame([{"ticker": "005930"}]), pd.DataFrame()])
+
+
+def test_filter_node_rejects_missing_ticker_in_input():
+    node = _make_filter_node(lambda df: df)
+    with pytest.raises(NodeContractError, match="ticker"):
+        node.run([pd.DataFrame([{"name": "삼성전자"}])])
+
+
+def test_filter_node_rejects_increased_row_count():
+    # Filter는 행을 늘릴 수 없음
+    node = _make_filter_node(
+        lambda df: pd.concat([df, df], ignore_index=True)  # 행 늘림
+    )
+    with pytest.raises(NodeContractError, match="row count"):
+        node.run([pd.DataFrame([{"ticker": "005930"}])])
+
+
+def test_filter_node_rejects_column_set_change():
+    # Filter는 컬럼을 추가/삭제할 수 없음
+    node_add = _make_filter_node(lambda df: df.assign(score=1.0))
+    with pytest.raises(NodeContractError, match="columns"):
+        node_add.run([pd.DataFrame([{"ticker": "005930"}])])
+
+    node_drop = _make_filter_node(lambda df: df.drop(columns=["name"]))
+    with pytest.raises(NodeContractError, match="columns"):
+        node_drop.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])
