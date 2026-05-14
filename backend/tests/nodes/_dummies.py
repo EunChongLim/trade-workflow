@@ -5,16 +5,23 @@ from __future__ import annotations
 import pandas as pd
 from pydantic import Field
 
-from swing_trader.nodes.base import Node, NodeCategory, ParamsBase
+from swing_trader.nodes.base import (
+    CombineNode,
+    FilterNode,
+    Node,
+    OutputNode,
+    ParamsBase,
+    ScoreNode,
+    SourceNode,
+)
 
 
-class DummySource(Node):
+class DummySource(SourceNode):
     type_name = "dummy_source"
-    category = NodeCategory.SOURCE
     display_name = "Dummy Source"
     Params = ParamsBase
 
-    def run(self, df: pd.DataFrame | None) -> pd.DataFrame:
+    def _produce(self) -> pd.DataFrame:
         return pd.DataFrame(
             [
                 {"ticker": "005930", "name": "삼성전자"},
@@ -29,14 +36,12 @@ class DummyAddColumnParams(ParamsBase):
     value: float = 1.0
 
 
-class DummyAddColumn(Node):
+class DummyAddColumn(ScoreNode):
     type_name = "dummy_add_column"
-    category = NodeCategory.SCORE
     display_name = "Dummy Add Column"
     Params = DummyAddColumnParams
 
-    def run(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        assert df is not None
+    def _score(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df.copy()
         out[self.params.column] = self.params.value
         return out
@@ -46,35 +51,40 @@ class DummyDropRowsParams(ParamsBase):
     keep_top_n: int = Field(default=2, ge=0)
 
 
-class DummyDropRows(Node):
+class DummyDropRows(FilterNode):
     type_name = "dummy_drop_rows"
-    category = NodeCategory.FILTER
     display_name = "Dummy Drop Rows"
     Params = DummyDropRowsParams
 
-    def run(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        assert df is not None
+    def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
         return df.head(self.params.keep_top_n).copy()
 
 
-class DummyOutput(Node):
+class DummyOutput(OutputNode):
     type_name = "dummy_output"
-    category = NodeCategory.OUTPUT
     display_name = "Dummy Output"
     Params = ParamsBase
 
-    def run(self, df: pd.DataFrame | None) -> pd.DataFrame:
-        assert df is not None
-        return df.copy()
+    def _emit(self, df: pd.DataFrame) -> None:
+        # no-op; 베이스가 passthrough 처리
+        pass
 
 
-class DummyFailing(Node):
+class DummyCombine(CombineNode):
+    type_name = "dummy_combine"
+    display_name = "Dummy Combine"
+    Params = ParamsBase
+
+    def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        return pd.concat(inputs, ignore_index=True)
+
+
+class DummyFailing(FilterNode):
     type_name = "dummy_failing"
-    category = NodeCategory.FILTER
     display_name = "Dummy Failing"
     Params = ParamsBase
 
-    def run(self, df: pd.DataFrame | None) -> pd.DataFrame:
+    def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
         raise RuntimeError("boom")
 
 
@@ -83,5 +93,6 @@ ALL_DUMMIES: list[type[Node]] = [
     DummyAddColumn,
     DummyDropRows,
     DummyOutput,
+    DummyCombine,
     DummyFailing,
 ]

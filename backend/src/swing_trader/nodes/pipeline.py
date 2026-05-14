@@ -99,13 +99,10 @@ class Pipeline:
         for nid in self._topological_order:
             node = self._instances[nid]
             incoming = self._reverse_adjacency[nid]
-            if len(incoming) == 0:
-                df_in: pd.DataFrame | None = None
-            else:
-                df_in = results[incoming[0]]
+            inputs = [results[src_id] for src_id in incoming]
 
             try:
-                df_out = node.run(df_in)
+                df_out = node.run(inputs)
             except Exception as e:
                 raise NodeExecutionError(
                     node_id=nid,
