@@ -6,7 +6,7 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .errors import NodeExecutionError, PipelineValidationError
+from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
 from .registry import get_node_class
 
 
@@ -108,6 +108,13 @@ class Pipeline:
 
             try:
                 df_out = node.run(inputs)
+            except NodeContractError as e:
+                # 베이스는 node_id를 모름. Pipeline에서 보강한 새 인스턴스로 re-raise.
+                raise NodeContractError(
+                    type_name=e.type_name,
+                    message=e.message,
+                    node_id=nid,
+                ) from e
             except Exception as e:
                 raise NodeExecutionError(
                     node_id=nid,

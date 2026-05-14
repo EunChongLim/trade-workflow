@@ -1,6 +1,12 @@
+import pandas as pd
 import pytest
 
-from swing_trader.nodes.errors import NodeExecutionError, PipelineValidationError
+from swing_trader.nodes.base import FilterNode, ParamsBase
+from swing_trader.nodes.errors import (
+    NodeContractError,
+    NodeExecutionError,
+    PipelineValidationError,
+)
 from swing_trader.nodes.pipeline import (
     EdgeSpec,
     NodeSpec,
@@ -333,6 +339,37 @@ def test_run_filter_drops_rows():
     assert len(result.node_results["n1"]) == 3
     assert len(result.node_results["n2"]) == 1
     assert len(result.node_results["n3"]) == 1
+
+
+def test_run_propagates_contract_error_with_node_id():
+    # 베이스의 invariant 위반은 NodeContractError로 raise되고, Pipeline은 node_id를 보강해서 re-raise.
+    _register_basic_dummies()
+
+    class BadFilter(FilterNode):
+        type_name = "bad_filter"
+        display_name = "Bad Filter"
+        Params = ParamsBase
+
+        def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
+            # 행을 늘림 → FilterNode invariant 위반
+            return pd.concat([df, df], ignore_index=True)
+
+    register_node(BadFilter)
+
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="n1", type="dummy_source"),
+            NodeSpec(id="bf", type="bad_filter"),
+        ],
+        edges=[EdgeSpec(source="n1", target="bf")],
+    )
+    with pytest.raises(NodeContractError) as exc_info:
+        Pipeline(spec).run()
+
+    err = exc_info.value
+    assert err.node_id == "bf"
+    assert err.type_name == "bad_filter"
+    assert "row count" in err.message
 
 
 def test_run_combine_pipeline_merges_two_inputs():
