@@ -4,6 +4,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .api.nodes import router as nodes_router
+from .api.pipeline import router as pipeline_router
+from .data_sources import PyKrxDataSource
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 
@@ -12,6 +14,7 @@ from .nodes.registry import clear_registry
 async def lifespan(app: FastAPI):
     clear_registry()
     register_all_nodes()
+    app.state.data_source = PyKrxDataSource()
     yield
     clear_registry()
 
@@ -26,6 +29,7 @@ app.add_middleware(
 )
 
 app.include_router(nodes_router)
+app.include_router(pipeline_router)
 
 
 @app.get("/health")
