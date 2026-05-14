@@ -4,28 +4,30 @@ import {
   Background,
   Controls,
   addEdge,
-  useNodesState,
-  useEdgesState,
   useReactFlow,
   type Connection,
   type Edge,
   type Node,
   type NodeTypes,
+  type OnNodesChange,
+  type OnEdgesChange,
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
 import { NODE_MIME } from "./LibraryPanel";
+import { defaultParamsFromSchema } from "./ParameterPanel";
 import type { NodeMeta } from "./types";
 
 export interface PipelineCanvasProps {
   library: NodeMeta[];
-  onSelectionChange: (selectedId: string | null) => void;
-}
-
-export interface CanvasState {
   nodes: Node[];
   edges: Edge[];
+  onNodesChange: OnNodesChange<Node>;
+  onEdgesChange: OnEdgesChange<Edge>;
+  onAddNode: (node: Node<CanvasNodeData>) => void;
+  onConnect: (edge: Edge) => void;
+  onSelectionChange: (selectedId: string | null) => void;
 }
 
 let _nodeIdCounter = 0;
@@ -34,9 +36,16 @@ function nextNodeId(type: string): string {
   return `${type}-${_nodeIdCounter}`;
 }
 
-export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasProps) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+export function PipelineCanvas({
+  library,
+  nodes,
+  edges,
+  onNodesChange,
+  onEdgesChange,
+  onAddNode,
+  onConnect,
+  onSelectionChange,
+}: PipelineCanvasProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const { screenToFlowPosition } = useReactFlow();
 
@@ -46,14 +55,14 @@ export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasPro
     return m;
   }, [library]);
 
-  const nodeTypes = useMemo<NodeTypes>(
-    () => ({ swingNode: CanvasNode }),
-    [],
-  );
+  const nodeTypes = useMemo<NodeTypes>(() => ({ swingNode: CanvasNode }), []);
 
   const handleConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge(params, eds)),
-    [setEdges],
+    (params: Connection) => {
+      const id = `e-${params.source}-${params.target}-${Date.now()}`;
+      onConnect({ ...params, id });
+    },
+    [onConnect],
   );
 
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
@@ -72,7 +81,7 @@ export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasPro
         x: event.clientX,
         y: event.clientY,
       });
-      const newNode: Node<CanvasNodeData> = {
+      onAddNode({
         id: nextNodeId(nodeType),
         type: "swingNode",
         position,
@@ -80,11 +89,11 @@ export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasPro
           label: meta.display_name,
           type: meta.type,
           category: meta.category,
+          params: defaultParamsFromSchema(meta.params_schema),
         },
-      };
-      setNodes((nds) => nds.concat(newNode));
+      });
     },
-    [libraryByType, screenToFlowPosition, setNodes],
+    [libraryByType, screenToFlowPosition, onAddNode],
   );
 
   const handleSelectionChange = useCallback(
@@ -107,7 +116,9 @@ export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasPro
         edges={edges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
-        onConnect={handleConnect}
+        onConnect={(c) =>
+          handleConnect(c as Connection)
+        }
         onSelectionChange={handleSelectionChange}
         nodeTypes={nodeTypes}
         fitView
@@ -118,3 +129,6 @@ export function PipelineCanvas({ library, onSelectionChange }: PipelineCanvasPro
     </div>
   );
 }
+
+// Pipeline 그래프 → 백엔드 PipelineSpec 변환
+export { addEdge };

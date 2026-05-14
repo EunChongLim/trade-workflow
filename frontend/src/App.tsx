@@ -1,16 +1,29 @@
-import { useEffect, useState } from "react";
-import { ReactFlowProvider } from "@xyflow/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ReactFlowProvider,
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+  type Edge,
+  type Node,
+  type NodeChange,
+  type EdgeChange,
+} from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
 import { getNodes } from "./api";
+import type { CanvasNodeData } from "./CanvasNode";
 import { LibraryPanel } from "./LibraryPanel";
+import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas } from "./PipelineCanvas";
 import type { NodeMeta } from "./types";
 
 export default function App() {
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<Node[]>([]);
+  const [edges, setEdges] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -18,6 +31,48 @@ export default function App() {
       .then(setLibrary)
       .catch((e: Error) => setLibraryError(e.message));
   }, []);
+
+  const onNodesChange = useCallback(
+    (changes: NodeChange<Node>[]) =>
+      setNodes((nds) => applyNodeChanges(changes, nds)),
+    [],
+  );
+
+  const onEdgesChange = useCallback(
+    (changes: EdgeChange<Edge>[]) =>
+      setEdges((eds) => applyEdgeChanges(changes, eds)),
+    [],
+  );
+
+  const onAddNode = useCallback(
+    (node: Node<CanvasNodeData>) => setNodes((nds) => nds.concat(node)),
+    [],
+  );
+
+  const onConnect = useCallback(
+    (edge: Edge) => setEdges((eds) => addEdge(edge, eds)),
+    [],
+  );
+
+  const onParamChange = useCallback(
+    (nodeId: string, key: string, value: unknown) => {
+      setNodes((nds) =>
+        nds.map((n) => {
+          if (n.id !== nodeId) return n;
+          const data = n.data as CanvasNodeData;
+          const nextParams = { ...data.params, [key]: value };
+          return { ...n, data: { ...data, params: nextParams } };
+        }),
+      );
+    },
+    [],
+  );
+
+  const selectedData = useMemo<CanvasNodeData | null>(() => {
+    if (!selectedId) return null;
+    const node = nodes.find((n) => n.id === selectedId);
+    return node ? (node.data as CanvasNodeData) : null;
+  }, [nodes, selectedId]);
 
   return (
     <div className={styles.layout}>
@@ -44,6 +99,12 @@ export default function App() {
           <ReactFlowProvider>
             <PipelineCanvas
               library={library}
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onAddNode={onAddNode}
+              onConnect={onConnect}
               onSelectionChange={setSelectedId}
             />
           </ReactFlowProvider>
@@ -51,12 +112,12 @@ export default function App() {
       </main>
 
       <aside className={styles.sidebar}>
-        <div style={{ padding: 12 }}>
-          <h2 className={styles.sectionTitle}>파라미터</h2>
-          <p className={styles.emptyState}>
-            {selectedId ? `선택: ${selectedId}` : "노드를 선택하세요"}
-          </p>
-        </div>
+        <ParameterPanel
+          library={library}
+          selectedNodeId={selectedId}
+          selectedData={selectedData}
+          onParamChange={onParamChange}
+        />
       </aside>
     </div>
   );

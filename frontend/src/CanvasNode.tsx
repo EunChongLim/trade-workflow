@@ -7,6 +7,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   label: string; // display_name
   type: string; // backend type_name
   category: NodeCategory;
+  params: Record<string, unknown>;
 }
 
 export function CanvasNode({ data, selected }: NodeProps) {
