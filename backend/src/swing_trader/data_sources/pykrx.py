@@ -9,10 +9,29 @@ from .base import DataSource
 from .errors import DataSourceError
 
 KOSPI200_INDEX_CODE = "1028"
+_OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
+_PYKRX_TO_ENGLISH = {
+    "시가": "open",
+    "고가": "high",
+    "저가": "low",
+    "종가": "close",
+    "거래량": "volume",
+}
 
 
 def _to_yyyymmdd(d: date | None) -> str | None:
     return d.strftime("%Y%m%d") if d is not None else None
+
+
+def _normalize_ohlcv_frame(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
+    df = raw.rename(columns=_PYKRX_TO_ENGLISH).reset_index()
+    # 인덱스 컬럼 이름은 pykrx 버전에 따라 "날짜" 또는 "index" 등 → "date"로 통일
+    if "날짜" in df.columns:
+        df = df.rename(columns={"날짜": "date"})
+    elif "index" in df.columns:
+        df = df.rename(columns={"index": "date"})
+    df["ticker"] = ticker
+    return df[_OHLCV_COLUMNS]
 
 
 class PyKrxDataSource(DataSource):
@@ -36,4 +55,21 @@ class PyKrxDataSource(DataSource):
     def get_ohlcv(
         self, tickers: list[str], start: date, end: date
     ) -> pd.DataFrame:
-        raise NotImplementedError  # 다음 slice에서 구현
+        if not tickers:
+            return pd.DataFrame(columns=_OHLCV_COLUMNS)
+        fromdate = _to_yyyymmdd(start)
+        todate = _to_yyyymmdd(end)
+        query = (
+            f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
+        )
+        try:
+            frames = [
+                _normalize_ohlcv_frame(
+                    stock.get_market_ohlcv_by_date(fromdate, todate, ticker),
+                    ticker,
+                )
+                for ticker in tickers
+            ]
+        except Exception as e:
+            raise DataSourceError(source="pykrx", query=query, cause=e) from e
+        return pd.concat(frames, ignore_index=True)

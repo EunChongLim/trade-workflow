@@ -76,3 +76,109 @@ def test_get_kospi200_wraps_pykrx_error(monkeypatch):
     assert exc_info.value.source == "pykrx"
     assert "get_kospi200" in exc_info.value.query
     assert isinstance(exc_info.value.cause, RuntimeError)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# get_ohlcv
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _pykrx_ohlcv_frame(dates: list[str], rows: list[tuple]) -> pd.DataFrame:
+    """pykrx의 반환 형태(한국어 컬럼 + DatetimeIndex)를 모사."""
+    idx = pd.DatetimeIndex(pd.to_datetime(dates), name="날짜")
+    df = pd.DataFrame(
+        rows,
+        index=idx,
+        columns=["시가", "고가", "저가", "종가", "거래량", "거래대금", "등락률"],
+    )
+    return df
+
+
+def test_get_ohlcv_single_ticker_long_form(monkeypatch):
+    from pykrx import stock
+
+    def fake_ohlcv(fromdate, todate, ticker, **kwargs):
+        return _pykrx_ohlcv_frame(
+            ["2026-05-01", "2026-05-02"],
+            [
+                (100.0, 110.0, 95.0, 105.0, 1000, 105000.0, 5.0),
+                (105.0, 115.0, 100.0, 112.0, 2000, 224000.0, 6.7),
+            ],
+        )
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", fake_ohlcv)
+
+    out = PyKrxDataSource().get_ohlcv(["005930"], date(2026, 5, 1), date(2026, 5, 2))
+
+    assert list(out.columns) == ["ticker", "date", "open", "high", "low", "close", "volume"]
+    assert list(out["ticker"]) == ["005930", "005930"]
+    assert list(out["open"]) == [100.0, 105.0]
+    assert list(out["close"]) == [105.0, 112.0]
+    assert list(out["volume"]) == [1000, 2000]
+
+
+def test_get_ohlcv_multi_ticker_concatenated(monkeypatch):
+    from pykrx import stock
+
+    captured: list[str] = []
+
+    def fake_ohlcv(fromdate, todate, ticker, **kwargs):
+        captured.append(ticker)
+        return _pykrx_ohlcv_frame(
+            ["2026-05-01"],
+            [(100.0, 100.0, 100.0, 100.0, 10, 1000.0, 0.0)],
+        )
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", fake_ohlcv)
+
+    out = PyKrxDataSource().get_ohlcv(
+        ["005930", "000660", "035420"], date(2026, 5, 1), date(2026, 5, 1)
+    )
+
+    assert captured == ["005930", "000660", "035420"]
+    assert list(out["ticker"]) == ["005930", "000660", "035420"]
+
+
+def test_get_ohlcv_passes_yyyymmdd_range(monkeypatch):
+    from pykrx import stock
+
+    captured: dict = {}
+
+    def fake_ohlcv(fromdate, todate, ticker, **kwargs):
+        captured["range"] = (fromdate, todate)
+        return _pykrx_ohlcv_frame(["2026-05-01"], [(1.0, 1.0, 1.0, 1.0, 1, 1.0, 0.0)])
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", fake_ohlcv)
+
+    PyKrxDataSource().get_ohlcv(["005930"], date(2026, 5, 1), date(2026, 5, 31))
+
+    assert captured["range"] == ("20260501", "20260531")
+
+
+def test_get_ohlcv_empty_ticker_list_returns_empty_frame(monkeypatch):
+    # pykrx 호출 0번이어야 함
+    from pykrx import stock
+
+    def must_not_be_called(*args, **kwargs):  # pragma: no cover
+        raise AssertionError("pykrx must not be called for empty tickers")
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", must_not_be_called)
+
+    out = PyKrxDataSource().get_ohlcv([], date(2026, 5, 1), date(2026, 5, 1))
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "date", "open", "high", "low", "close", "volume"]
+
+
+def test_get_ohlcv_wraps_pykrx_error(monkeypatch):
+    from pykrx import stock
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("KRX timeout")
+
+    monkeypatch.setattr(stock, "get_market_ohlcv_by_date", boom)
+
+    with pytest.raises(DataSourceError) as exc_info:
+        PyKrxDataSource().get_ohlcv(["005930"], date(2026, 5, 1), date(2026, 5, 1))
+    assert exc_info.value.source == "pykrx"
+    assert "get_ohlcv" in exc_info.value.query
+    assert isinstance(exc_info.value.cause, RuntimeError)
