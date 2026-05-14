@@ -5,7 +5,19 @@ from typing import ClassVar
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from .errors import NodeContractError
+
 TICKER_COLUMN = "ticker"
+
+
+def _require_ticker_column(
+    df: pd.DataFrame, *, type_name: str, role: str
+) -> None:
+    if TICKER_COLUMN not in df.columns:
+        raise NodeContractError(
+            type_name=type_name,
+            message=f"{role} DataFrame missing required '{TICKER_COLUMN}' column",
+        )
 
 
 class NodeCategory(str, Enum):
@@ -52,3 +64,24 @@ class RegularNode(Node, ABC):
 
 class MetaNode(Node, ABC):
     """메타 노드 — 시점 재실행기. Phase 2에서 구체화. 현 시점은 marker."""
+
+
+class SourceNode(RegularNode, ABC):
+    """Source 카테고리 — 입력 없음, ticker 컬럼 포함 DataFrame 출력."""
+
+    category: ClassVar[NodeCategory] = NodeCategory.SOURCE
+    min_inputs: ClassVar[int] = 0
+    max_inputs: ClassVar[int | None] = 0
+
+    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        if len(inputs) != 0:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Source node expects 0 inputs, got {len(inputs)}",
+            )
+        out = self._produce()
+        _require_ticker_column(out, type_name=self.type_name, role="output")
+        return out
+
+    @abstractmethod
+    def _produce(self) -> pd.DataFrame: ...

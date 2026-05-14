@@ -8,7 +8,9 @@ from swing_trader.nodes.base import (
     NodeCategory,
     ParamsBase,
     RegularNode,
+    SourceNode,
 )
+from swing_trader.nodes.errors import NodeContractError
 
 
 def test_node_category_values():
@@ -60,3 +62,55 @@ def test_meta_node_is_abstract_marker_under_node():
     assert issubclass(MetaNode, Node)
     assert not issubclass(MetaNode, RegularNode)
     assert not issubclass(RegularNode, MetaNode)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# SourceNode
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_source_node_fixes_category_and_input_arity():
+    assert SourceNode.category == NodeCategory.SOURCE
+    assert SourceNode.min_inputs == 0
+    assert SourceNode.max_inputs == 0
+
+
+def test_source_node_run_returns_produce_output_when_no_inputs():
+    class MySource(SourceNode):
+        type_name = "my_source"
+        display_name = "My Source"
+
+        def _produce(self) -> pd.DataFrame:
+            return pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    out = MySource(ParamsBase()).run([])
+    assert list(out["ticker"]) == ["005930"]
+    assert list(out["name"]) == ["삼성전자"]
+
+
+def test_source_node_rejects_non_empty_inputs():
+    class MySource(SourceNode):
+        type_name = "my_source"
+        display_name = "My Source"
+
+        def _produce(self) -> pd.DataFrame:
+            return pd.DataFrame([{"ticker": "005930"}])
+
+    node = MySource(ParamsBase())
+    with pytest.raises(NodeContractError) as exc_info:
+        node.run([pd.DataFrame()])
+    assert exc_info.value.type_name == "my_source"
+    assert "0 inputs" in exc_info.value.message
+
+
+def test_source_node_output_must_have_ticker_column():
+    class BadSource(SourceNode):
+        type_name = "bad_source"
+        display_name = "Bad Source"
+
+        def _produce(self) -> pd.DataFrame:
+            return pd.DataFrame([{"name": "삼성전자"}])
+
+    with pytest.raises(NodeContractError) as exc_info:
+        BadSource(ParamsBase()).run([])
+    assert "ticker" in exc_info.value.message
