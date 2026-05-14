@@ -40,9 +40,7 @@ def test_node_contract_error_without_node_id():
 
 
 def test_node_contract_error_with_node_id():
-    err = NodeContractError(
-        type_name="dummy_filter", message="row count grew", node_id="n7"
-    )
+    err = NodeContractError(type_name="dummy_filter", message="row count grew", node_id="n7")
     assert err.node_id == "n7"
     rendered = str(err)
     assert "Node n7 (dummy_filter)" in rendered

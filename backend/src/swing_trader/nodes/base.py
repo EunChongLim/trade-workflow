@@ -10,9 +10,7 @@ from .errors import NodeContractError
 TICKER_COLUMN = "ticker"
 
 
-def _require_ticker_column(
-    df: pd.DataFrame, *, type_name: str, role: str
-) -> None:
+def _require_ticker_column(df: pd.DataFrame, *, type_name: str, role: str) -> None:
     if TICKER_COLUMN not in df.columns:
         raise NodeContractError(
             type_name=type_name,
@@ -108,8 +106,7 @@ class FilterNode(RegularNode, ABC):
             raise NodeContractError(
                 type_name=self.type_name,
                 message=(
-                    f"Filter node must not increase row count: "
-                    f"in={len(df_in)} out={len(df_out)}"
+                    f"Filter node must not increase row count: in={len(df_in)} out={len(df_out)}"
                 ),
             )
         in_cols = set(df_in.columns)
@@ -150,10 +147,7 @@ class ScoreNode(RegularNode, ABC):
         if len(df_out) != len(df_in):
             raise NodeContractError(
                 type_name=self.type_name,
-                message=(
-                    f"Score node must preserve row count: "
-                    f"in={len(df_in)} out={len(df_out)}"
-                ),
+                message=(f"Score node must preserve row count: in={len(df_in)} out={len(df_out)}"),
             )
         in_cols = set(df_in.columns)
         out_cols = set(df_out.columns)
@@ -161,9 +155,7 @@ class ScoreNode(RegularNode, ABC):
         if missing:
             raise NodeContractError(
                 type_name=self.type_name,
-                message=(
-                    f"Score node must keep input columns; missing={sorted(missing)}"
-                ),
+                message=(f"Score node must keep input columns; missing={sorted(missing)}"),
             )
         return df_out
 
