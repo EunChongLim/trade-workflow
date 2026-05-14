@@ -17,6 +17,10 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매
 매매 분석을 구성하는 최소 단위. 입력을 받아 변환해서 출력을 만드는 함수의 시각적 표현.
 _Avoid_: 블록, 컴포넌트, 셀
 
+**일반 노드 (Regular Node)**:
+메타 노드가 아닌 모든 노드. DataFrame in → DataFrame out 시그니처를 따른다. 5개 카테고리(Source/Filter/Score/Combine/Output)는 모두 일반 노드. 카테고리별로 입출력 invariant가 다르다 (예: Filter는 행 줄임/컬럼 유지, Score는 행 그대로/컬럼 추가). 메타 노드는 "백테스트 도메인" 섹션 참조.
+_Avoid_: 평범 노드, 보통 노드
+
 **노드 라이브러리 (Node Library)**:
 도구가 사전 제공하는 노드 모음 (Phase 1). Phase 2부터는 사용자가 GUI 수식 빌더로 정의한 커스텀 노드도 포함.
 _Avoid_: 노드 카탈로그, 노드 세트
