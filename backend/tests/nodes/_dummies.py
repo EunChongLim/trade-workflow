@@ -7,6 +7,7 @@ from pydantic import Field
 
 from swing_trader.nodes.base import (
     CombineNode,
+    ExecutionContext,
     FilterNode,
     Node,
     OutputNode,
@@ -21,7 +22,7 @@ class DummySource(SourceNode):
     display_name = "Dummy Source"
     Params = ParamsBase
 
-    def _produce(self) -> pd.DataFrame:
+    def _produce(self, context: ExecutionContext) -> pd.DataFrame:
         return pd.DataFrame(
             [
                 {"ticker": "005930", "name": "삼성전자"},
@@ -41,7 +42,7 @@ class DummyAddColumn(ScoreNode):
     display_name = "Dummy Add Column"
     Params = DummyAddColumnParams
 
-    def _score(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         out = df.copy()
         out[self.params.column] = self.params.value
         return out
@@ -56,7 +57,7 @@ class DummyDropRows(FilterNode):
     display_name = "Dummy Drop Rows"
     Params = DummyDropRowsParams
 
-    def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         return df.head(self.params.keep_top_n).copy()
 
 
@@ -65,7 +66,7 @@ class DummyOutput(OutputNode):
     display_name = "Dummy Output"
     Params = ParamsBase
 
-    def _emit(self, df: pd.DataFrame) -> None:
+    def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:
         # no-op; 베이스가 passthrough 처리
         pass
 
@@ -75,7 +76,9 @@ class DummyCombine(CombineNode):
     display_name = "Dummy Combine"
     Params = ParamsBase
 
-    def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def _combine(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         return pd.concat(inputs, ignore_index=True)
 
 
@@ -84,7 +87,7 @@ class DummyFailing(FilterNode):
     display_name = "Dummy Failing"
     Params = ParamsBase
 
-    def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         raise RuntimeError("boom")
 
 

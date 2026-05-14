@@ -6,6 +6,7 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from .base import ExecutionContext
 from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
 from .registry import get_node_class
 
@@ -98,7 +99,9 @@ class Pipeline:
             raise PipelineValidationError("Cycle detected in pipeline graph")
         return order
 
-    def run(self) -> PipelineResult:
+    def run(self, context: ExecutionContext | None = None) -> PipelineResult:
+        if context is None:
+            context = ExecutionContext()
         results: dict[str, pd.DataFrame] = {}
 
         for nid in self._topological_order:
@@ -107,7 +110,7 @@ class Pipeline:
             inputs = [results[src_id] for src_id in incoming]
 
             try:
-                df_out = node.run(inputs)
+                df_out = node.run(inputs, context)
             except NodeContractError as e:
                 # 베이스는 node_id를 모름. Pipeline에서 보강한 새 인스턴스로 re-raise.
                 raise NodeContractError(

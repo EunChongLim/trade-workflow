@@ -1,13 +1,30 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from .errors import NodeContractError
 
+if TYPE_CHECKING:
+    from swing_trader.data_sources import DataSource
+
 TICKER_COLUMN = "ticker"
+
+
+@dataclass(frozen=True)
+class ExecutionContext:
+    """Pipeline 실행 시 모든 노드에 전달되는 컨텍스트.
+
+    MVP 0에는 ``data_source``만. MVP 2에서 ``reference_time``,
+    sub-pipeline runner 등이 같은 자리에 추가된다.
+    """
+
+    data_source: DataSource | None = None
 
 
 def _require_ticker_column(df: pd.DataFrame, *, type_name: str, role: str) -> None:
@@ -53,11 +70,14 @@ class RegularNode(Node, ABC):
     """일반 노드 — DataFrame in → DataFrame out 통일 시그니처.
 
     카테고리 베이스가 ``run``을 final처럼 구현하고, 구현체는 카테고리별
-    훅(_produce / _filter / _score / _combine / _emit)을 채운다.
+    훅(_produce / _filter / _score / _combine / _emit)을 채운다. 모든
+    훅은 ``context: ExecutionContext``를 받는다 — 사용 안 하는 노드는 무시.
     """
 
     @abstractmethod
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame: ...
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame: ...
 
 
 class MetaNode(Node, ABC):
@@ -71,18 +91,20 @@ class SourceNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 0
     max_inputs: ClassVar[int | None] = 0
 
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         if len(inputs) != 0:
             raise NodeContractError(
                 type_name=self.type_name,
                 message=f"Source node expects 0 inputs, got {len(inputs)}",
             )
-        out = self._produce()
+        out = self._produce(context)
         _require_ticker_column(out, type_name=self.type_name, role="output")
         return out
 
     @abstractmethod
-    def _produce(self) -> pd.DataFrame: ...
+    def _produce(self, context: ExecutionContext) -> pd.DataFrame: ...
 
 
 class FilterNode(RegularNode, ABC):
@@ -92,7 +114,9 @@ class FilterNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -100,13 +124,14 @@ class FilterNode(RegularNode, ABC):
             )
         df_in = inputs[0]
         _require_ticker_column(df_in, type_name=self.type_name, role="input")
-        df_out = self._filter(df_in)
+        df_out = self._filter(df_in, context)
         _require_ticker_column(df_out, type_name=self.type_name, role="output")
         if len(df_out) > len(df_in):
             raise NodeContractError(
                 type_name=self.type_name,
                 message=(
-                    f"Filter node must not increase row count: in={len(df_in)} out={len(df_out)}"
+                    f"Filter node must not increase row count: "
+                    f"in={len(df_in)} out={len(df_out)}"
                 ),
             )
         in_cols = set(df_in.columns)
@@ -124,7 +149,9 @@ class FilterNode(RegularNode, ABC):
         return df_out
 
     @abstractmethod
-    def _filter(self, df: pd.DataFrame) -> pd.DataFrame: ...
+    def _filter(
+        self, df: pd.DataFrame, context: ExecutionContext
+    ) -> pd.DataFrame: ...
 
 
 class ScoreNode(RegularNode, ABC):
@@ -134,7 +161,9 @@ class ScoreNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -142,12 +171,15 @@ class ScoreNode(RegularNode, ABC):
             )
         df_in = inputs[0]
         _require_ticker_column(df_in, type_name=self.type_name, role="input")
-        df_out = self._score(df_in)
+        df_out = self._score(df_in, context)
         _require_ticker_column(df_out, type_name=self.type_name, role="output")
         if len(df_out) != len(df_in):
             raise NodeContractError(
                 type_name=self.type_name,
-                message=(f"Score node must preserve row count: in={len(df_in)} out={len(df_out)}"),
+                message=(
+                    f"Score node must preserve row count: "
+                    f"in={len(df_in)} out={len(df_out)}"
+                ),
             )
         in_cols = set(df_in.columns)
         out_cols = set(df_out.columns)
@@ -160,7 +192,9 @@ class ScoreNode(RegularNode, ABC):
         return df_out
 
     @abstractmethod
-    def _score(self, df: pd.DataFrame) -> pd.DataFrame: ...
+    def _score(
+        self, df: pd.DataFrame, context: ExecutionContext
+    ) -> pd.DataFrame: ...
 
 
 class CombineNode(RegularNode, ABC):
@@ -170,7 +204,9 @@ class CombineNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 2
     max_inputs: ClassVar[int | None] = None  # 무제한
 
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         if len(inputs) < 2:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -178,12 +214,14 @@ class CombineNode(RegularNode, ABC):
             )
         for i, df in enumerate(inputs):
             _require_ticker_column(df, type_name=self.type_name, role=f"input[{i}]")
-        df_out = self._combine(inputs)
+        df_out = self._combine(inputs, context)
         _require_ticker_column(df_out, type_name=self.type_name, role="output")
         return df_out
 
     @abstractmethod
-    def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame: ...
+    def _combine(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame: ...
 
 
 class OutputNode(RegularNode, ABC):
@@ -193,7 +231,9 @@ class OutputNode(RegularNode, ABC):
     min_inputs: ClassVar[int] = 1
     max_inputs: ClassVar[int | None] = 1
 
-    def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+    def run(
+        self, inputs: list[pd.DataFrame], context: ExecutionContext
+    ) -> pd.DataFrame:
         if len(inputs) != 1:
             raise NodeContractError(
                 type_name=self.type_name,
@@ -201,8 +241,8 @@ class OutputNode(RegularNode, ABC):
             )
         df_in = inputs[0]
         _require_ticker_column(df_in, type_name=self.type_name, role="input")
-        self._emit(df_in)
+        self._emit(df_in, context)
         return df_in
 
     @abstractmethod
-    def _emit(self, df: pd.DataFrame) -> None: ...
+    def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None: ...

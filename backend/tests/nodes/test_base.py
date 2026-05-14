@@ -4,6 +4,7 @@ from pydantic import ValidationError
 
 from swing_trader.nodes.base import (
     CombineNode,
+    ExecutionContext,
     FilterNode,
     MetaNode,
     Node,
@@ -15,6 +16,8 @@ from swing_trader.nodes.base import (
     SourceNode,
 )
 from swing_trader.nodes.errors import NodeContractError
+
+CTX = ExecutionContext()
 
 
 def test_node_category_values():
@@ -34,8 +37,12 @@ def test_params_base_rejects_unknown_keys():
         MyParams(foo=10, bar=1)  # extra key rejected
 
 
+def test_execution_context_default_is_empty():
+    ctx = ExecutionContext()
+    assert ctx.data_source is None
+
+
 def test_regular_node_requires_run_implementation():
-    # RegularNode를 상속만 하고 run을 구현하지 않으면 인스턴스화 불가
     class IncompleteRegular(RegularNode):
         type_name = "incomplete"
         category = NodeCategory.FILTER
@@ -52,17 +59,17 @@ def test_regular_node_subclass_can_be_instantiated_and_run():
         display_name = "Trivial Regular"
         Params = ParamsBase
 
-        def run(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        def run(
+            self, inputs: list[pd.DataFrame], context: ExecutionContext
+        ) -> pd.DataFrame:
             return inputs[0] if inputs else pd.DataFrame()
 
     node = TrivialRegular(ParamsBase())
-    out = node.run([pd.DataFrame({"ticker": ["005930"]})])
+    out = node.run([pd.DataFrame({"ticker": ["005930"]})], CTX)
     assert list(out["ticker"]) == ["005930"]
 
 
 def test_meta_node_is_abstract_marker_under_node():
-    # MetaNode는 현 시점에서 marker class (Phase 2 구체화 예정).
-    # Node의 자식이며 RegularNode와 형제이다.
     assert issubclass(MetaNode, Node)
     assert not issubclass(MetaNode, RegularNode)
     assert not issubclass(RegularNode, MetaNode)
@@ -84,12 +91,28 @@ def test_source_node_run_returns_produce_output_when_no_inputs():
         type_name = "my_source"
         display_name = "My Source"
 
-        def _produce(self) -> pd.DataFrame:
+        def _produce(self, context: ExecutionContext) -> pd.DataFrame:
             return pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
-    out = MySource(ParamsBase()).run([])
+    out = MySource(ParamsBase()).run([], CTX)
     assert list(out["ticker"]) == ["005930"]
     assert list(out["name"]) == ["삼성전자"]
+
+
+def test_source_node_receives_context_in_produce():
+    captured: list[ExecutionContext] = []
+
+    class MySource(SourceNode):
+        type_name = "my_source"
+        display_name = "My Source"
+
+        def _produce(self, context: ExecutionContext) -> pd.DataFrame:
+            captured.append(context)
+            return pd.DataFrame([{"ticker": "005930"}])
+
+    ctx = ExecutionContext()
+    MySource(ParamsBase()).run([], ctx)
+    assert captured[0] is ctx
 
 
 def test_source_node_rejects_non_empty_inputs():
@@ -97,12 +120,12 @@ def test_source_node_rejects_non_empty_inputs():
         type_name = "my_source"
         display_name = "My Source"
 
-        def _produce(self) -> pd.DataFrame:
+        def _produce(self, context: ExecutionContext) -> pd.DataFrame:
             return pd.DataFrame([{"ticker": "005930"}])
 
     node = MySource(ParamsBase())
     with pytest.raises(NodeContractError) as exc_info:
-        node.run([pd.DataFrame()])
+        node.run([pd.DataFrame()], CTX)
     assert exc_info.value.type_name == "my_source"
     assert "0 inputs" in exc_info.value.message
 
@@ -112,11 +135,11 @@ def test_source_node_output_must_have_ticker_column():
         type_name = "bad_source"
         display_name = "Bad Source"
 
-        def _produce(self) -> pd.DataFrame:
+        def _produce(self, context: ExecutionContext) -> pd.DataFrame:
             return pd.DataFrame([{"name": "삼성전자"}])
 
     with pytest.raises(NodeContractError) as exc_info:
-        BadSource(ParamsBase()).run([])
+        BadSource(ParamsBase()).run([], CTX)
     assert "ticker" in exc_info.value.message
 
 
@@ -130,7 +153,7 @@ def _make_filter_node(filter_impl):
         type_name = "my_filter"
         display_name = "My Filter"
 
-        def _filter(self, df: pd.DataFrame) -> pd.DataFrame:
+        def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
             return filter_impl(df)
 
     return MyFilter(ParamsBase())
@@ -144,42 +167,38 @@ def test_filter_node_fixes_category_and_arity():
 
 def test_filter_node_run_invokes_filter_hook():
     node = _make_filter_node(lambda df: df.head(1))
-    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])])
+    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])], CTX)
     assert list(out["ticker"]) == ["005930"]
 
 
 def test_filter_node_rejects_wrong_arity():
     node = _make_filter_node(lambda df: df)
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run([])
+        node.run([], CTX)
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run([pd.DataFrame([{"ticker": "005930"}]), pd.DataFrame()])
+        node.run([pd.DataFrame([{"ticker": "005930"}]), pd.DataFrame()], CTX)
 
 
 def test_filter_node_rejects_missing_ticker_in_input():
     node = _make_filter_node(lambda df: df)
     with pytest.raises(NodeContractError, match="ticker"):
-        node.run([pd.DataFrame([{"name": "삼성전자"}])])
+        node.run([pd.DataFrame([{"name": "삼성전자"}])], CTX)
 
 
 def test_filter_node_rejects_increased_row_count():
-    # Filter는 행을 늘릴 수 없음
-    node = _make_filter_node(
-        lambda df: pd.concat([df, df], ignore_index=True)  # 행 늘림
-    )
+    node = _make_filter_node(lambda df: pd.concat([df, df], ignore_index=True))
     with pytest.raises(NodeContractError, match="row count"):
-        node.run([pd.DataFrame([{"ticker": "005930"}])])
+        node.run([pd.DataFrame([{"ticker": "005930"}])], CTX)
 
 
 def test_filter_node_rejects_column_set_change():
-    # Filter는 컬럼을 추가/삭제할 수 없음
     node_add = _make_filter_node(lambda df: df.assign(score=1.0))
     with pytest.raises(NodeContractError, match="columns"):
-        node_add.run([pd.DataFrame([{"ticker": "005930"}])])
+        node_add.run([pd.DataFrame([{"ticker": "005930"}])], CTX)
 
     node_drop = _make_filter_node(lambda df: df.drop(columns=["name"]))
     with pytest.raises(NodeContractError, match="columns"):
-        node_drop.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])
+        node_drop.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])], CTX)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -192,7 +211,7 @@ def _make_score_node(score_impl):
         type_name = "my_score"
         display_name = "My Score"
 
-        def _score(self, df: pd.DataFrame) -> pd.DataFrame:
+        def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
             return score_impl(df)
 
     return MyScore(ParamsBase())
@@ -206,7 +225,7 @@ def test_score_node_fixes_category_and_arity():
 
 def test_score_node_run_invokes_score_hook_and_keeps_row_count():
     node = _make_score_node(lambda df: df.assign(score_volume=87.5))
-    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])])
+    out = node.run([pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])], CTX)
     assert list(out["ticker"]) == ["005930", "000660"]
     assert list(out["score_volume"]) == [87.5, 87.5]
 
@@ -214,22 +233,19 @@ def test_score_node_run_invokes_score_hook_and_keeps_row_count():
 def test_score_node_rejects_wrong_arity():
     node = _make_score_node(lambda df: df)
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run([])
+        node.run([], CTX)
 
 
 def test_score_node_rejects_row_count_change():
-    node = _make_score_node(lambda df: df.head(0))  # 행 줄임
+    node = _make_score_node(lambda df: df.head(0))
     with pytest.raises(NodeContractError, match="row count"):
-        node.run([pd.DataFrame([{"ticker": "005930"}])])
+        node.run([pd.DataFrame([{"ticker": "005930"}])], CTX)
 
 
 def test_score_node_rejects_dropping_input_columns():
-    # Score는 입력 컬럼을 잃을 수 없음
-    node = _make_score_node(
-        lambda df: df[["ticker"]].assign(score_x=1.0)  # name 컬럼 누락
-    )
+    node = _make_score_node(lambda df: df[["ticker"]].assign(score_x=1.0))
     with pytest.raises(NodeContractError, match="columns"):
-        node.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])])
+        node.run([pd.DataFrame([{"ticker": "005930", "name": "삼성"}])], CTX)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -242,7 +258,9 @@ def _make_combine_node(combine_impl):
         type_name = "my_combine"
         display_name = "My Combine"
 
-        def _combine(self, inputs: list[pd.DataFrame]) -> pd.DataFrame:
+        def _combine(
+            self, inputs: list[pd.DataFrame], context: ExecutionContext
+        ) -> pd.DataFrame:
             return combine_impl(inputs)
 
     return MyCombine(ParamsBase())
@@ -251,7 +269,7 @@ def _make_combine_node(combine_impl):
 def test_combine_node_fixes_category_and_arity():
     assert CombineNode.category == NodeCategory.COMBINE
     assert CombineNode.min_inputs == 2
-    assert CombineNode.max_inputs is None  # 무제한
+    assert CombineNode.max_inputs is None
 
 
 def test_combine_node_run_invokes_combine_hook():
@@ -260,7 +278,8 @@ def test_combine_node_run_invokes_combine_hook():
         [
             pd.DataFrame([{"ticker": "005930"}]),
             pd.DataFrame([{"ticker": "000660"}]),
-        ]
+        ],
+        CTX,
     )
     assert set(out["ticker"]) == {"005930", "000660"}
 
@@ -272,7 +291,8 @@ def test_combine_node_accepts_more_than_two_inputs():
             pd.DataFrame([{"ticker": "005930"}]),
             pd.DataFrame([{"ticker": "000660"}]),
             pd.DataFrame([{"ticker": "035420"}]),
-        ]
+        ],
+        CTX,
     )
     assert len(out) == 3
 
@@ -280,7 +300,7 @@ def test_combine_node_accepts_more_than_two_inputs():
 def test_combine_node_rejects_fewer_than_two_inputs():
     node = _make_combine_node(lambda dfs: dfs[0])
     with pytest.raises(NodeContractError, match="2"):
-        node.run([pd.DataFrame([{"ticker": "005930"}])])
+        node.run([pd.DataFrame([{"ticker": "005930"}])], CTX)
 
 
 def test_combine_node_rejects_missing_ticker_in_any_input():
@@ -289,8 +309,9 @@ def test_combine_node_rejects_missing_ticker_in_any_input():
         node.run(
             [
                 pd.DataFrame([{"ticker": "005930"}]),
-                pd.DataFrame([{"name": "삼성"}]),  # ticker 없음
-            ]
+                pd.DataFrame([{"name": "삼성"}]),
+            ],
+            CTX,
         )
 
 
@@ -301,7 +322,8 @@ def test_combine_node_output_must_have_ticker():
             [
                 pd.DataFrame([{"ticker": "005930"}]),
                 pd.DataFrame([{"ticker": "000660"}]),
-            ]
+            ],
+            CTX,
         )
 
 
@@ -323,12 +345,12 @@ def test_output_node_returns_input_passthrough_and_calls_emit():
         type_name = "my_output"
         display_name = "My Output"
 
-        def _emit(self, df: pd.DataFrame) -> None:
+        def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:
             emitted.append(df)
 
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
-    out = MyOutput(ParamsBase()).run([df_in])
-    assert out is df_in  # passthrough — 새 객체 아닌 동일 객체
+    out = MyOutput(ParamsBase()).run([df_in], CTX)
+    assert out is df_in
     assert len(emitted) == 1
     assert emitted[0] is df_in
 
@@ -338,14 +360,16 @@ def test_output_node_rejects_wrong_arity():
         type_name = "my_output"
         display_name = "My Output"
 
-        def _emit(self, df: pd.DataFrame) -> None:  # pragma: no cover
+        def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:  # pragma: no cover
             pass
 
     node = MyOutput(ParamsBase())
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run([])
+        node.run([], CTX)
     with pytest.raises(NodeContractError, match="1 input"):
-        node.run([pd.DataFrame([{"ticker": "x"}]), pd.DataFrame([{"ticker": "y"}])])
+        node.run(
+            [pd.DataFrame([{"ticker": "x"}]), pd.DataFrame([{"ticker": "y"}])], CTX
+        )
 
 
 def test_output_node_rejects_missing_ticker():
@@ -353,8 +377,8 @@ def test_output_node_rejects_missing_ticker():
         type_name = "my_output"
         display_name = "My Output"
 
-        def _emit(self, df: pd.DataFrame) -> None:  # pragma: no cover
+        def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:  # pragma: no cover
             pass
 
     with pytest.raises(NodeContractError, match="ticker"):
-        MyOutput(ParamsBase()).run([pd.DataFrame([{"name": "삼성"}])])
+        MyOutput(ParamsBase()).run([pd.DataFrame([{"name": "삼성"}])], CTX)
