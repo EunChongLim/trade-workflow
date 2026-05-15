@@ -11,6 +11,7 @@ from .filters import (
     VolumeSurgeFilterNode,
 )
 from .outputs import ResultListOutputNode
+from .scores import DemandScoreNode, MomentumScoreNode, VolumeScoreNode
 from .sources import KOSPI200SourceNode
 
 ALL_LIBRARY_NODES = [
@@ -22,6 +23,9 @@ ALL_LIBRARY_NODES = [
     MovingAverageAlignedFilterNode,
     NDayHighFilterNode,
     MarketCapRangeFilterNode,
+    VolumeScoreNode,
+    MomentumScoreNode,
+    DemandScoreNode,
     ResultListOutputNode,
 ]
 
@@ -39,13 +43,16 @@ def register_all_nodes() -> None:
 __all__ = [
     "ALL_LIBRARY_NODES",
     "BoxBreakoutFilterNode",
+    "DemandScoreNode",
     "ForeignNetBuyFilterNode",
     "InstitutionNetBuyFilterNode",
     "KOSPI200SourceNode",
     "MarketCapRangeFilterNode",
+    "MomentumScoreNode",
     "MovingAverageAlignedFilterNode",
     "NDayHighFilterNode",
     "ResultListOutputNode",
+    "VolumeScoreNode",
     "VolumeSurgeFilterNode",
     "register_all_nodes",
 ]
