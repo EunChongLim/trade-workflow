@@ -36,6 +36,14 @@ class _NoOpDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
 
 class _FailingDataSource(DataSource):
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
@@ -53,6 +61,14 @@ class _FailingDataSource(DataSource):
 
     def get_market_cap(
         self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 

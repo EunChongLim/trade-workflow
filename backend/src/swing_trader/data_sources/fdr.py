@@ -105,3 +105,35 @@ class FinanceDataReaderDataSource(DataSource):
         df = merged.rename(columns={"Code": "ticker", "Marcap": "market_cap"})
         df = df[df["ticker"].isin(tickers)]
         return df[["ticker", "market_cap"]].reset_index(drop=True)
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "name"])
+        query = f"get_ticker_names(tickers=[{len(tickers)} items])"
+        try:
+            kospi = fdr.StockListing("KOSPI")
+            kosdaq = fdr.StockListing("KOSDAQ")
+        except Exception as e:
+            raise DataSourceError(source="fdr", query=query, cause=e) from e
+        merged = pd.concat([kospi, kosdaq], ignore_index=True)
+        df = merged.rename(columns={"Code": "ticker", "Name": "name"})
+        df = df[df["ticker"].isin(tickers)]
+        return df[["ticker", "name"]].reset_index(drop=True)
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        # FDR ``StockListing``은 시점 인자를 지원하지 않음 — ``reference_date``는 무시(최신).
+        query = (
+            f"get_all_tickers(include_kosdaq={include_kosdaq},"
+            f" reference_date={reference_date!r})"
+        )
+        try:
+            kospi = fdr.StockListing("KOSPI")
+            kosdaq = fdr.StockListing("KOSDAQ") if include_kosdaq else None
+        except Exception as e:
+            raise DataSourceError(source="fdr", query=query, cause=e) from e
+        frames = [kospi] if kosdaq is None else [kospi, kosdaq]
+        merged = pd.concat(frames, ignore_index=True)
+        df = merged.rename(columns={"Code": "ticker", "Name": "name"})
+        return df[["ticker", "name"]].reset_index(drop=True)

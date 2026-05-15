@@ -44,3 +44,20 @@ class DataSource(ABC):
 
         컬럼: ``ticker``, ``market_cap``. 단위는 원. ``reference_date=None``이면 최신.
         """
+
+    @abstractmethod
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        """N개 ticker의 종목명을 반환. 컬럼: ``ticker``, ``name``.
+
+        존재하지 않는 ticker는 결과에서 제외 (행 누락).
+        """
+
+    @abstractmethod
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        """전체 시장 종목 리스트. 컬럼: ``ticker``, ``name``.
+
+        ``include_kosdaq=False``면 KOSPI만, ``True``면 KOSPI + KOSDAQ.
+        ``reference_date=None``이면 최신.
+        """

@@ -72,6 +72,14 @@ class _FakeDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
 
 def test_mvp0_three_node_pipeline_returns_breakout_only(monkeypatch):
     register_all_nodes()

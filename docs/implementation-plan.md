@@ -205,7 +205,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 1 / 작업 단위 2 (Score 노드 3개 추가 — 거래량 점수 / 모멘텀 점수 / 수급 점수; 모집단 백분위 순위 × 100 패턴, `_PercentileScoreNode` 공통 베이스, 데이터 부족 종목은 NaN)
 - [x] MVP 1 / 작업 단위 3 (Combine 노드 — 단일 `SetCombineNode` + `mode` 파라미터 AND/OR/DIFFERENCE/XOR; AND/OR는 N-입력, DIFFERENCE/XOR는 2-입력 강제; 컬럼 충돌 시 첫 번째 입력 우선)
 - [x] MVP 1 / 작업 단위 4 (`ScoreThresholdFilterNode` — `column` ≥ `threshold` 통과; NaN은 자동 탈락; Score 노드와 페어링 패턴)
-- [ ] **다음: MVP 1 작업 단위 5 — Source 노드 2개** (사용자 정의 종목 / 전체 시장)
+- [x] MVP 1 / 작업 단위 5 (Source 노드 2개 — `CustomTickersSourceNode` / `AllMarketSourceNode`; `DataSource.get_ticker_names`·`get_all_tickers` 추상 메서드 추가, PyKrx/FDR 어댑터에 구현)
+- [ ] **다음: MVP 1 작업 단위 6 — 엑셀 다운로드 Output 노드** (`filename`, `include_columns` 파라미터; xlsx 파일 저장)
 
 ---
 

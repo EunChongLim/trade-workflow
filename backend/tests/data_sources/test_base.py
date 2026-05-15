@@ -52,6 +52,14 @@ def test_complete_subclass_can_be_instantiated_and_called():
         ) -> pd.DataFrame:  # pragma: no cover
             raise NotImplementedError
 
+        def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
+            raise NotImplementedError
+
+        def get_all_tickers(
+            self, include_kosdaq: bool, reference_date: date | None = None
+        ) -> pd.DataFrame:  # pragma: no cover
+            raise NotImplementedError
+
     ds = FakeDS()
     kospi = ds.get_kospi200()
     assert list(kospi["ticker"]) == ["005930"]

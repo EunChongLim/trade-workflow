@@ -125,6 +125,40 @@ class PyKrxDataSource(DataSource):
         df = df[df["ticker"].isin(tickers)]
         return df[["ticker", "market_cap"]].reset_index(drop=True)
 
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "name"])
+        query = f"get_ticker_names(tickers=[{len(tickers)} items])"
+        rows: list[dict[str, str]] = []
+        for ticker in tickers:
+            try:
+                name = stock.get_market_ticker_name(ticker)
+            except Exception as e:
+                raise DataSourceError(source="pykrx", query=query, cause=e) from e
+            if not name:
+                continue  # 존재하지 않는 ticker는 결과에서 제외
+            rows.append({"ticker": ticker, "name": name})
+        return pd.DataFrame(rows, columns=["ticker", "name"])
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        ref_str = _to_yyyymmdd(reference_date)
+        markets = ["KOSPI", "KOSDAQ"] if include_kosdaq else ["KOSPI"]
+        query = f"get_all_tickers(include_kosdaq={include_kosdaq}, reference_date={reference_date!r})"
+
+        rows: list[dict[str, str]] = []
+        try:
+            for market in markets:
+                tickers = stock.get_market_ticker_list(ref_str, market=market)
+                for ticker in tickers:
+                    rows.append(
+                        {"ticker": ticker, "name": stock.get_market_ticker_name(ticker)}
+                    )
+        except Exception as e:
+            raise DataSourceError(source="pykrx", query=query, cause=e) from e
+        return pd.DataFrame(rows, columns=["ticker", "name"])
+
     def get_investor_net_buy(
         self, tickers: list[str], start: date, end: date
     ) -> pd.DataFrame:
