@@ -8,7 +8,6 @@ import pytest
 from swing_trader.data_sources import DataSource
 from swing_trader.dependencies import get_data_source
 from swing_trader.main import app
-from swing_trader.nodes.library import filters as filters_module
 
 
 class _FakeDataSource(DataSource):
@@ -88,9 +87,7 @@ def test_post_pipeline_run_with_empty_spec_returns_empty_result(client):
     assert data["terminal_node_ids"] == []
 
 
-def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source, monkeypatch):
-    monkeypatch.setattr(filters_module, "_today", lambda: date(2026, 5, 14))
-
+def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source):
     payload = {
         "nodes": [
             {"id": "src", "type": "kospi200_source", "params": {}},
@@ -105,6 +102,7 @@ def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source
             {"source": "src", "target": "flt"},
             {"source": "flt", "target": "out"},
         ],
+        "reference_time": "2026-05-14",
     }
     response = client.post("/pipeline/run", json=payload)
     assert response.status_code == 200

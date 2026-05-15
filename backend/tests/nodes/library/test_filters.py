@@ -1,6 +1,6 @@
 """BoxBreakoutFilterNode 테스트.
 
-날짜 처리는 테스트 결정성을 위해 ``_today`` helper를 monkeypatch한다.
+날짜 처리는 ExecutionContext.reference_time을 명시적으로 주입하여 결정성 확보.
 """
 
 from datetime import date
@@ -10,7 +10,6 @@ import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext, NodeCategory
-from swing_trader.nodes.library import filters as filters_module
 from swing_trader.nodes.library.filters import (
     BoxBreakoutFilterNode,
     ForeignNetBuyFilterNode,
@@ -91,9 +90,9 @@ def _ohlcv_rows(
 
 
 @pytest.fixture
-def fixed_today(monkeypatch):
-    """today를 2026-05-14로 고정."""
-    monkeypatch.setattr(filters_module, "_today", lambda: date(2026, 5, 14))
+def reference_time():
+    """``ExecutionContext.reference_time``으로 명시할 기준일 (테스트 결정성용)."""
+    return date(2026, 5, 14)
 
 
 def test_box_breakout_metadata():
@@ -101,7 +100,7 @@ def test_box_breakout_metadata():
     assert BoxBreakoutFilterNode.type_name == "box_breakout_filter"
 
 
-def test_box_breakout_passes_ticker_that_broke_out(fixed_today):
+def test_box_breakout_passes_ticker_that_broke_out(reference_time):
     # box_period=3, breakout_pct=5
     # 직전 3일 high.max() = 100, 기준일 close = 110 → 110 > 100*1.05=105 → 통과
     ohlcv = pd.DataFrame(
@@ -114,7 +113,7 @@ def test_box_breakout_passes_ticker_that_broke_out(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
@@ -122,7 +121,7 @@ def test_box_breakout_passes_ticker_that_broke_out(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_box_breakout_filters_out_non_breakout(fixed_today):
+def test_box_breakout_filters_out_non_breakout(reference_time):
     # 기준일 close=104 → 100*1.05=105 미만 → 제외
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -134,7 +133,7 @@ def test_box_breakout_filters_out_non_breakout(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
@@ -143,7 +142,7 @@ def test_box_breakout_filters_out_non_breakout(fixed_today):
     assert list(out.columns) == ["ticker", "name"]  # 컬럼 보존
 
 
-def test_box_breakout_mixed_tickers(fixed_today):
+def test_box_breakout_mixed_tickers(reference_time):
     # 두 종목: 005930은 돌파, 000660은 미돌파
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -162,7 +161,7 @@ def test_box_breakout_mixed_tickers(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
@@ -175,7 +174,7 @@ def test_box_breakout_mixed_tickers(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_box_breakout_skips_tickers_with_insufficient_data(fixed_today):
+def test_box_breakout_skips_tickers_with_insufficient_data(reference_time):
     # box_period=3 필요 + 기준일 1일 = 4일 데이터 필요. 3일만 줌 → 자동 skip
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -187,7 +186,7 @@ def test_box_breakout_skips_tickers_with_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params(box_period=3, breakout_pct=5.0))
@@ -195,7 +194,7 @@ def test_box_breakout_skips_tickers_with_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_box_breakout_raises_when_no_data_source(fixed_today):
+def test_box_breakout_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = BoxBreakoutFilterNode(BoxBreakoutFilterNode.Params())
 
@@ -220,7 +219,7 @@ def test_volume_surge_metadata():
     assert VolumeSurgeFilterNode.type_name == "volume_surge_filter"
 
 
-def test_volume_surge_passes_ticker_with_surge(fixed_today):
+def test_volume_surge_passes_ticker_with_surge(reference_time):
     # avg_period=3, multiplier=3.0
     # 직전 3일 평균 거래량 = 100, 기준일 거래량 = 350 → 350 >= 100 * 3 = 300 → 통과
     ohlcv = pd.DataFrame(
@@ -234,7 +233,7 @@ def test_volume_surge_passes_ticker_with_surge(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
@@ -242,7 +241,7 @@ def test_volume_surge_passes_ticker_with_surge(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_volume_surge_filters_out_no_surge(fixed_today):
+def test_volume_surge_filters_out_no_surge(reference_time):
     # 직전 3일 평균 = 100, 기준일 = 250 → 250 < 100 * 3 = 300 → 제외
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -255,7 +254,7 @@ def test_volume_surge_filters_out_no_surge(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
@@ -264,7 +263,7 @@ def test_volume_surge_filters_out_no_surge(fixed_today):
     assert list(out.columns) == ["ticker", "name"]  # 컬럼 보존
 
 
-def test_volume_surge_mixed_tickers(fixed_today):
+def test_volume_surge_mixed_tickers(reference_time):
     # 005930: 급증 통과 / 000660: 미달 제외
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -285,7 +284,7 @@ def test_volume_surge_mixed_tickers(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
@@ -298,7 +297,7 @@ def test_volume_surge_mixed_tickers(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_volume_surge_skips_tickers_with_insufficient_data(fixed_today):
+def test_volume_surge_skips_tickers_with_insufficient_data(reference_time):
     # avg_period=3이면 4일 데이터 필요. 3일만 → skip
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -311,7 +310,7 @@ def test_volume_surge_skips_tickers_with_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
@@ -319,7 +318,7 @@ def test_volume_surge_skips_tickers_with_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_volume_surge_skips_zero_avg_volume(fixed_today):
+def test_volume_surge_skips_zero_avg_volume(reference_time):
     # 직전 3일 평균이 0 (거래정지 등)이면 multiplier 비교 무의미 → skip
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -332,7 +331,7 @@ def test_volume_surge_skips_zero_avg_volume(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
@@ -340,7 +339,7 @@ def test_volume_surge_skips_zero_avg_volume(fixed_today):
     assert len(out) == 0
 
 
-def test_volume_surge_raises_when_no_data_source(fixed_today):
+def test_volume_surge_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params())
 
@@ -384,7 +383,7 @@ def test_foreign_net_buy_metadata():
     assert ForeignNetBuyFilterNode.type_name == "foreign_net_buy_filter"
 
 
-def test_foreign_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
+def test_foreign_net_buy_passes_ticker_with_consecutive_buying(reference_time):
     # consecutive_days=3, min_amount=0
     # 기준일 포함 직전 3일 [05-12, 05-13, 05-14] 외국인 모두 양수 → 통과
     investor = pd.DataFrame(
@@ -395,7 +394,7 @@ def test_foreign_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = ForeignNetBuyFilterNode(
@@ -405,7 +404,7 @@ def test_foreign_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_foreign_net_buy_filters_out_when_streak_breaks(fixed_today):
+def test_foreign_net_buy_filters_out_when_streak_breaks(reference_time):
     # 직전 3일 중 하루(05-13)가 순매도 → 연속 끊김 → 제외
     investor = pd.DataFrame(
         _investor_rows(
@@ -415,7 +414,7 @@ def test_foreign_net_buy_filters_out_when_streak_breaks(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = ForeignNetBuyFilterNode(
@@ -426,7 +425,7 @@ def test_foreign_net_buy_filters_out_when_streak_breaks(fixed_today):
     assert list(out.columns) == ["ticker", "name"]
 
 
-def test_foreign_net_buy_filters_out_zero_day(fixed_today):
+def test_foreign_net_buy_filters_out_zero_day(reference_time):
     # min_amount=0이라도 net=0인 날은 "순매수 아님" → 연속 깨짐 → 제외
     investor = pd.DataFrame(
         _investor_rows(
@@ -436,7 +435,7 @@ def test_foreign_net_buy_filters_out_zero_day(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = ForeignNetBuyFilterNode(
@@ -446,7 +445,7 @@ def test_foreign_net_buy_filters_out_zero_day(fixed_today):
     assert len(out) == 0
 
 
-def test_foreign_net_buy_filters_out_below_min_amount(fixed_today):
+def test_foreign_net_buy_filters_out_below_min_amount(reference_time):
     # 외국인은 매일 양수지만 min_amount=1억원 미달 → 제외
     investor = pd.DataFrame(
         _investor_rows(
@@ -456,7 +455,7 @@ def test_foreign_net_buy_filters_out_below_min_amount(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = ForeignNetBuyFilterNode(
@@ -466,7 +465,7 @@ def test_foreign_net_buy_filters_out_below_min_amount(fixed_today):
     assert len(out) == 0
 
 
-def test_foreign_net_buy_mixed_tickers(fixed_today):
+def test_foreign_net_buy_mixed_tickers(reference_time):
     investor = pd.DataFrame(
         _investor_rows(
             "005930",
@@ -480,7 +479,7 @@ def test_foreign_net_buy_mixed_tickers(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
@@ -495,7 +494,7 @@ def test_foreign_net_buy_mixed_tickers(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_foreign_net_buy_skips_tickers_with_insufficient_data(fixed_today):
+def test_foreign_net_buy_skips_tickers_with_insufficient_data(reference_time):
     # consecutive_days=3 필요한데 2일치만 → skip
     investor = pd.DataFrame(
         _investor_rows(
@@ -505,7 +504,7 @@ def test_foreign_net_buy_skips_tickers_with_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = ForeignNetBuyFilterNode(
@@ -515,7 +514,7 @@ def test_foreign_net_buy_skips_tickers_with_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_foreign_net_buy_raises_when_no_data_source(fixed_today):
+def test_foreign_net_buy_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = ForeignNetBuyFilterNode(ForeignNetBuyFilterNode.Params())
 
@@ -540,7 +539,7 @@ def test_institution_net_buy_metadata():
     assert InstitutionNetBuyFilterNode.type_name == "institution_net_buy_filter"
 
 
-def test_institution_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
+def test_institution_net_buy_passes_ticker_with_consecutive_buying(reference_time):
     # 기준일 포함 직전 3일 institution 모두 양수 → 통과
     investor = pd.DataFrame(
         _investor_rows(
@@ -551,7 +550,7 @@ def test_institution_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = InstitutionNetBuyFilterNode(
@@ -561,7 +560,7 @@ def test_institution_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_institution_net_buy_filters_out_when_streak_breaks(fixed_today):
+def test_institution_net_buy_filters_out_when_streak_breaks(reference_time):
     investor = pd.DataFrame(
         _investor_rows(
             "005930",
@@ -571,7 +570,7 @@ def test_institution_net_buy_filters_out_when_streak_breaks(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     node = InstitutionNetBuyFilterNode(
@@ -582,7 +581,7 @@ def test_institution_net_buy_filters_out_when_streak_breaks(fixed_today):
     assert list(out.columns) == ["ticker", "name"]
 
 
-def test_institution_net_buy_filters_out_below_min_amount(fixed_today):
+def test_institution_net_buy_filters_out_below_min_amount(reference_time):
     investor = pd.DataFrame(
         _investor_rows(
             "005930",
@@ -592,7 +591,7 @@ def test_institution_net_buy_filters_out_below_min_amount(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = InstitutionNetBuyFilterNode(
@@ -602,7 +601,7 @@ def test_institution_net_buy_filters_out_below_min_amount(fixed_today):
     assert len(out) == 0
 
 
-def test_institution_net_buy_skips_tickers_with_insufficient_data(fixed_today):
+def test_institution_net_buy_skips_tickers_with_insufficient_data(reference_time):
     investor = pd.DataFrame(
         _investor_rows(
             "005930",
@@ -612,7 +611,7 @@ def test_institution_net_buy_skips_tickers_with_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = InstitutionNetBuyFilterNode(
@@ -622,7 +621,7 @@ def test_institution_net_buy_skips_tickers_with_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_institution_net_buy_raises_when_no_data_source(fixed_today):
+def test_institution_net_buy_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = InstitutionNetBuyFilterNode(InstitutionNetBuyFilterNode.Params())
 
@@ -645,7 +644,7 @@ def test_moving_average_aligned_metadata():
     assert MovingAverageAlignedFilterNode.type_name == "moving_average_aligned_filter"
 
 
-def test_moving_average_aligned_passes_uptrend(fixed_today):
+def test_moving_average_aligned_passes_uptrend(reference_time):
     # short=2, mid=3, long=5
     # closes [80,90,100,110,120] → MA2=115, MA3=110, MA5=100 → 115>110>100 → 통과
     ohlcv = pd.DataFrame(
@@ -658,7 +657,7 @@ def test_moving_average_aligned_passes_uptrend(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = MovingAverageAlignedFilterNode(
@@ -668,7 +667,7 @@ def test_moving_average_aligned_passes_uptrend(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_moving_average_aligned_filters_out_downtrend(fixed_today):
+def test_moving_average_aligned_filters_out_downtrend(reference_time):
     # 하락 추세: closes [120,110,100,90,80] → MA2=85, MA3=90, MA5=100 → 역배열 → 제외
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -680,7 +679,7 @@ def test_moving_average_aligned_filters_out_downtrend(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = MovingAverageAlignedFilterNode(
@@ -691,7 +690,7 @@ def test_moving_average_aligned_filters_out_downtrend(fixed_today):
     assert list(out.columns) == ["ticker", "name"]
 
 
-def test_moving_average_aligned_filters_out_partial_alignment(fixed_today):
+def test_moving_average_aligned_filters_out_partial_alignment(reference_time):
     # short < mid (단기가 중기보다 낮음) → 제외
     # closes [80,100,90,110,100]
     #   MA2 = (110+100)/2 = 105
@@ -712,7 +711,7 @@ def test_moving_average_aligned_filters_out_partial_alignment(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = MovingAverageAlignedFilterNode(
@@ -722,7 +721,7 @@ def test_moving_average_aligned_filters_out_partial_alignment(fixed_today):
     assert len(out) == 0
 
 
-def test_moving_average_aligned_skips_insufficient_data(fixed_today):
+def test_moving_average_aligned_skips_insufficient_data(reference_time):
     # long=5인데 4일치 → skip
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -734,7 +733,7 @@ def test_moving_average_aligned_skips_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = MovingAverageAlignedFilterNode(
@@ -744,7 +743,7 @@ def test_moving_average_aligned_skips_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_moving_average_aligned_raises_when_no_data_source(fixed_today):
+def test_moving_average_aligned_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = MovingAverageAlignedFilterNode(MovingAverageAlignedFilterNode.Params())
 
@@ -774,7 +773,7 @@ def test_n_day_high_metadata():
     assert NDayHighFilterNode.type_name == "n_day_high_filter"
 
 
-def test_n_day_high_passes_ticker_at_new_high(fixed_today):
+def test_n_day_high_passes_ticker_at_new_high(reference_time):
     # period=4, tolerance=0
     # 직전 4일 [05-10..05-13] high.max = 100
     # 기준일 05-14 close = 105 → 105 >= 100 → 통과
@@ -788,7 +787,7 @@ def test_n_day_high_passes_ticker_at_new_high(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
 
     node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
@@ -796,7 +795,7 @@ def test_n_day_high_passes_ticker_at_new_high(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_n_day_high_filters_out_below_high(fixed_today):
+def test_n_day_high_filters_out_below_high(reference_time):
     # 직전 4일 high.max = 100, 기준일 close = 95 → 미달 → 제외
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -808,7 +807,7 @@ def test_n_day_high_filters_out_below_high(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
@@ -817,7 +816,7 @@ def test_n_day_high_filters_out_below_high(fixed_today):
     assert list(out.columns) == ["ticker", "name"]
 
 
-def test_n_day_high_with_tolerance_passes_near_high(fixed_today):
+def test_n_day_high_with_tolerance_passes_near_high(reference_time):
     # 직전 4일 high.max = 100, 기준일 close = 96
     # tolerance=5 → 100 * 0.95 = 95, 96 >= 95 → 통과
     ohlcv = pd.DataFrame(
@@ -830,7 +829,7 @@ def test_n_day_high_with_tolerance_passes_near_high(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=5.0))
@@ -838,7 +837,7 @@ def test_n_day_high_with_tolerance_passes_near_high(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_n_day_high_skips_insufficient_data(fixed_today):
+def test_n_day_high_skips_insufficient_data(reference_time):
     # period=4 → 5일치 데이터 필요 (직전 4일 + 기준일). 3일치만 → skip
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -850,7 +849,7 @@ def test_n_day_high_skips_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}])
 
     node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
@@ -858,7 +857,7 @@ def test_n_day_high_skips_insufficient_data(fixed_today):
     assert len(out) == 0
 
 
-def test_n_day_high_raises_when_no_data_source(fixed_today):
+def test_n_day_high_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = NDayHighFilterNode(NDayHighFilterNode.Params())
 
@@ -881,7 +880,7 @@ def test_market_cap_range_metadata():
     assert MarketCapRangeFilterNode.type_name == "market_cap_range_filter"
 
 
-def test_market_cap_range_passes_in_range(fixed_today):
+def test_market_cap_range_passes_in_range(reference_time):
     # 1조 ≤ 시총 ≤ 10조 범위
     market_cap = pd.DataFrame(
         [
@@ -891,7 +890,7 @@ def test_market_cap_range_passes_in_range(fixed_today):
         ]
     )
     fake = _FakeDataSource(market_cap=market_cap)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
@@ -910,7 +909,7 @@ def test_market_cap_range_passes_in_range(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_market_cap_range_min_only(fixed_today):
+def test_market_cap_range_min_only(reference_time):
     market_cap = pd.DataFrame(
         [
             {"ticker": "005930", "market_cap": 5_000_000_000_000},
@@ -919,7 +918,7 @@ def test_market_cap_range_min_only(fixed_today):
         ]
     )
     fake = _FakeDataSource(market_cap=market_cap)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930"},
@@ -935,7 +934,7 @@ def test_market_cap_range_min_only(fixed_today):
     assert set(out["ticker"]) == {"005930", "000660"}
 
 
-def test_market_cap_range_max_only(fixed_today):
+def test_market_cap_range_max_only(reference_time):
     market_cap = pd.DataFrame(
         [
             {"ticker": "005930", "market_cap": 5_000_000_000_000},
@@ -943,7 +942,7 @@ def test_market_cap_range_max_only(fixed_today):
         ]
     )
     fake = _FakeDataSource(market_cap=market_cap)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])
 
     node = MarketCapRangeFilterNode(
@@ -953,11 +952,11 @@ def test_market_cap_range_max_only(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_market_cap_range_skips_missing_market_cap(fixed_today):
+def test_market_cap_range_skips_missing_market_cap(reference_time):
     # market_cap에 없는 ticker는 skip (조회 실패)
     market_cap = pd.DataFrame([{"ticker": "005930", "market_cap": 5_000_000_000_000}])
     fake = _FakeDataSource(market_cap=market_cap)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "005930"},
@@ -972,7 +971,7 @@ def test_market_cap_range_skips_missing_market_cap(fixed_today):
     assert list(out["ticker"]) == ["005930"]
 
 
-def test_market_cap_range_raises_when_no_data_source(fixed_today):
+def test_market_cap_range_raises_when_no_data_source(reference_time):
     df_in = pd.DataFrame([{"ticker": "005930"}])
     node = MarketCapRangeFilterNode(
         MarketCapRangeFilterNode.Params(min_marketcap=1_000_000_000_000)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar
 
@@ -20,11 +21,17 @@ TICKER_COLUMN = "ticker"
 class ExecutionContext:
     """Pipeline 실행 시 모든 노드에 전달되는 컨텍스트.
 
-    MVP 0에는 ``data_source``만. MVP 2에서 ``reference_time``,
-    sub-pipeline runner 등이 같은 자리에 추가된다.
+    ``reference_time``은 모든 노드의 "기준 시점" — Live 모드에서는 ``None``(``date.today()``로
+    해석), Backtest 모드에서는 메타 노드가 과거 여러 값으로 제어. Look-ahead bias 방지의
+    핵심: 시점 t의 노드 실행 시 시점 t 이전 데이터만 사용해야 한다 ([ADR 0001]).
     """
 
     data_source: DataSource | None = None
+    reference_time: date | None = None
+
+    def now(self) -> date:
+        """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""
+        return self.reference_time if self.reference_time is not None else date.today()
 
 
 def _require_ticker_column(df: pd.DataFrame, *, type_name: str, role: str) -> None:
@@ -79,7 +86,12 @@ class RegularNode(Node, ABC):
 
 
 class MetaNode(Node, ABC):
-    """메타 노드 — 시점 재실행기. Phase 2에서 구체화. 현 시점은 marker."""
+    """메타 노드 — 시점 재실행기. 현재는 marker, 본격 인터페이스는 작업 단위 3(Backtest)에서.
+
+    일반 노드와 달리 자신의 입력 파이프라인 정의를 참조하여 ``ExecutionContext.reference_time``
+    을 바꿔가며 반복 실행. Pipeline 엔진이 메타 노드를 만나면 일반 노드의 ``run`` 시그니처
+    (DataFrame in → DataFrame out) 대신 sub-pipeline 재실행기를 전달한다. ([ADR 0001])
+    """
 
 
 class SourceNode(RegularNode, ABC):

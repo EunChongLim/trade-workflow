@@ -15,7 +15,6 @@ from swing_trader.nodes import (
     Pipeline,
     PipelineSpec,
 )
-from swing_trader.nodes.library import filters as filters_module
 from swing_trader.nodes.library import register_all_nodes
 
 
@@ -81,9 +80,8 @@ class _FakeDataSource(DataSource):
         raise NotImplementedError
 
 
-def test_mvp0_three_node_pipeline_returns_breakout_only(monkeypatch):
+def test_mvp0_three_node_pipeline_returns_breakout_only():
     register_all_nodes()
-    monkeypatch.setattr(filters_module, "_today", lambda: date(2026, 5, 14))
 
     spec = PipelineSpec(
         nodes=[
@@ -100,7 +98,9 @@ def test_mvp0_three_node_pipeline_returns_breakout_only(monkeypatch):
             EdgeSpec(source="flt", target="out"),
         ],
     )
-    context = ExecutionContext(data_source=_FakeDataSource())
+    context = ExecutionContext(
+        data_source=_FakeDataSource(), reference_time=date(2026, 5, 14)
+    )
     result = Pipeline(spec).run(context)
 
     tickers = [row["ticker"] for row in result.node_results["out"]]

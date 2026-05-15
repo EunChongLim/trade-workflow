@@ -11,18 +11,13 @@ raw 계산 방식만 노드마다 다르며 마무리(랭킹 + 매핑)는 ``_Per
 from __future__ import annotations
 
 from abc import abstractmethod
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import ClassVar
 
 import pandas as pd
 from pydantic import Field
 
 from ..base import ExecutionContext, ParamsBase, ScoreNode
-
-
-def _today() -> date:
-    """``date.today``를 모듈 경계로 노출 — 테스트에서 monkeypatch."""
-    return date.today()
 
 
 class _PercentileScoreNode(ScoreNode):
@@ -77,7 +72,7 @@ class VolumeScoreNode(_PercentileScoreNode):
         self, df: pd.DataFrame, context: ExecutionContext
     ) -> dict[str, float]:
         tickers = df["ticker"].tolist()
-        today = _today()
+        today = context.now()
         lookback_days = self.params.avg_period * 2 + 14
         start = today - timedelta(days=lookback_days)
         ohlcv = context.data_source.get_ohlcv(tickers, start, today)
@@ -114,7 +109,7 @@ class MomentumScoreNode(_PercentileScoreNode):
         self, df: pd.DataFrame, context: ExecutionContext
     ) -> dict[str, float]:
         tickers = df["ticker"].tolist()
-        today = _today()
+        today = context.now()
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
         ohlcv = context.data_source.get_ohlcv(tickers, start, today)
@@ -154,7 +149,7 @@ class DemandScoreNode(_PercentileScoreNode):
         self, df: pd.DataFrame, context: ExecutionContext
     ) -> dict[str, float]:
         tickers = df["ticker"].tolist()
-        today = _today()
+        today = context.now()
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
         investor = context.data_source.get_investor_net_buy(tickers, start, today)

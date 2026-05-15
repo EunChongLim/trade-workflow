@@ -12,5 +12,7 @@ def run_pipeline(
     spec: PipelineSpec,
     data_source: DataSource = Depends(get_data_source),
 ) -> PipelineResult:
-    context = ExecutionContext(data_source=data_source)
+    context = ExecutionContext(
+        data_source=data_source, reference_time=spec.reference_time
+    )
     return Pipeline(spec).run(context)

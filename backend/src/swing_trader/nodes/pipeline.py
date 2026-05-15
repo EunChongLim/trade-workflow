@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -25,6 +26,9 @@ class EdgeSpec(BaseModel):
 class PipelineSpec(BaseModel):
     nodes: list[NodeSpec]
     edges: list[EdgeSpec]
+    reference_time: date | None = None
+    """Live 모드는 ``None``(``date.today()``로 해석). Backtest 모드 외에도 클라이언트가
+    명시적 시점 분석을 원할 때 사용 가능."""
 
 
 class PipelineResult(BaseModel):

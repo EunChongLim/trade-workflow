@@ -28,6 +28,8 @@ export interface EdgeSpec {
 export interface PipelineSpec {
   nodes: NodeSpec[];
   edges: EdgeSpec[];
+  /** ISO date (YYYY-MM-DD). Live 모드는 생략 — 백엔드가 ``date.today()`` 사용. */
+  reference_time?: string;
 }
 
 export interface PipelineResult {

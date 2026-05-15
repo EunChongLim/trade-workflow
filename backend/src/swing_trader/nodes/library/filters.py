@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import ClassVar
 
 import pandas as pd
@@ -10,11 +10,6 @@ from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, FilterNode, ParamsBase
 from ..errors import NodeContractError
-
-
-def _today() -> date:
-    """``date.today``를 모듈 경계로 노출 — 테스트에서 monkeypatch."""
-    return date.today()
 
 
 class BoxBreakoutFilterParams(ParamsBase):
@@ -44,7 +39,7 @@ class BoxBreakoutFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         # box_period 영업일을 보장하기 위해 calendar 기준 2배 + buffer
         lookback_days = self.params.box_period * 2 + 14
         start = today - timedelta(days=lookback_days)
@@ -91,7 +86,7 @@ class VolumeSurgeFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         lookback_days = self.params.avg_period * 2 + 14
         start = today - timedelta(days=lookback_days)
         ohlcv = context.data_source.get_ohlcv(tickers, start, today)
@@ -137,7 +132,7 @@ class _InvestorNetBuyFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         lookback_days = self.params.consecutive_days * 2 + 14
         start = today - timedelta(days=lookback_days)
         investor = context.data_source.get_investor_net_buy(tickers, start, today)
@@ -201,7 +196,7 @@ class MovingAverageAlignedFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         lookback_days = self.params.long * 2 + 14
         start = today - timedelta(days=lookback_days)
         ohlcv = context.data_source.get_ohlcv(tickers, start, today)
@@ -249,7 +244,7 @@ class NDayHighFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
         ohlcv = context.data_source.get_ohlcv(tickers, start, today)
@@ -339,8 +334,10 @@ class MarketCapRangeFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = _today()
+        today = context.now()
         market_cap = context.data_source.get_market_cap(tickers, reference_date=today)
+        # NOTE: market_cap의 reference_date도 ExecutionContext.now() 기준 — Backtest 모드의
+        # Look-ahead bias 방지 ([ADR 0001]).
         cap_lookup = dict(zip(market_cap["ticker"], market_cap["market_cap"]))
 
         passed: list[str] = []

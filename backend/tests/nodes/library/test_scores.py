@@ -1,6 +1,6 @@
 """Score 노드 테스트.
 
-날짜 처리는 테스트 결정성을 위해 ``_today`` helper를 monkeypatch한다.
+날짜 처리는 ExecutionContext.reference_time을 명시적으로 주입하여 결정성 확보.
 """
 
 from datetime import date
@@ -10,7 +10,6 @@ import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext, NodeCategory
-from swing_trader.nodes.library import scores as scores_module
 from swing_trader.nodes.library.scores import (
     DemandScoreNode,
     MomentumScoreNode,
@@ -84,9 +83,9 @@ def _ohlcv_rows(
 
 
 @pytest.fixture
-def fixed_today(monkeypatch):
-    """today를 2026-05-14로 고정."""
-    monkeypatch.setattr(scores_module, "_today", lambda: date(2026, 5, 14))
+def reference_time():
+    """``ExecutionContext.reference_time``으로 명시할 기준일 (테스트 결정성용)."""
+    return date(2026, 5, 14)
 
 
 def test_volume_score_metadata():
@@ -94,7 +93,7 @@ def test_volume_score_metadata():
     assert VolumeScoreNode.type_name == "volume_score"
 
 
-def test_volume_score_assigns_percentile_rank(fixed_today):
+def test_volume_score_assigns_percentile_rank(reference_time):
     # avg_period=2: 직전 2일 평균 거래량 100, 기준일 거래량 ratio: A=3, B=1, C=2
     # → percentile rank * 100: A=100, B≈33.33, C≈66.67
     ohlcv = pd.DataFrame(
@@ -103,7 +102,7 @@ def test_volume_score_assigns_percentile_rank(fixed_today):
         + _ohlcv_rows("C", ["2026-05-12", "2026-05-13", "2026-05-14"], volumes=[100, 100, 200])
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}])
 
     node = VolumeScoreNode(VolumeScoreNode.Params(avg_period=2))
@@ -118,7 +117,7 @@ def test_volume_score_assigns_percentile_rank(fixed_today):
     assert set(out.columns) == {"ticker", "score_volume"}
 
 
-def test_volume_score_returns_nan_for_insufficient_data(fixed_today):
+def test_volume_score_returns_nan_for_insufficient_data(reference_time):
     # avg_period=3 → 4일 데이터 필요. B는 2일만 줌 → NaN.
     # A는 모집단에서 유일하게 raw 계산 가능 → percentile rank 100.
     ohlcv = pd.DataFrame(
@@ -130,7 +129,7 @@ def test_volume_score_returns_nan_for_insufficient_data(fixed_today):
         + _ohlcv_rows("B", ["2026-05-13", "2026-05-14"], volumes=[100, 200])
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = VolumeScoreNode(VolumeScoreNode.Params(avg_period=3))
@@ -140,14 +139,14 @@ def test_volume_score_returns_nan_for_insufficient_data(fixed_today):
     assert pd.isna(scores["B"])
 
 
-def test_volume_score_returns_nan_when_prior_average_is_zero(fixed_today):
+def test_volume_score_returns_nan_when_prior_average_is_zero(reference_time):
     # 거래정지 등으로 직전 N일 거래량이 모두 0이면 ratio가 정의 불가 → NaN
     ohlcv = pd.DataFrame(
         _ohlcv_rows("A", ["2026-05-12", "2026-05-13", "2026-05-14"], volumes=[100, 100, 300])
         + _ohlcv_rows("B", ["2026-05-12", "2026-05-13", "2026-05-14"], volumes=[0, 0, 100])
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = VolumeScoreNode(VolumeScoreNode.Params(avg_period=2))
@@ -157,14 +156,14 @@ def test_volume_score_returns_nan_when_prior_average_is_zero(fixed_today):
     assert pd.isna(scores["B"])
 
 
-def test_volume_score_preserves_input_columns(fixed_today):
+def test_volume_score_preserves_input_columns(reference_time):
     # 입력 컬럼(ticker, name 등)이 출력에도 그대로 — ScoreNode 계약
     ohlcv = pd.DataFrame(
         _ohlcv_rows("A", ["2026-05-12", "2026-05-13", "2026-05-14"], volumes=[100, 100, 200])
         + _ohlcv_rows("B", ["2026-05-12", "2026-05-13", "2026-05-14"], volumes=[100, 100, 100])
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame(
         [
             {"ticker": "A", "name": "에이", "marketcap": 1_000_000_000_000},
@@ -198,7 +197,7 @@ def test_momentum_score_metadata():
     assert MomentumScoreNode.type_name == "momentum_score"
 
 
-def test_momentum_score_assigns_percentile_rank_on_returns(fixed_today):
+def test_momentum_score_assigns_percentile_rank_on_returns(reference_time):
     # period=2: 기준일 close / 2일 전 close - 1 = N일 수익률
     # A: 110/100-1 = 0.10, B: 100/100-1 = 0.00, C: 105/100-1 = 0.05
     # ranking: A=100, C=66.67, B=33.33
@@ -217,7 +216,7 @@ def test_momentum_score_assigns_percentile_rank_on_returns(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}])
 
     node = MomentumScoreNode(MomentumScoreNode.Params(period=2))
@@ -229,7 +228,7 @@ def test_momentum_score_assigns_percentile_rank_on_returns(fixed_today):
     assert scores["C"] == pytest.approx(200 / 3)
 
 
-def test_momentum_score_returns_nan_for_insufficient_data(fixed_today):
+def test_momentum_score_returns_nan_for_insufficient_data(reference_time):
     # period=3 → 4일 데이터 필요. B는 2일만 → NaN
     ohlcv = pd.DataFrame(
         _ohlcv_rows(
@@ -241,7 +240,7 @@ def test_momentum_score_returns_nan_for_insufficient_data(fixed_today):
         )
     )
     fake = _FakeDataSource(ohlcv=ohlcv)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = MomentumScoreNode(MomentumScoreNode.Params(period=3))
@@ -285,7 +284,7 @@ def test_demand_score_metadata():
     assert DemandScoreNode.type_name == "demand_score"
 
 
-def test_demand_score_assigns_percentile_rank_on_weighted_sum(fixed_today):
+def test_demand_score_assigns_percentile_rank_on_weighted_sum(reference_time):
     # period=2 (기준일 포함 직전 2일): weight_foreign=1, weight_institution=1
     # A: 1*(100+200) + 1*(50+50) = 400
     # B: 1*(-100-100) + 1*(50+50) = -100
@@ -301,7 +300,7 @@ def test_demand_score_assigns_percentile_rank_on_weighted_sum(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}])
 
     node = DemandScoreNode(
@@ -315,7 +314,7 @@ def test_demand_score_assigns_percentile_rank_on_weighted_sum(fixed_today):
     assert scores["B"] == pytest.approx(100 / 3)
 
 
-def test_demand_score_respects_weights(fixed_today):
+def test_demand_score_respects_weights(reference_time):
     # weight_foreign=2, weight_institution=0.5
     # A: 2*(100+200) + 0.5*(50+50) = 600 + 50 = 650
     # B: 2*(-100-100) + 0.5*(50+50) = -400 + 50 = -350
@@ -327,7 +326,7 @@ def test_demand_score_respects_weights(fixed_today):
         )
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = DemandScoreNode(
@@ -340,7 +339,7 @@ def test_demand_score_respects_weights(fixed_today):
     assert scores["B"] == pytest.approx(50.0)
 
 
-def test_demand_score_with_zero_weight_ignores_that_side(fixed_today):
+def test_demand_score_with_zero_weight_ignores_that_side(reference_time):
     # weight_foreign=0 → 기관만 본다. 기관: A=200, B=100. ranking: A=100, B=50.
     # 외국인은 A가 음수지만 무시되므로 A가 1등.
     investor = pd.DataFrame(
@@ -348,7 +347,7 @@ def test_demand_score_with_zero_weight_ignores_that_side(fixed_today):
         + _investor_rows("B", ["2026-05-13", "2026-05-14"], foreign=[100, 100], institution=[50, 50])
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = DemandScoreNode(
@@ -361,7 +360,7 @@ def test_demand_score_with_zero_weight_ignores_that_side(fixed_today):
     assert scores["B"] == pytest.approx(50.0)
 
 
-def test_demand_score_returns_nan_for_insufficient_data(fixed_today):
+def test_demand_score_returns_nan_for_insufficient_data(reference_time):
     # period=3 → 3일 데이터 필요. B는 1일만 → NaN
     investor = pd.DataFrame(
         _investor_rows(
@@ -373,7 +372,7 @@ def test_demand_score_returns_nan_for_insufficient_data(fixed_today):
         + _investor_rows("B", ["2026-05-14"], foreign=[100], institution=[50])
     )
     fake = _FakeDataSource(investor=investor)
-    ctx = ExecutionContext(data_source=fake)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
     df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
 
     node = DemandScoreNode(

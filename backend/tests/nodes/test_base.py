@@ -40,6 +40,21 @@ def test_params_base_rejects_unknown_keys():
 def test_execution_context_default_is_empty():
     ctx = ExecutionContext()
     assert ctx.data_source is None
+    assert ctx.reference_time is None
+
+
+def test_execution_context_now_returns_today_when_reference_time_unset():
+    from datetime import date
+
+    ctx = ExecutionContext()
+    assert ctx.now() == date.today()
+
+
+def test_execution_context_now_returns_reference_time_when_set():
+    from datetime import date
+
+    ctx = ExecutionContext(reference_time=date(2025, 1, 15))
+    assert ctx.now() == date(2025, 1, 15)
 
 
 def test_regular_node_requires_run_implementation():
