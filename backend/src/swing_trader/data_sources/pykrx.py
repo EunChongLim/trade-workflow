@@ -201,7 +201,10 @@ class PyKrxDataSource(DataSource):
                     source="pykrx",
                     query=query,
                     cause=RuntimeError(
-                        "KRX returned empty investor data — KRX API likely degraded"
+                        "KRX returned empty investor data. 외국인/기관 순매수는 "
+                        "KRX 회원 인증이 필요합니다 — KRX_ID / KRX_PW 환경변수를 "
+                        "설정한 뒤 백엔드를 재시작하세요. (KRX 회원 가입: "
+                        "https://global.krx.co.kr 또는 https://data.krx.co.kr)"
                     ),
                 )
             df = raw.rename(columns=_PYKRX_INVESTOR_TO_ENGLISH).reset_index()

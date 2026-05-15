@@ -166,11 +166,11 @@ swing-trader의 MVP 단계별 구현 작업 가이드. 다음 세션(다른 AI �
 - 자주 쓰이는 보조 노드(RSI, 종합 점수 등) 사용 가능
 
 ### 작업 단위
-1. **알림 노드** (텔레그램 봇 — 가장 흔히 쓰임)
-2. **발굴 기록 DB (Persist 노드)** — SQLite에 시점별 발굴 결과 저장
-3. **보조 Filter/Score 노드** — RSI 범위, 골든크로스, 종합 점수 등 ([node-catalog.md](node-catalog.md) "후반" 표시 노드)
-4. **종목 상세 카드 Output**
-5. **UX 폴리싱** — 에러 처리, 로딩 상태, 단축키 등
+1. **발굴 기록 DB (Persist 노드)** — SQLite에 시점별 발굴 결과 저장
+2. **보조 Filter/Score 노드** — RSI 범위, 골든크로스, 종합 점수 등 ([node-catalog.md](node-catalog.md) "후반" 표시 노드)
+3. **종목 상세 카드 Output**
+4. **UX 폴리싱** — 에러 처리, 로딩 상태, 단축키 등
+5. **알림 노드** (텔레그램 봇 — 외부 API 의존성 있어 마지막으로 미룸)
 
 ### 예상 세션 수
 3~4 세션
@@ -201,7 +201,7 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 0 / 작업 단위 6 (프론트엔드 노드 캔버스 — React Flow + 라이브러리 패널 + 파라미터 폼 + 실행 버튼 + 결과 리스트)
 - [x] MVP 0 / 작업 단위 7 (E2E 통합 검증 — 코스피200 → 박스권 돌파 → 결과 리스트로 실제 종목 발굴 성공)
 - [x] **🎉 MVP 0 완료** — 노드 3개로 한국 주식 분석이 실제 동작
-- [x] MVP 1 / 작업 단위 1 (Filter 노드 6개 추가 — 거래량 급증 / 외국인 순매수 / 기관 순매수 / 이평선 정배열 / N일 신고가 / 시가총액 범위; `DataSource.get_investor_net_buy`·`get_market_cap` 추상 메서드 추가, 외국인/기관은 공통 베이스로 추출)
+- [x] MVP 1 / 작업 단위 1 (Filter 노드 6개 추가 — 거래량 급증 / 외국인 순매수 / 기관 순매수 / 이평선 정배열 / N일 신고가 / 시가총액 범위; `DataSource.get_investor_net_buy`·`get_market_cap` 추상 메서드 추가, 외국인/기관은 공통 베이스로 추출. **외국인/기관/수급(DemandScore) 노드는 KRX 회원 인증 필요** — `KRX_ID`/`KRX_PW` 환경변수 설정 후 사용 가능. 미설정 시 안내 에러)
 - [x] MVP 1 / 작업 단위 2 (Score 노드 3개 추가 — 거래량 점수 / 모멘텀 점수 / 수급 점수; 모집단 백분위 순위 × 100 패턴, `_PercentileScoreNode` 공통 베이스, 데이터 부족 종목은 NaN)
 - [x] MVP 1 / 작업 단위 3 (Combine 노드 — 단일 `SetCombineNode` + `mode` 파라미터 AND/OR/DIFFERENCE/XOR; AND/OR는 N-입력, DIFFERENCE/XOR는 2-입력 강제; 컬럼 충돌 시 첫 번째 입력 우선)
 - [x] MVP 1 / 작업 단위 4 (`ScoreThresholdFilterNode` — `column` ≥ `threshold` 통과; NaN은 자동 탈락; Score 노드와 페어링 패턴)
@@ -223,7 +223,7 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 
 ## Phase 1 완성 — 알림 + 보조 (다음 단계)
 
-상세는 [Phase 1 완성](#phase-1-완성--알림--보조) 섹션 참조. 시작 시 작업 단위 1(알림 노드)부터.
+상세는 [Phase 1 완성](#phase-1-완성--알림--보조) 섹션 참조. 시작 시 작업 단위 1(발굴 기록 DB)부터. 알림 노드는 외부 API 의존성 때문에 마지막 작업 단위로 미뤄짐.
 
 ---
 
