@@ -9,6 +9,7 @@ from .filters import (
     MarketCapRangeFilterNode,
     MovingAverageAlignedFilterNode,
     NDayHighFilterNode,
+    ScoreThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
 from .outputs import ResultListOutputNode
@@ -27,6 +28,7 @@ ALL_LIBRARY_NODES = [
     VolumeScoreNode,
     MomentumScoreNode,
     DemandScoreNode,
+    ScoreThresholdFilterNode,
     SetCombineNode,
     ResultListOutputNode,
 ]
@@ -54,6 +56,7 @@ __all__ = [
     "MovingAverageAlignedFilterNode",
     "NDayHighFilterNode",
     "ResultListOutputNode",
+    "ScoreThresholdFilterNode",
     "SetCombineNode",
     "VolumeScoreNode",
     "VolumeSurgeFilterNode",

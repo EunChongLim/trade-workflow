@@ -9,6 +9,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, FilterNode, ParamsBase
+from ..errors import NodeContractError
 
 
 def _today() -> date:
@@ -290,6 +291,31 @@ class MarketCapRangeFilterParams(ParamsBase):
                 f"max_marketcap ({self.max_marketcap})"
             )
         return self
+
+
+class ScoreThresholdFilterParams(ParamsBase):
+    column: str = Field(min_length=1, description="비교할 점수 컬럼 이름 (예: 'score_volume')")
+    threshold: float = Field(description="이 값 이상이면 통과 (≥)")
+
+
+class ScoreThresholdFilterNode(FilterNode):
+    """입력 DataFrame의 ``column`` 값이 ``threshold`` 이상인 종목만 통과시킨다.
+
+    NaN 값은 자동 탈락. Score 노드 출력을 받아 상/하위 컷오프할 때 사용.
+    """
+
+    type_name = "score_threshold_filter"
+    display_name = "점수 임계값"
+    Params = ScoreThresholdFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if self.params.column not in df.columns:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"Input missing required column: {self.params.column!r}",
+            )
+        mask = (df[self.params.column] >= self.params.threshold).fillna(False)
+        return df[mask].copy()
 
 
 class MarketCapRangeFilterNode(FilterNode):

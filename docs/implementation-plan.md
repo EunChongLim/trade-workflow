@@ -204,7 +204,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 1 / 작업 단위 1 (Filter 노드 6개 추가 — 거래량 급증 / 외국인 순매수 / 기관 순매수 / 이평선 정배열 / N일 신고가 / 시가총액 범위; `DataSource.get_investor_net_buy`·`get_market_cap` 추상 메서드 추가, 외국인/기관은 공통 베이스로 추출)
 - [x] MVP 1 / 작업 단위 2 (Score 노드 3개 추가 — 거래량 점수 / 모멘텀 점수 / 수급 점수; 모집단 백분위 순위 × 100 패턴, `_PercentileScoreNode` 공통 베이스, 데이터 부족 종목은 NaN)
 - [x] MVP 1 / 작업 단위 3 (Combine 노드 — 단일 `SetCombineNode` + `mode` 파라미터 AND/OR/DIFFERENCE/XOR; AND/OR는 N-입력, DIFFERENCE/XOR는 2-입력 강제; 컬럼 충돌 시 첫 번째 입력 우선)
-- [ ] **다음: MVP 1 작업 단위 4 — 점수 임계값 Filter 노드** (Score 컬럼 ≥ threshold 통과)
+- [x] MVP 1 / 작업 단위 4 (`ScoreThresholdFilterNode` — `column` ≥ `threshold` 통과; NaN은 자동 탈락; Score 노드와 페어링 패턴)
+- [ ] **다음: MVP 1 작업 단위 5 — Source 노드 2개** (사용자 정의 종목 / 전체 시장)
 
 ---
 
