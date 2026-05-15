@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlowProvider,
   addEdge,
@@ -18,8 +18,33 @@ import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas } from "./PipelineCanvas";
 import { ResultPanel } from "./ResultPanel";
-import { buildPipelineSpec } from "./pipeline-spec";
+import {
+  buildPipelineSpec,
+  buildPreviewPipelineSpec,
+} from "./pipeline-spec";
 import type { NodeMeta, PipelineResult } from "./types";
+
+const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
+const AUTO_PREVIEW_DEBOUNCE_MS = 500;
+
+function loadStoredRunResult(): PipelineResult | null {
+  try {
+    const raw = sessionStorage.getItem(RUN_RESULT_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PipelineResult;
+  } catch {
+    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    return null;
+  }
+}
+
+function persistRunResult(result: PipelineResult | null): void {
+  if (result === null) {
+    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+  } else {
+    sessionStorage.setItem(RUN_RESULT_STORAGE_KEY, JSON.stringify(result));
+  }
+}
 
 export default function App() {
   const [library, setLibrary] = useState<NodeMeta[]>([]);
@@ -29,14 +54,53 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
-  const [runResult, setRunResult] = useState<PipelineResult | null>(null);
+  // 전체 실행 결과 (sessionStorage 백업) — 메타 노드 결과는 여기서만 옴
+  const [runResult, setRunResult] = useState<PipelineResult | null>(() =>
+    loadStoredRunResult(),
+  );
   const [runError, setRunError] = useState<string | null>(null);
+  // 자동 미리보기 결과 (메타 노드 + 후손 제외, 메모리 only)
+  const [previewResult, setPreviewResult] = useState<PipelineResult | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     getNodes()
       .then(setLibrary)
       .catch((e: Error) => setLibraryError(e.message));
   }, []);
+
+  // 자동 미리보기 — 그래프 변경 후 500ms 디바운스
+  useEffect(() => {
+    if (nodes.length === 0) {
+      setPreviewResult(null);
+      return;
+    }
+    const handle = setTimeout(async () => {
+      // 진행 중인 이전 요청 취소
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      try {
+        const spec = buildPreviewPipelineSpec(nodes, edges);
+        if (spec.nodes.length === 0) {
+          setPreviewResult(null);
+          return;
+        }
+        const result = await runPipeline(spec);
+        if (!controller.signal.aborted) {
+          setPreviewResult(result);
+        }
+      } catch {
+        // 자동 미리보기 에러는 silent — 그래프가 invalid 상태일 수 있음
+      }
+    }, AUTO_PREVIEW_DEBOUNCE_MS);
+    return () => clearTimeout(handle);
+  }, [nodes, edges]);
+
+  // 전체 실행 결과를 sessionStorage에 백업
+  useEffect(() => {
+    persistRunResult(runResult);
+  }, [runResult]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node>[]) =>
@@ -102,6 +166,22 @@ export default function App() {
     }
   }, [nodes, edges]);
 
+  // 통합 결과 — preview(최신 일반 노드) + runResult(메타 노드 포함 전체)
+  // preview 결과를 우선시하되 runResult의 메타 노드 결과는 보존.
+  const combinedResult = useMemo<PipelineResult | null>(() => {
+    if (!previewResult && !runResult) return null;
+    return {
+      node_results: {
+        ...(runResult?.node_results ?? {}),
+        ...(previewResult?.node_results ?? {}),
+      },
+      terminal_node_ids:
+        runResult?.terminal_node_ids ??
+        previewResult?.terminal_node_ids ??
+        [],
+    };
+  }, [previewResult, runResult]);
+
   const canRun = nodes.length > 0 && !running;
 
   return (
@@ -114,7 +194,7 @@ export default function App() {
             onClick={onRun}
             disabled={!canRun}
           >
-            {running ? "실행 중..." : "실행"}
+            {running ? "실행 중..." : "전체 실행"}
           </button>
         </div>
       </header>
@@ -158,7 +238,7 @@ export default function App() {
         <div className={styles.sidebarSection}>
           <h2 className={styles.sidebarHeading}>결과</h2>
           <ResultPanel
-            result={runResult}
+            result={combinedResult}
             error={runError}
             running={running}
             selectedNodeId={selectedId}

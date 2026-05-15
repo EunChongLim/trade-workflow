@@ -216,7 +216,14 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 2 / 작업 단위 3b (Backtest 시뮬레이션 엔진 — `BacktestParams` 확장: `start_date`/`end_date`/`max_positions`/`interval`/`entry_rule`(`next_day_open`/`next_day_close`/`limit_price`)/`entry_limit_pct`/`hold_days`/`stop_loss_pct`/`take_profit_pct`/`sort_by_column`, `model_validator`로 청산 규칙 최소 하나 + limit_price↔entry_limit_pct invariant; `DataSource.get_business_days` 추상 메서드 추가, PyKrx는 KOSPI 종합지수(`1001`) OHLCV 인덱스로, FDR은 `KS11`로 영업일 추출; 시뮬레이션 엔진은 영업일 캘린더 매일 순회하며 진입 큐잉(시점 t → 다음 영업일 진입)·청산 first-trigger 우선순위(`stop_loss` > `take_profit` > `time`) + `end_of_data` 강제 청산; 거래내역 DataFrame: 기본 9컬럼 + entry 시점 `score_*` 컬럼 보존; max_positions 풀 가득 시 신규 발굴 skip)
 - [x] MVP 2 / 작업 단위 4 (Output 캔들 차트 노드 — `CandleChartOutputNode`: 입력 DataFrame의 각 ticker에 대해 OHLCV+이평선을 `ohlcv` nested 컬럼으로 부착, `period_days`/`ma_periods` 파라미터; 백엔드는 `OutputNode.run`을 override하여 입력 컬럼 보존 + 데이터 enrichment, 거래 컬럼(entry_date/exit_date/entry_price/exit_price)은 변형 없이 통과; 프론트는 `lightweight-charts` 도입, `ResultPanel`이 `ohlcv` 컬럼 감지 시 `CandleChartView`로 분기, ticker 셀렉터 + 거래 마커(▲매수/▼청산) 자동 표시; Backtest→CandleChart 한 그래프 통합 검증)
 - [x] MVP 2 / 작업 단위 5 (대시보드 백테스트 결과 화면 — BacktestNode 출력에 `metrics` nested dict + `equity_curve` nested list 자동 부착: total_return / max_drawdown / win_rate / sharpe_ratio / trade_count / avg_return / avg_hold_days 7개 메트릭 계산, equity curve는 청산일 오름차순 누적 수익률 + drawdown 기록(균등 분할 가정); 프론트 `BacktestMetricsView`: 7개 메트릭 카드 + lightweight-charts 기반 equity curve(누적 수익률 라인 + drawdown area 별도 pane); `ResultPanel`은 ohlcv > metrics > 일반 표 우선순위로 자동 분기, metrics/equity_curve/ohlcv 컬럼은 표에서 자동 숨김)
-- [ ] **다음: MVP 2 작업 단위 6 — 명시적 "실행" 버튼 (메타 노드 예외 처리)** — 일반 노드 자동 미리보기 vs 메타 노드 명시적 실행 + 결과 캐시
+- [x] MVP 2 / 작업 단위 6 (명시적 "실행" 버튼 + 메타 노드 예외 — 그래프 변경 500ms 디바운스 후 자동 미리보기 실행(메타 노드 + 후손 제거 후 POST), 메타 노드는 헤더 "전체 실행" 버튼으로만 실행. 두 결과를 `combinedResult`로 머지하여 노드 선택 시 자연스럽게 표시(자동 결과 우선, 메타 결과는 전체 실행으로부터). 전체 실행 결과는 `sessionStorage`에 백업되어 페이지 새로고침 후에도 복원. 자동 미리보기는 invalid 그래프 상태에서 silent fail)
+- [x] **🎉 MVP 2 완료** — 백테스트 + 시각화로 전략 검증 가능 (KOSPI200 박스권 돌파 → 거래량 점수 정렬 → Backtest → 메트릭/equity curve, 또는 → CandleChart로 거래 시점 마킹 차트)
+
+---
+
+## Phase 1 완성 — 알림 + 보조 (다음 단계)
+
+상세는 [Phase 1 완성](#phase-1-완성--알림--보조) 섹션 참조. 시작 시 작업 단위 1(알림 노드)부터.
 
 ---
 
