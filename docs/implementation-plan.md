@@ -221,7 +221,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 2 / 작업 단위 8 (데이터 소스 정비 — pykrx 1.0.51 → 1.2.8 업그레이드. main.py 기본 어댑터 FinanceDataReader → PyKrxDataSource(OHLCV/시가총액/지수 모두 정상). 외국인/기관/수급 노드는 KRX 회원 인증 필요 — `backend/.env` + `python-dotenv`로 KRX_ID/KRX_PW 관리, .env.example 템플릿 + .gitignore. PyKrxDataSource.get_investor_net_buy에 ticker별 fault tolerance: 미인증이면 첫 호출에서 명확한 에러, 인증 OK 상태에서 ticker 빈 응답이면 그 ticker만 skip)
 - [x] **🎉 MVP 2 완료** — 백테스트 + 시각화로 전략 검증 가능 (KOSPI200 박스권 돌파 → 거래량 점수 정렬 → Backtest → 메트릭/equity curve, 또는 → CandleChart로 거래 시점 마킹 차트)
 - [x] Phase 1 완성 / 작업 단위 1 (발굴 기록 DB — `DiscoveryPersistOutputNode`: SQLite `.cache/swing-trader.db`에 `table_name`별 별도 테이블 자동 생성. 스키마는 `(reference_date, ticker, name, extra)` 고정 + JSON `extra`로 가변 컬럼(score_*/filter_* 등) 보존. `INSERT OR REPLACE` upsert로 같은 `(reference_date, ticker)` 재실행 시 최신화. table_name은 `[a-zA-Z_][a-zA-Z0-9_]*` 정규식으로 검증해 SQL injection 방지)
-- [ ] **다음: Phase 1 완성 작업 단위 2 — 보조 Filter/Score 노드** (RSI 범위 / 골든크로스 / 볼린저 / 거래대금 임계값 / 상장기간 / 종합 점수 — [node-catalog.md](node-catalog.md) "후반" 표시 노드들)
+- [x] Phase 1 완성 / 작업 단위 2 (보조 Filter/Score 5개 — `TotalScoreNode`(Dict[str,float] weights 가중합 → `score_total`, NaN 전파), `TradingValueThresholdFilterNode`(직전 avg_period일 close×volume 평균 ≥ min_value), `RSIRangeFilterNode`(period=14 단순 평균 RSI ∈ [min,max]), `GoldenCrossFilterNode`(short=5/long=20/within_days=5, 마지막 within_days+1 영업일에 short MA가 long MA를 상향 돌파한 적 있는지), `BollingerBreakoutFilterNode`(period=20/std_dev=2.0/direction=upper|lower). 17건 단위 테스트. 상장기간 Filter는 DataSource에 IPO date 추상 메서드 추가가 필요해 분리, 다음 작업 단위로 미룸)
+- [ ] **다음: Phase 1 완성 작업 단위 3 — 종목 상세 카드 Output** (또는 상장기간 Filter — DataSource 인터페이스 확장 필요)
 
 ---
 

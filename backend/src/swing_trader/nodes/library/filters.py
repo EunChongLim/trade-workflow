@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import pandas as pd
 from pydantic import Field, model_validator
@@ -351,4 +351,216 @@ class MarketCapRangeFilterNode(FilterNode):
                 continue
             passed.append(ticker)
 
+        return df[df["ticker"].isin(passed)].copy()
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 보조 Filter — Phase 1 완성 작업 단위 2
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TradingValueThresholdParams(ParamsBase):
+    avg_period: int = Field(default=5, ge=1, description="직전 N영업일 평균 산출 기간")
+    min_value: float = Field(
+        default=10_000_000_000,
+        gt=0,
+        description="평균 거래대금 임계 (원). 예: 1e10 = 100억원",
+    )
+
+
+class TradingValueThresholdFilterNode(FilterNode):
+    """직전 N영업일 평균 거래대금(close × volume) ≥ min_value 종목만 통과.
+
+    OHLCV의 별도 거래대금 컬럼이 없어 close × volume으로 근사. 데이터 부족
+    종목은 탈락.
+    """
+
+    type_name = "trading_value_threshold_filter"
+    display_name = "거래대금 임계값"
+    Params = TradingValueThresholdParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+        today = context.now()
+        start = today - timedelta(days=self.params.avg_period * 2 + 14)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if len(group) < self.params.avg_period:
+                continue
+            recent = group.tail(self.params.avg_period)
+            trading_value = (recent["close"] * recent["volume"]).mean()
+            if trading_value >= self.params.min_value:
+                passed.append(ticker)
+        return df[df["ticker"].isin(passed)].copy()
+
+
+class RSIRangeFilterParams(ParamsBase):
+    period: int = Field(default=14, ge=2, description="RSI 계산 기간 (영업일)")
+    min: float = Field(default=30.0, ge=0, le=100, description="통과 RSI 하한 (포함)")
+    max: float = Field(default=70.0, ge=0, le=100, description="통과 RSI 상한 (포함)")
+
+    @model_validator(mode="after")
+    def _validate(self) -> "RSIRangeFilterParams":
+        if self.min > self.max:
+            raise ValueError(f"RSI min ({self.min}) must be <= max ({self.max})")
+        return self
+
+
+class RSIRangeFilterNode(FilterNode):
+    """기준일 RSI(period)가 [min, max] 범위 안에 있는 종목만 통과.
+
+    단순 이동평균 기반 RSI: RS = 평균상승 / 평균하락. 데이터 부족 종목 탈락.
+    """
+
+    type_name = "rsi_range_filter"
+    display_name = "RSI 범위"
+    Params = RSIRangeFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+        today = context.now()
+        start = today - timedelta(days=self.params.period * 3 + 14)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if len(group) < self.params.period + 1:
+                continue
+            close = group["close"].astype("float64")
+            delta = close.diff().dropna()
+            recent = delta.tail(self.params.period)
+            gain = recent.clip(lower=0).mean()
+            loss = (-recent.clip(upper=0)).mean()
+            if loss == 0:
+                rsi = 100.0
+            else:
+                rs = gain / loss
+                rsi = 100.0 - (100.0 / (1.0 + rs))
+            if self.params.min <= rsi <= self.params.max:
+                passed.append(ticker)
+        return df[df["ticker"].isin(passed)].copy()
+
+
+class GoldenCrossFilterParams(ParamsBase):
+    short: int = Field(default=5, ge=1, description="단기 이평선 기간 (영업일)")
+    long: int = Field(default=20, ge=2, description="장기 이평선 기간 (영업일)")
+    within_days: int = Field(
+        default=5, ge=1, description="직전 N영업일 이내 상향 돌파(=골든크로스) 발생"
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "GoldenCrossFilterParams":
+        if self.short >= self.long:
+            raise ValueError(f"short ({self.short}) must be < long ({self.long})")
+        return self
+
+
+class GoldenCrossFilterNode(FilterNode):
+    """단기 MA가 장기 MA를 직전 within_days 영업일 이내 상향 돌파한 종목 통과."""
+
+    type_name = "golden_cross_filter"
+    display_name = "골든크로스"
+    Params = GoldenCrossFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+        today = context.now()
+        start = today - timedelta(
+            days=(self.params.long + self.params.within_days) * 2 + 14
+        )
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        min_len = self.params.long + self.params.within_days
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if len(group) < min_len:
+                continue
+            close = group["close"].astype("float64").reset_index(drop=True)
+            short_ma = close.rolling(self.params.short).mean()
+            long_ma = close.rolling(self.params.long).mean()
+            diff = short_ma - long_ma
+            # 마지막 within_days+1 영업일에 cross(어제 ≤0 → 오늘 >0)가 있었는지.
+            # +2를 가져와야 윈도우의 첫 영업일에서 발생한 cross도 잡힌다.
+            recent_diff = diff.tail(self.params.within_days + 2).reset_index(drop=True)
+            crossed = any(
+                pd.notna(recent_diff.iloc[i])
+                and pd.notna(recent_diff.iloc[i - 1])
+                and recent_diff.iloc[i] > 0
+                and recent_diff.iloc[i - 1] <= 0
+                for i in range(1, len(recent_diff))
+            )
+            if crossed:
+                passed.append(ticker)
+        return df[df["ticker"].isin(passed)].copy()
+
+
+BollingerDirection = Literal["upper", "lower"]
+
+
+class BollingerBreakoutFilterParams(ParamsBase):
+    period: int = Field(default=20, ge=2, description="볼린저 밴드 기간 (영업일)")
+    std_dev: float = Field(default=2.0, gt=0, description="표준편차 배수")
+    direction: BollingerDirection = Field(
+        default="upper", description="upper=상단 돌파(close > upper), lower=하단 이탈"
+    )
+
+
+class BollingerBreakoutFilterNode(FilterNode):
+    """기준일 종가가 볼린저 밴드 상단/하단을 벗어난 종목 통과."""
+
+    type_name = "bollinger_breakout_filter"
+    display_name = "볼린저 밴드 돌파"
+    Params = BollingerBreakoutFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+        today = context.now()
+        start = today - timedelta(days=self.params.period * 2 + 14)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if len(group) < self.params.period:
+                continue
+            close = group["close"].astype("float64")
+            window = close.tail(self.params.period)
+            ma = window.mean()
+            sd = window.std(ddof=0)
+            last_close = float(close.iloc[-1])
+            if self.params.direction == "upper":
+                if last_close > ma + self.params.std_dev * sd:
+                    passed.append(ticker)
+            else:
+                if last_close < ma - self.params.std_dev * sd:
+                    passed.append(ticker)
         return df[df["ticker"].isin(passed)].copy()

@@ -15,9 +15,10 @@ from datetime import timedelta
 from typing import ClassVar
 
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, ParamsBase, ScoreNode
+from ..errors import NodeContractError
 
 
 class _PercentileScoreNode(ScoreNode):
@@ -167,3 +168,45 @@ class DemandScoreNode(_PercentileScoreNode):
                 + self.params.weight_institution * inst_sum
             )
         return weighted
+
+
+class TotalScoreParams(ParamsBase):
+    weights: dict[str, float] = Field(
+        description=(
+            '입력의 score_* 컬럼별 가중치. 예: {"score_volume": 0.5, '
+            '"score_momentum": 0.3, "score_demand": 0.2}'
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "TotalScoreParams":
+        if not self.weights:
+            raise ValueError("TotalScoreParams.weights must be non-empty")
+        return self
+
+
+class TotalScoreNode(ScoreNode):
+    """입력 DataFrame의 score_* 컬럼들을 가중합하여 ``score_total`` 컬럼 추가.
+
+    누락 컬럼은 NodeContractError. NaN은 그대로 전파(``skipna=False``).
+    가중합이지 백분위 순위가 아님 — 절대값으로 비교 가능.
+    """
+
+    type_name = "total_score"
+    display_name = "종합 점수"
+    Params = TotalScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        weights = self.params.weights
+        missing = [col for col in weights if col not in df.columns]
+        if missing:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=f"input missing score columns: {sorted(missing)}",
+            )
+        out = df.copy()
+        cols = list(weights.keys())
+        w_series = pd.Series(weights, dtype="float64")
+        weighted = df[cols].astype("float64").mul(w_series, axis=1)
+        out["score_total"] = weighted.sum(axis=1, skipna=False)
+        return out

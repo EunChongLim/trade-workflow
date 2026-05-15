@@ -5,18 +5,27 @@ from .backtest import BacktestNode
 from .candle_chart import CandleChartOutputNode
 from .combines import SetCombineNode
 from .filters import (
+    BollingerBreakoutFilterNode,
     BoxBreakoutFilterNode,
     ForeignNetBuyFilterNode,
+    GoldenCrossFilterNode,
     InstitutionNetBuyFilterNode,
     MarketCapRangeFilterNode,
     MovingAverageAlignedFilterNode,
     NDayHighFilterNode,
+    RSIRangeFilterNode,
     ScoreThresholdFilterNode,
+    TradingValueThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
 from .persist import DiscoveryPersistOutputNode
-from .scores import DemandScoreNode, MomentumScoreNode, VolumeScoreNode
+from .scores import (
+    DemandScoreNode,
+    MomentumScoreNode,
+    TotalScoreNode,
+    VolumeScoreNode,
+)
 from .sources import AllMarketSourceNode, CustomTickersSourceNode, KOSPI200SourceNode
 
 ALL_LIBRARY_NODES = [
@@ -33,7 +42,12 @@ ALL_LIBRARY_NODES = [
     VolumeScoreNode,
     MomentumScoreNode,
     DemandScoreNode,
+    TotalScoreNode,
     ScoreThresholdFilterNode,
+    TradingValueThresholdFilterNode,
+    RSIRangeFilterNode,
+    GoldenCrossFilterNode,
+    BollingerBreakoutFilterNode,
     SetCombineNode,
     ResultListOutputNode,
     ExcelDownloadOutputNode,
@@ -57,6 +71,7 @@ __all__ = [
     "ALL_LIBRARY_NODES",
     "AllMarketSourceNode",
     "BacktestNode",
+    "BollingerBreakoutFilterNode",
     "BoxBreakoutFilterNode",
     "CandleChartOutputNode",
     "CustomTickersSourceNode",
@@ -64,15 +79,19 @@ __all__ = [
     "DiscoveryPersistOutputNode",
     "ExcelDownloadOutputNode",
     "ForeignNetBuyFilterNode",
+    "GoldenCrossFilterNode",
     "InstitutionNetBuyFilterNode",
     "KOSPI200SourceNode",
     "MarketCapRangeFilterNode",
     "MomentumScoreNode",
     "MovingAverageAlignedFilterNode",
     "NDayHighFilterNode",
+    "RSIRangeFilterNode",
     "ResultListOutputNode",
     "ScoreThresholdFilterNode",
     "SetCombineNode",
+    "TotalScoreNode",
+    "TradingValueThresholdFilterNode",
     "VolumeScoreNode",
     "VolumeSurgeFilterNode",
     "register_all_nodes",
