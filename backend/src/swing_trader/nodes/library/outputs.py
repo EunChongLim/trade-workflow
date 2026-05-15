@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import pandas as pd
+from pydantic import Field
 
 from ..base import ExecutionContext, OutputNode, ParamsBase
+from ..errors import NodeContractError
 
 
 class ResultListOutputNode(OutputNode):
@@ -22,3 +24,38 @@ class ResultListOutputNode(OutputNode):
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:
         # Pipeline.node_results에 자동 포함되므로 외부 효과 없음
         pass
+
+
+class ExcelDownloadOutputParams(ParamsBase):
+    filename: str = Field(
+        min_length=1,
+        description="저장할 xlsx 파일 경로 (절대 또는 cwd 상대).",
+    )
+    include_columns: list[str] | None = Field(
+        default=None,
+        description="저장할 컬럼 리스트. None이면 전체 컬럼.",
+    )
+
+
+class ExcelDownloadOutputNode(OutputNode):
+    """입력 DataFrame을 xlsx 파일로 저장한다.
+
+    ``include_columns`` 지정 시 해당 컬럼만 (입력 컬럼에 없으면 에러). 입력 DataFrame은
+    그대로 passthrough — 후속 노드 (예: 텔레그램 알림)로 연결 가능.
+    """
+
+    type_name = "excel_download"
+    display_name = "엑셀 다운로드"
+    Params = ExcelDownloadOutputParams
+
+    def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:
+        to_save = df
+        if self.params.include_columns is not None:
+            missing = [c for c in self.params.include_columns if c not in df.columns]
+            if missing:
+                raise NodeContractError(
+                    type_name=self.type_name,
+                    message=f"include_columns missing from input: {missing}",
+                )
+            to_save = df[self.params.include_columns]
+        to_save.to_excel(self.params.filename, index=False)

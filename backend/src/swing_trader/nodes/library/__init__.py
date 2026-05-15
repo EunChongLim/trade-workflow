@@ -12,7 +12,7 @@ from .filters import (
     ScoreThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
-from .outputs import ResultListOutputNode
+from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
 from .scores import DemandScoreNode, MomentumScoreNode, VolumeScoreNode
 from .sources import AllMarketSourceNode, CustomTickersSourceNode, KOSPI200SourceNode
 
@@ -33,6 +33,7 @@ ALL_LIBRARY_NODES = [
     ScoreThresholdFilterNode,
     SetCombineNode,
     ResultListOutputNode,
+    ExcelDownloadOutputNode,
 ]
 
 
@@ -52,6 +53,7 @@ __all__ = [
     "BoxBreakoutFilterNode",
     "CustomTickersSourceNode",
     "DemandScoreNode",
+    "ExcelDownloadOutputNode",
     "ForeignNetBuyFilterNode",
     "InstitutionNetBuyFilterNode",
     "KOSPI200SourceNode",
