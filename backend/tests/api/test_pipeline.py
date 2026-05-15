@@ -22,6 +22,16 @@ class _FakeDataSource(DataSource):
             ]
         )
 
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         dates = ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
         rows = []

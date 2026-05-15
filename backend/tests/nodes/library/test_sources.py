@@ -24,6 +24,16 @@ class _FakeDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
 
 def test_kospi200_source_metadata():
     assert KOSPI200SourceNode.category == NodeCategory.SOURCE

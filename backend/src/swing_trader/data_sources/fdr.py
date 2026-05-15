@@ -77,3 +77,31 @@ class FinanceDataReaderDataSource(DataSource):
             self._ohlcv_cache[key] = normalized
             frames.append(normalized)
         return pd.concat(frames, ignore_index=True)
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        # FinanceDataReader는 종목별 일별 투자자별 데이터를 제공하지 않음.
+        # 외국인/기관 노드를 사용하려면 PyKrxDataSource로 교체 필요.
+        raise NotImplementedError(
+            "FinanceDataReaderDataSource does not support investor net buy data; "
+            "use PyKrxDataSource instead"
+        )
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        # FDR ``StockListing``은 최신 시가총액만 제공 — ``reference_date``는 MVP 1에서
+        # 무시(최신 사용). Phase 2에서 시점별 시총이 필요하면 별도 데이터 소스로 보강.
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "market_cap"])
+        query = f"get_market_cap(tickers=[{len(tickers)} items], reference_date={reference_date!r})"
+        try:
+            kospi = fdr.StockListing("KOSPI")
+            kosdaq = fdr.StockListing("KOSDAQ")
+        except Exception as e:
+            raise DataSourceError(source="fdr", query=query, cause=e) from e
+        merged = pd.concat([kospi, kosdaq], ignore_index=True)
+        df = merged.rename(columns={"Code": "ticker", "Marcap": "market_cap"})
+        df = df[df["ticker"].isin(tickers)]
+        return df[["ticker", "market_cap"]].reset_index(drop=True)

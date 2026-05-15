@@ -10,12 +10,17 @@ from .errors import DataSourceError
 
 KOSPI200_INDEX_CODE = "1028"
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
+_INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
 _PYKRX_TO_ENGLISH = {
     "시가": "open",
     "고가": "high",
     "저가": "low",
     "종가": "close",
     "거래량": "volume",
+}
+_PYKRX_INVESTOR_TO_ENGLISH = {
+    "외국인합계": "foreign_net_buy",
+    "기관합계": "institution_net_buy",
 }
 
 
@@ -46,6 +51,7 @@ class PyKrxDataSource(DataSource):
     def __init__(self) -> None:
         self._kospi200_cache: dict[date | None, pd.DataFrame] = {}
         self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
+        self._investor_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
         if reference_date in self._kospi200_cache:
@@ -90,5 +96,70 @@ class PyKrxDataSource(DataSource):
             except Exception as e:
                 raise DataSourceError(source="pykrx", query=query, cause=e) from e
             self._ohlcv_cache[key] = normalized
+            frames.append(normalized)
+        return pd.concat(frames, ignore_index=True)
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "market_cap"])
+        ref = reference_date or date.today()
+        ref_str = _to_yyyymmdd(ref)
+        query = f"get_market_cap(tickers=[{len(tickers)} items], reference_date={ref!r})"
+        try:
+            raw = stock.get_market_cap(ref_str)
+        except Exception as e:
+            raise DataSourceError(source="pykrx", query=query, cause=e) from e
+        if raw.empty:
+            raise DataSourceError(
+                source="pykrx",
+                query=query,
+                cause=RuntimeError(
+                    "KRX returned empty market cap data — KRX API likely degraded"
+                ),
+            )
+        df = raw.reset_index().rename(columns={"시가총액": "market_cap"})
+        if "티커" in df.columns:
+            df = df.rename(columns={"티커": "ticker"})
+        df = df[df["ticker"].isin(tickers)]
+        return df[["ticker", "market_cap"]].reset_index(drop=True)
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        if not tickers:
+            return pd.DataFrame(columns=_INVESTOR_COLUMNS)
+        fromdate = _to_yyyymmdd(start)
+        todate = _to_yyyymmdd(end)
+        query = f"get_investor_net_buy(tickers=[{len(tickers)} items], start={start}, end={end})"
+
+        frames: list[pd.DataFrame] = []
+        for ticker in tickers:
+            key = (ticker, start, end)
+            cached = self._investor_cache.get(key)
+            if cached is not None:
+                frames.append(cached)
+                continue
+            try:
+                raw = stock.get_market_trading_value_by_date(fromdate, todate, ticker)
+            except Exception as e:
+                raise DataSourceError(source="pykrx", query=query, cause=e) from e
+            if raw.empty:
+                raise DataSourceError(
+                    source="pykrx",
+                    query=query,
+                    cause=RuntimeError(
+                        "KRX returned empty investor data — KRX API likely degraded"
+                    ),
+                )
+            df = raw.rename(columns=_PYKRX_INVESTOR_TO_ENGLISH).reset_index()
+            if "날짜" in df.columns:
+                df = df.rename(columns={"날짜": "date"})
+            elif "index" in df.columns:
+                df = df.rename(columns={"index": "date"})
+            df["ticker"] = ticker
+            normalized = df[_INVESTOR_COLUMNS]
+            self._investor_cache[key] = normalized
             frames.append(normalized)
         return pd.concat(frames, ignore_index=True)

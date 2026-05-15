@@ -62,6 +62,16 @@ class _FakeDataSource(DataSource):
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         return self.OHLCV[self.OHLCV["ticker"].isin(tickers)].copy()
 
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
 
 def test_mvp0_three_node_pipeline_returns_breakout_only(monkeypatch):
     register_all_nodes()

@@ -25,3 +25,22 @@ class DataSource(ABC):
 
         컬럼: ``ticker``, ``date``, ``open``, ``high``, ``low``, ``close``, ``volume``.
         """
+
+    @abstractmethod
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        """N개 종목의 일별 외국인/기관 순매수 금액을 long form으로 반환.
+
+        컬럼: ``ticker``, ``date``, ``foreign_net_buy``, ``institution_net_buy``.
+        금액 단위는 원. 매수 > 매도면 양수, 반대면 음수.
+        """
+
+    @abstractmethod
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        """N개 종목의 기준일 시가총액을 반환.
+
+        컬럼: ``ticker``, ``market_cap``. 단위는 원. ``reference_date=None``이면 최신.
+        """

@@ -93,7 +93,7 @@ swing-trader의 MVP 단계별 구현 작업 가이드. 다음 세션(다른 AI �
 
 ### 작업 단위
 
-1. **Filter 노드 추가 5개**: 이평선 정배열, N일 신고가, 거래량 급증, 외국인 순매수, 기관 순매수, 시가총액 범위 (목록은 [node-catalog.md](node-catalog.md) MVP=1 항목 참조)
+1. **Filter 노드 추가 6개**: 이평선 정배열, N일 신고가, 거래량 급증, 외국인 순매수, 기관 순매수, 시가총액 범위 (목록은 [node-catalog.md](node-catalog.md) MVP=1 항목 참조)
 2. **Score 노드 2개**: 거래량 점수, 모멘텀 점수
 3. **Combine 노드**: `mode` 파라미터 (AND/OR/DIFFERENCE/XOR)
 4. **점수 임계값 Filter 노드**: Score 노드 출력 컬럼 ≥ 임계값
@@ -201,7 +201,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 0 / 작업 단위 6 (프론트엔드 노드 캔버스 — React Flow + 라이브러리 패널 + 파라미터 폼 + 실행 버튼 + 결과 리스트)
 - [x] MVP 0 / 작업 단위 7 (E2E 통합 검증 — 코스피200 → 박스권 돌파 → 결과 리스트로 실제 종목 발굴 성공)
 - [x] **🎉 MVP 0 완료** — 노드 3개로 한국 주식 분석이 실제 동작
-- [ ] **다음: MVP 1 진입 — 노드 풍부화** ([node-catalog.md](node-catalog.md)의 MVP=1 항목, Filter 5개 + Score 2개 + Combine + Source 2개 + Output 1개)
+- [x] MVP 1 / 작업 단위 1 (Filter 노드 6개 추가 — 거래량 급증 / 외국인 순매수 / 기관 순매수 / 이평선 정배열 / N일 신고가 / 시가총액 범위; `DataSource.get_investor_net_buy`·`get_market_cap` 추상 메서드 추가, 외국인/기관은 공통 베이스로 추출)
+- [ ] **다음: MVP 1 진입 — 노드 풍부화** ([node-catalog.md](node-catalog.md)의 MVP=1 항목, Filter 6개 ✓ + Score 2개 + Combine + Source 2개 + Output 1개)
 
 ---
 

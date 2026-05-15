@@ -42,6 +42,16 @@ def test_complete_subclass_can_be_instantiated_and_called():
                 ]
             )
 
+        def get_investor_net_buy(
+            self, tickers: list[str], start: date, end: date
+        ) -> pd.DataFrame:  # pragma: no cover
+            raise NotImplementedError
+
+        def get_market_cap(
+            self, tickers: list[str], reference_date: date | None = None
+        ) -> pd.DataFrame:  # pragma: no cover
+            raise NotImplementedError
+
     ds = FakeDS()
     kospi = ds.get_kospi200()
     assert list(kospi["ticker"]) == ["005930"]

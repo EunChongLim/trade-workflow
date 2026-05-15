@@ -11,20 +11,51 @@ import pytest
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext, NodeCategory
 from swing_trader.nodes.library import filters as filters_module
-from swing_trader.nodes.library.filters import BoxBreakoutFilterNode
+from swing_trader.nodes.library.filters import (
+    BoxBreakoutFilterNode,
+    ForeignNetBuyFilterNode,
+    InstitutionNetBuyFilterNode,
+    MarketCapRangeFilterNode,
+    MovingAverageAlignedFilterNode,
+    NDayHighFilterNode,
+    VolumeSurgeFilterNode,
+)
 
 
 class _FakeDataSource(DataSource):
-    def __init__(self, ohlcv: pd.DataFrame):
+    def __init__(
+        self,
+        ohlcv: pd.DataFrame | None = None,
+        investor: pd.DataFrame | None = None,
+        market_cap: pd.DataFrame | None = None,
+    ):
         self._ohlcv = ohlcv
+        self._investor = investor
+        self._market_cap = market_cap
         self.calls: list[tuple[list[str], date, date]] = []
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        if self._ohlcv is None:
+            raise NotImplementedError
         self.calls.append((list(tickers), start, end))
         return self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        if self._investor is None:
+            raise NotImplementedError
+        return self._investor[self._investor["ticker"].isin(tickers)].copy()
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        if self._market_cap is None:
+            raise NotImplementedError
+        return self._market_cap[self._market_cap["ticker"].isin(tickers)].copy()
 
 
 def _ohlcv_rows(
@@ -33,7 +64,10 @@ def _ohlcv_rows(
     closes: list[float],
     highs: list[float],
     lows: list[float],
+    volumes: list[int] | None = None,
 ) -> list[dict]:
+    if volumes is None:
+        volumes = [0] * len(dates)
     return [
         {
             "ticker": ticker,
@@ -42,9 +76,9 @@ def _ohlcv_rows(
             "high": h,
             "low": low,
             "close": c,
-            "volume": 0,
+            "volume": v,
         }
-        for d, c, h, low in zip(dates, closes, highs, lows)
+        for d, c, h, low, v in zip(dates, closes, highs, lows, volumes)
     ]
 
 
@@ -168,3 +202,787 @@ def test_box_breakout_params_validation():
     # breakout_pct >= 0
     with pytest.raises(Exception):
         BoxBreakoutFilterNode.Params(breakout_pct=-1)
+
+
+# ---------- VolumeSurgeFilterNode ----------
+
+
+def test_volume_surge_metadata():
+    assert VolumeSurgeFilterNode.category == NodeCategory.FILTER
+    assert VolumeSurgeFilterNode.type_name == "volume_surge_filter"
+
+
+def test_volume_surge_passes_ticker_with_surge(fixed_today):
+    # avg_period=3, multiplier=3.0
+    # 직전 3일 평균 거래량 = 100, 기준일 거래량 = 350 → 350 >= 100 * 3 = 300 → 통과
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100, 100, 100, 100, 100],
+            highs=[100, 100, 100, 100, 100],
+            lows=[100, 100, 100, 100, 100],
+            volumes=[100, 100, 100, 100, 350],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_volume_surge_filters_out_no_surge(fixed_today):
+    # 직전 3일 평균 = 100, 기준일 = 250 → 250 < 100 * 3 = 300 → 제외
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100] * 5,
+            highs=[100] * 5,
+            lows=[100] * 5,
+            volumes=[100, 100, 100, 100, 250],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]  # 컬럼 보존
+
+
+def test_volume_surge_mixed_tickers(fixed_today):
+    # 005930: 급증 통과 / 000660: 미달 제외
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100] * 5,
+            highs=[100] * 5,
+            lows=[100] * 5,
+            volumes=[100, 100, 100, 100, 400],
+        )
+        + _ohlcv_rows(
+            "000660",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100] * 5,
+            highs=[100] * 5,
+            lows=[100] * 5,
+            volumes=[200, 200, 200, 200, 250],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930", "name": "삼성전자"},
+            {"ticker": "000660", "name": "SK하이닉스"},
+        ]
+    )
+
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_volume_surge_skips_tickers_with_insufficient_data(fixed_today):
+    # avg_period=3이면 4일 데이터 필요. 3일만 → skip
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100, 100, 100],
+            highs=[100, 100, 100],
+            lows=[100, 100, 100],
+            volumes=[100, 100, 9999],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
+
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_volume_surge_skips_zero_avg_volume(fixed_today):
+    # 직전 3일 평균이 0 (거래정지 등)이면 multiplier 비교 무의미 → skip
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100] * 5,
+            highs=[100] * 5,
+            lows=[100] * 5,
+            volumes=[0, 0, 0, 0, 1000],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
+
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_volume_surge_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params())
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_volume_surge_params_validation():
+    # avg_period >= 2
+    with pytest.raises(Exception):
+        VolumeSurgeFilterNode.Params(avg_period=1)
+    # multiplier > 1
+    with pytest.raises(Exception):
+        VolumeSurgeFilterNode.Params(multiplier=1.0)
+
+
+# ---------- ForeignNetBuyFilterNode ----------
+
+
+def _investor_rows(
+    ticker: str,
+    dates: list[str],
+    foreign: list[int],
+    institution: list[int] | None = None,
+) -> list[dict]:
+    if institution is None:
+        institution = [0] * len(dates)
+    return [
+        {
+            "ticker": ticker,
+            "date": pd.Timestamp(d),
+            "foreign_net_buy": f,
+            "institution_net_buy": i,
+        }
+        for d, f, i in zip(dates, foreign, institution)
+    ]
+
+
+def test_foreign_net_buy_metadata():
+    assert ForeignNetBuyFilterNode.category == NodeCategory.FILTER
+    assert ForeignNetBuyFilterNode.type_name == "foreign_net_buy_filter"
+
+
+def test_foreign_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
+    # consecutive_days=3, min_amount=0
+    # 기준일 포함 직전 3일 [05-12, 05-13, 05-14] 외국인 모두 양수 → 통과
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[-100_000_000, -50_000_000, 100_000_000, 200_000_000, 150_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_foreign_net_buy_filters_out_when_streak_breaks(fixed_today):
+    # 직전 3일 중 하루(05-13)가 순매도 → 연속 끊김 → 제외
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[100_000_000, 100_000_000, 100_000_000, -50_000_000, 100_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]
+
+
+def test_foreign_net_buy_filters_out_zero_day(fixed_today):
+    # min_amount=0이라도 net=0인 날은 "순매수 아님" → 연속 깨짐 → 제외
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[100_000_000, 0, 100_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_foreign_net_buy_filters_out_below_min_amount(fixed_today):
+    # 외국인은 매일 양수지만 min_amount=1억원 미달 → 제외
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[50_000_000, 60_000_000, 40_000_000],  # 모두 1억 미만
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=100_000_000)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_foreign_net_buy_mixed_tickers(fixed_today):
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[100_000_000, 200_000_000, 150_000_000],
+        )
+        + _investor_rows(
+            "000660",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[100_000_000, -50_000_000, 100_000_000],  # 13일 순매도
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930", "name": "삼성전자"},
+            {"ticker": "000660", "name": "SK하이닉스"},
+        ]
+    )
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_foreign_net_buy_skips_tickers_with_insufficient_data(fixed_today):
+    # consecutive_days=3 필요한데 2일치만 → skip
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-13", "2026-05-14"],
+            foreign=[100_000_000, 100_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = ForeignNetBuyFilterNode(
+        ForeignNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_foreign_net_buy_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = ForeignNetBuyFilterNode(ForeignNetBuyFilterNode.Params())
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_foreign_net_buy_params_validation():
+    # consecutive_days >= 1
+    with pytest.raises(Exception):
+        ForeignNetBuyFilterNode.Params(consecutive_days=0)
+    # min_amount >= 0
+    with pytest.raises(Exception):
+        ForeignNetBuyFilterNode.Params(min_amount=-1)
+
+
+# ---------- InstitutionNetBuyFilterNode ----------
+
+
+def test_institution_net_buy_metadata():
+    assert InstitutionNetBuyFilterNode.category == NodeCategory.FILTER
+    assert InstitutionNetBuyFilterNode.type_name == "institution_net_buy_filter"
+
+
+def test_institution_net_buy_passes_ticker_with_consecutive_buying(fixed_today):
+    # 기준일 포함 직전 3일 institution 모두 양수 → 통과
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[-100_000_000, -50_000_000, -20_000_000],  # 외국인은 매도 (영향 없음)
+            institution=[100_000_000, 200_000_000, 150_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = InstitutionNetBuyFilterNode(
+        InstitutionNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_institution_net_buy_filters_out_when_streak_breaks(fixed_today):
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[0, 0, 0],
+            institution=[100_000_000, -50_000_000, 100_000_000],  # 중간 매도
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
+
+    node = InstitutionNetBuyFilterNode(
+        InstitutionNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]
+
+
+def test_institution_net_buy_filters_out_below_min_amount(fixed_today):
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            foreign=[0, 0, 0],
+            institution=[50_000_000, 60_000_000, 40_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = InstitutionNetBuyFilterNode(
+        InstitutionNetBuyFilterNode.Params(consecutive_days=3, min_amount=100_000_000)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_institution_net_buy_skips_tickers_with_insufficient_data(fixed_today):
+    investor = pd.DataFrame(
+        _investor_rows(
+            "005930",
+            ["2026-05-13", "2026-05-14"],
+            foreign=[0, 0],
+            institution=[100_000_000, 100_000_000],
+        )
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = InstitutionNetBuyFilterNode(
+        InstitutionNetBuyFilterNode.Params(consecutive_days=3, min_amount=0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_institution_net_buy_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = InstitutionNetBuyFilterNode(InstitutionNetBuyFilterNode.Params())
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_institution_net_buy_params_validation():
+    with pytest.raises(Exception):
+        InstitutionNetBuyFilterNode.Params(consecutive_days=0)
+    with pytest.raises(Exception):
+        InstitutionNetBuyFilterNode.Params(min_amount=-1)
+
+
+# ---------- MovingAverageAlignedFilterNode ----------
+
+
+def test_moving_average_aligned_metadata():
+    assert MovingAverageAlignedFilterNode.category == NodeCategory.FILTER
+    assert MovingAverageAlignedFilterNode.type_name == "moving_average_aligned_filter"
+
+
+def test_moving_average_aligned_passes_uptrend(fixed_today):
+    # short=2, mid=3, long=5
+    # closes [80,90,100,110,120] → MA2=115, MA3=110, MA5=100 → 115>110>100 → 통과
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[80, 90, 100, 110, 120],
+            highs=[80, 90, 100, 110, 120],
+            lows=[80, 90, 100, 110, 120],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = MovingAverageAlignedFilterNode(
+        MovingAverageAlignedFilterNode.Params(short=2, mid=3, long=5)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_moving_average_aligned_filters_out_downtrend(fixed_today):
+    # 하락 추세: closes [120,110,100,90,80] → MA2=85, MA3=90, MA5=100 → 역배열 → 제외
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[120, 110, 100, 90, 80],
+            highs=[120, 110, 100, 90, 80],
+            lows=[120, 110, 100, 90, 80],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = MovingAverageAlignedFilterNode(
+        MovingAverageAlignedFilterNode.Params(short=2, mid=3, long=5)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]
+
+
+def test_moving_average_aligned_filters_out_partial_alignment(fixed_today):
+    # short < mid (단기가 중기보다 낮음) → 제외
+    # closes [80,100,90,110,100]
+    #   MA2 = (110+100)/2 = 105
+    #   MA3 = (90+110+100)/3 = 100
+    #   MA5 = (80+100+90+110+100)/5 = 96
+    # short(105) > mid(100) > long(96) ✓ → 사실 정배열. 다른 데이터로.
+    # closes [100, 100, 100, 110, 90]
+    #   MA2 = (110+90)/2 = 100
+    #   MA3 = (100+110+90)/3 = 100
+    # short == mid → 제외
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100, 100, 100, 110, 90],
+            highs=[100, 100, 100, 110, 90],
+            lows=[100, 100, 100, 110, 90],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = MovingAverageAlignedFilterNode(
+        MovingAverageAlignedFilterNode.Params(short=2, mid=3, long=5)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_moving_average_aligned_skips_insufficient_data(fixed_today):
+    # long=5인데 4일치 → skip
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[80, 90, 100, 110],
+            highs=[80, 90, 100, 110],
+            lows=[80, 90, 100, 110],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = MovingAverageAlignedFilterNode(
+        MovingAverageAlignedFilterNode.Params(short=2, mid=3, long=5)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_moving_average_aligned_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = MovingAverageAlignedFilterNode(MovingAverageAlignedFilterNode.Params())
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_moving_average_aligned_params_validation():
+    # short >= 1
+    with pytest.raises(Exception):
+        MovingAverageAlignedFilterNode.Params(short=0, mid=20, long=60)
+    # short < mid < long 강제
+    with pytest.raises(Exception):
+        MovingAverageAlignedFilterNode.Params(short=20, mid=10, long=60)
+    with pytest.raises(Exception):
+        MovingAverageAlignedFilterNode.Params(short=5, mid=60, long=20)
+    # 같으면 안됨
+    with pytest.raises(Exception):
+        MovingAverageAlignedFilterNode.Params(short=10, mid=10, long=60)
+
+
+# ---------- NDayHighFilterNode ----------
+
+
+def test_n_day_high_metadata():
+    assert NDayHighFilterNode.category == NodeCategory.FILTER
+    assert NDayHighFilterNode.type_name == "n_day_high_filter"
+
+
+def test_n_day_high_passes_ticker_at_new_high(fixed_today):
+    # period=4, tolerance=0
+    # 직전 4일 [05-10..05-13] high.max = 100
+    # 기준일 05-14 close = 105 → 105 >= 100 → 통과
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[95, 90, 92, 88, 105],
+            highs=[100, 95, 95, 90, 110],
+            lows=[90, 85, 88, 85, 100],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+    node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_n_day_high_filters_out_below_high(fixed_today):
+    # 직전 4일 high.max = 100, 기준일 close = 95 → 미달 → 제외
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[95, 90, 92, 88, 95],
+            highs=[100, 95, 95, 90, 96],
+            lows=[90, 85, 88, 85, 92],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
+
+    node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]
+
+
+def test_n_day_high_with_tolerance_passes_near_high(fixed_today):
+    # 직전 4일 high.max = 100, 기준일 close = 96
+    # tolerance=5 → 100 * 0.95 = 95, 96 >= 95 → 통과
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[95, 90, 92, 88, 96],
+            highs=[100, 95, 95, 90, 97],
+            lows=[90, 85, 88, 85, 94],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=5.0))
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_n_day_high_skips_insufficient_data(fixed_today):
+    # period=4 → 5일치 데이터 필요 (직전 4일 + 기준일). 3일치만 → skip
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "005930",
+            ["2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[90, 95, 200],
+            highs=[90, 95, 210],
+            lows=[85, 90, 195],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+
+    node = NDayHighFilterNode(NDayHighFilterNode.Params(period=4, tolerance_pct=0.0))
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_n_day_high_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = NDayHighFilterNode(NDayHighFilterNode.Params())
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_n_day_high_params_validation():
+    with pytest.raises(Exception):
+        NDayHighFilterNode.Params(period=1)
+    with pytest.raises(Exception):
+        NDayHighFilterNode.Params(tolerance_pct=-1.0)
+
+
+# ---------- MarketCapRangeFilterNode ----------
+
+
+def test_market_cap_range_metadata():
+    assert MarketCapRangeFilterNode.category == NodeCategory.FILTER
+    assert MarketCapRangeFilterNode.type_name == "market_cap_range_filter"
+
+
+def test_market_cap_range_passes_in_range(fixed_today):
+    # 1조 ≤ 시총 ≤ 10조 범위
+    market_cap = pd.DataFrame(
+        [
+            {"ticker": "005930", "market_cap": 5_000_000_000_000},  # 5조 → 통과
+            {"ticker": "000660", "market_cap": 500_000_000_000},  # 0.5조 → 미달
+            {"ticker": "035420", "market_cap": 50_000_000_000_000},  # 50조 → 초과
+        ]
+    )
+    fake = _FakeDataSource(market_cap=market_cap)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930", "name": "삼성전자"},
+            {"ticker": "000660", "name": "SK하이닉스"},
+            {"ticker": "035420", "name": "NAVER"},
+        ]
+    )
+
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(
+            min_marketcap=1_000_000_000_000,  # 1조
+            max_marketcap=10_000_000_000_000,  # 10조
+        )
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_market_cap_range_min_only(fixed_today):
+    market_cap = pd.DataFrame(
+        [
+            {"ticker": "005930", "market_cap": 5_000_000_000_000},
+            {"ticker": "000660", "market_cap": 50_000_000_000_000},
+            {"ticker": "035420", "market_cap": 500_000_000_000},  # 미달
+        ]
+    )
+    fake = _FakeDataSource(market_cap=market_cap)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930"},
+            {"ticker": "000660"},
+            {"ticker": "035420"},
+        ]
+    )
+
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(min_marketcap=1_000_000_000_000, max_marketcap=None)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"005930", "000660"}
+
+
+def test_market_cap_range_max_only(fixed_today):
+    market_cap = pd.DataFrame(
+        [
+            {"ticker": "005930", "market_cap": 5_000_000_000_000},
+            {"ticker": "000660", "market_cap": 50_000_000_000_000},  # 초과
+        ]
+    )
+    fake = _FakeDataSource(market_cap=market_cap)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame([{"ticker": "005930"}, {"ticker": "000660"}])
+
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(min_marketcap=None, max_marketcap=10_000_000_000_000)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_market_cap_range_skips_missing_market_cap(fixed_today):
+    # market_cap에 없는 ticker는 skip (조회 실패)
+    market_cap = pd.DataFrame([{"ticker": "005930", "market_cap": 5_000_000_000_000}])
+    fake = _FakeDataSource(market_cap=market_cap)
+    ctx = ExecutionContext(data_source=fake)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930"},
+            {"ticker": "999999"},  # 시총 데이터 없음
+        ]
+    )
+
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(min_marketcap=1_000_000_000_000, max_marketcap=None)
+    )
+    out = node.run([df_in], ctx)
+    assert list(out["ticker"]) == ["005930"]
+
+
+def test_market_cap_range_raises_when_no_data_source(fixed_today):
+    df_in = pd.DataFrame([{"ticker": "005930"}])
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(min_marketcap=1_000_000_000_000)
+    )
+
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_market_cap_range_params_validation():
+    # min, max 모두 None이면 noop이라 사용자 실수 → 에러
+    with pytest.raises(Exception):
+        MarketCapRangeFilterNode.Params(min_marketcap=None, max_marketcap=None)
+    # min > max 모순
+    with pytest.raises(Exception):
+        MarketCapRangeFilterNode.Params(
+            min_marketcap=10_000_000_000_000, max_marketcap=1_000_000_000_000
+        )
+    # 음수 ge=0
+    with pytest.raises(Exception):
+        MarketCapRangeFilterNode.Params(min_marketcap=-1)
