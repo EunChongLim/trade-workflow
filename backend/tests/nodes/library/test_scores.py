@@ -58,6 +58,9 @@ class _FakeDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
+        raise NotImplementedError
+
 
 def _ohlcv_rows(
     ticker: str,

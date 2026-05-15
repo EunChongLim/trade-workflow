@@ -1,19 +1,91 @@
 """Backtest 메타 노드 — 시점 재실행 기반 매매 시뮬레이션.
 
-작업 단위 3a (현재): 단일 시점에서 sub-pipeline 1회 실행, terminal 결과 반환.
-작업 단위 3b: 시점 N개 순회 + 진입/청산 규칙 + 거래내역 DataFrame 반환.
+ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 통합).
+
+시뮬레이션 모델
+- 시점 순회: ``business_days[start_date..end_date]``를 ``interval`` 영업일 간격으로 방문.
+  각 방문일 ``t``에서 sub-pipeline을 ``reference_time=t``로 재실행해 발굴 후보를 얻는다.
+- 진입: 후보를 ``sort_by_column`` 내림차순으로 정렬한 뒤 ``max_positions - 보유 수``만큼만
+  대기열에 올린다. 실제 진입은 ``t``의 다음 영업일 OHLCV로 ``entry_rule``에 따라 결정.
+- 청산: 매 영업일 보유 중인 모든 포지션의 OHLCV를 보고 first-trigger 우선순위로 체크
+  (``stop_loss`` > ``take_profit`` > ``time``). 데이터 끝까지 청산 못 하면 ``end_of_data``.
+- 거래내역: 기본 컬럼 + entry 시점의 ``score_*`` 컬럼 보존.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any, Literal
+
 import pandas as pd
+from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
 
+EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
+ExitReason = Literal["time", "stop_loss", "take_profit", "end_of_data"]
+
+_TRADE_BASE_COLUMNS = [
+    "ticker",
+    "name",
+    "entry_date",
+    "entry_price",
+    "exit_date",
+    "exit_price",
+    "hold_days",
+    "return_pct",
+    "exit_reason",
+]
+
 
 class BacktestParams(ParamsBase):
-    """3a는 파라미터 없음. 3b에서 start_date/end_date/interval/entry_rule/exit_rule/max_positions 추가."""
+    start_date: date
+    end_date: date
+    max_positions: int = Field(ge=1)
+    interval: int = Field(default=1, ge=1)
+    entry_rule: EntryRule = "next_day_open"
+    entry_limit_pct: float | None = None
+    hold_days: int | None = Field(default=None, ge=1)
+    stop_loss_pct: float | None = Field(default=None, gt=0)
+    take_profit_pct: float | None = Field(default=None, gt=0)
+    sort_by_column: str | None = None
+
+    @model_validator(mode="after")
+    def _validate(self) -> "BacktestParams":
+        if (
+            self.hold_days is None
+            and self.stop_loss_pct is None
+            and self.take_profit_pct is None
+        ):
+            raise ValueError(
+                "BacktestParams: must set at least one exit rule "
+                "(hold_days / stop_loss_pct / take_profit_pct)"
+            )
+        if self.entry_rule == "limit_price" and self.entry_limit_pct is None:
+            raise ValueError(
+                "BacktestParams: entry_rule='limit_price' requires entry_limit_pct"
+            )
+        if self.end_date < self.start_date:
+            raise ValueError("BacktestParams: end_date must be >= start_date")
+        return self
+
+
+@dataclass
+class _Position:
+    ticker: str
+    name: str | None
+    entry_date: date
+    entry_price: float
+    score_cols: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _PendingEntry:
+    ticker: str
+    entry_day: date
+    score_cols: dict[str, Any]
 
 
 class BacktestNode(MetaNode):
@@ -22,16 +94,277 @@ class BacktestNode(MetaNode):
     Params = BacktestParams
 
     def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:
-        ref = context.now()
-        result = sub_runner.run_at(ref)
-        if len(result.terminal_node_ids) != 1:
+        params: BacktestParams = self.params  # type: ignore[assignment]
+        ds = context.data_source
+        if ds is None:
             raise NodeContractError(
                 type_name=self.type_name,
-                message=(
-                    f"Backtest sub-pipeline must have exactly 1 terminal node, "
-                    f"got {len(result.terminal_node_ids)}"
-                ),
+                message="Backtest requires ExecutionContext.data_source",
             )
+
+        # 영업일 캘린더 — 청산까지 처리 가능하도록 buffer
+        buffer_days = (params.hold_days or 0) + 60
+        fetch_end = params.end_date + timedelta(days=max(buffer_days, 60))
+        business_days = ds.get_business_days(params.start_date, fetch_end)
+        if not business_days:
+            return _empty_trades_df()
+
+        visit_days_all = [
+            d for d in business_days if params.start_date <= d <= params.end_date
+        ]
+        visit_days = visit_days_all[:: params.interval]
+        visit_set = set(visit_days)
+        bday_index = {d: i for i, d in enumerate(business_days)}
+
+        positions: list[_Position] = []
+        pending: list[_PendingEntry] = []
+        trades: list[dict[str, Any]] = []
+
+        for d in business_days:
+            # (A) 진입 처리 — 어제 발굴된 후보 중 entry_day == 오늘인 것 진입
+            remaining_pending: list[_PendingEntry] = []
+            for entry in pending:
+                if entry.entry_day != d:
+                    remaining_pending.append(entry)
+                    continue
+                pos = self._open_position(entry, d, ds, params)
+                if pos is not None:
+                    positions.append(pos)
+            pending = remaining_pending
+
+            # (B) 청산 처리 — 진입일보다 이후 영업일만 체크
+            survivors: list[_Position] = []
+            for pos in positions:
+                if d <= pos.entry_date:
+                    survivors.append(pos)
+                    continue
+                trade = self._check_exit(pos, d, ds, params, bday_index)
+                if trade is None:
+                    survivors.append(pos)
+                else:
+                    trades.append(trade)
+            positions = survivors
+
+            # (C) 발굴 — visit_day이면 sub-pipeline 실행 후 후보 큐잉
+            if d in visit_set:
+                self._discover(
+                    d,
+                    sub_runner,
+                    business_days,
+                    bday_index,
+                    positions,
+                    pending,
+                    params,
+                )
+
+        # 잔여 포지션 — 마지막 영업일 종가로 강제 청산
+        if positions:
+            last_day = business_days[-1]
+            for pos in positions:
+                trade = self._force_exit_end_of_data(
+                    pos, last_day, ds, bday_index
+                )
+                if trade is not None:
+                    trades.append(trade)
+
+        return _build_trades_df(trades)
+
+    # ------------------------------------------------------------------
+    # 단계별 헬퍼
+    # ------------------------------------------------------------------
+
+    def _discover(
+        self,
+        visit_t: date,
+        sub_runner,
+        business_days: list[date],
+        bday_index: dict[date, int],
+        positions: list[_Position],
+        pending: list[_PendingEntry],
+        params: BacktestParams,
+    ) -> None:
+        slots = params.max_positions - len(positions) - len(pending)
+        if slots <= 0:
+            sub_runner.run_at(visit_t)  # 호출 흔적은 남김 (테스트 검증용)
+            return
+
+        result = sub_runner.run_at(visit_t)
+        if not result.terminal_node_ids:
+            return
         terminal_id = result.terminal_node_ids[0]
-        rows = result.node_results[terminal_id]
-        return pd.DataFrame(rows)
+        rows = result.node_results.get(terminal_id, [])
+        if not rows:
+            return
+
+        df_picks = pd.DataFrame(rows)
+        if (
+            params.sort_by_column
+            and params.sort_by_column in df_picks.columns
+        ):
+            df_picks = df_picks.sort_values(
+                params.sort_by_column, ascending=False, kind="mergesort"
+            )
+
+        idx = bday_index.get(visit_t)
+        if idx is None or idx + 1 >= len(business_days):
+            return  # 다음 영업일 없음 — 진입 불가
+        entry_day = business_days[idx + 1]
+
+        held_or_queued = {p.ticker for p in positions} | {
+            p.ticker for p in pending
+        }
+        for cand in df_picks.to_dict(orient="records"):
+            if slots <= 0:
+                break
+            ticker = cand["ticker"]
+            if ticker in held_or_queued:
+                continue
+            pending.append(
+                _PendingEntry(
+                    ticker=ticker,
+                    entry_day=entry_day,
+                    score_cols=_extract_score_cols(cand),
+                )
+            )
+            held_or_queued.add(ticker)
+            slots -= 1
+
+    def _open_position(
+        self,
+        entry: _PendingEntry,
+        d: date,
+        ds,
+        params: BacktestParams,
+    ) -> _Position | None:
+        ohlcv = ds.get_ohlcv([entry.ticker], d, d)
+        if len(ohlcv) == 0:
+            return None
+        row = ohlcv.iloc[0]
+        open_p = float(row["open"])
+        close_p = float(row["close"])
+        low_p = float(row["low"])
+
+        if params.entry_rule == "next_day_open":
+            entry_price = open_p
+        elif params.entry_rule == "next_day_close":
+            entry_price = close_p
+        else:  # limit_price
+            limit = open_p * (1.0 + (params.entry_limit_pct or 0.0))
+            if low_p > limit:
+                return None  # 미체결
+            entry_price = limit
+
+        name = _lookup_name(ds, entry.ticker)
+        return _Position(
+            ticker=entry.ticker,
+            name=name,
+            entry_date=d,
+            entry_price=entry_price,
+            score_cols=entry.score_cols,
+        )
+
+    def _check_exit(
+        self,
+        pos: _Position,
+        d: date,
+        ds,
+        params: BacktestParams,
+        bday_index: dict[date, int],
+    ) -> dict[str, Any] | None:
+        ohlcv = ds.get_ohlcv([pos.ticker], d, d)
+        if len(ohlcv) == 0:
+            return None  # 데이터 없음 (거래정지 등) — 다음 영업일 재시도
+        row = ohlcv.iloc[0]
+        high = float(row["high"])
+        low = float(row["low"])
+        close = float(row["close"])
+
+        if params.stop_loss_pct is not None:
+            stop_price = pos.entry_price * (1.0 - params.stop_loss_pct)
+            if low <= stop_price:
+                return _trade_dict(pos, d, stop_price, "stop_loss", bday_index)
+
+        if params.take_profit_pct is not None:
+            take_price = pos.entry_price * (1.0 + params.take_profit_pct)
+            if high >= take_price:
+                return _trade_dict(pos, d, take_price, "take_profit", bday_index)
+
+        if params.hold_days is not None:
+            days_held = bday_index[d] - bday_index[pos.entry_date]
+            if days_held >= params.hold_days:
+                return _trade_dict(pos, d, close, "time", bday_index)
+
+        return None
+
+    def _force_exit_end_of_data(
+        self,
+        pos: _Position,
+        last_day: date,
+        ds,
+        bday_index: dict[date, int],
+    ) -> dict[str, Any] | None:
+        ohlcv = ds.get_ohlcv([pos.ticker], pos.entry_date, last_day)
+        if len(ohlcv) == 0:
+            # 진입했는데 마감 데이터도 없음 — 진입가로 청산(손익 0) 처리하지 않고 skip
+            return None
+        ohlcv = ohlcv.sort_values("date")
+        last_row = ohlcv.iloc[-1]
+        exit_date = pd.Timestamp(last_row["date"]).date()
+        return _trade_dict(
+            pos, exit_date, float(last_row["close"]), "end_of_data", bday_index
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 자유 함수 — pure helpers
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _extract_score_cols(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k.startswith("score_")}
+
+
+def _lookup_name(ds, ticker: str) -> str | None:
+    try:
+        names = ds.get_ticker_names([ticker])
+    except Exception:
+        return None
+    if len(names) == 0:
+        return None
+    return str(names.iloc[0]["name"])
+
+
+def _trade_dict(
+    pos: _Position,
+    exit_date: date,
+    exit_price: float,
+    exit_reason: ExitReason,
+    bday_index: dict[date, int],
+) -> dict[str, Any]:
+    days_held = bday_index[exit_date] - bday_index[pos.entry_date]
+    return_pct = (exit_price - pos.entry_price) / pos.entry_price
+    return {
+        "ticker": pos.ticker,
+        "name": pos.name,
+        "entry_date": pos.entry_date,
+        "entry_price": pos.entry_price,
+        "exit_date": exit_date,
+        "exit_price": exit_price,
+        "hold_days": days_held,
+        "return_pct": return_pct,
+        "exit_reason": exit_reason,
+        **pos.score_cols,
+    }
+
+
+def _empty_trades_df() -> pd.DataFrame:
+    return pd.DataFrame(columns=_TRADE_BASE_COLUMNS)
+
+
+def _build_trades_df(trades: list[dict[str, Any]]) -> pd.DataFrame:
+    if not trades:
+        return _empty_trades_df()
+    df = pd.DataFrame(trades)
+    base = [c for c in _TRADE_BASE_COLUMNS if c in df.columns]
+    extra = [c for c in df.columns if c not in _TRADE_BASE_COLUMNS]
+    return df[base + extra]

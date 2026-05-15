@@ -44,6 +44,9 @@ class _NoOpDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
+        raise NotImplementedError
+
 
 class _FailingDataSource(DataSource):
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
@@ -70,6 +73,9 @@ class _FailingDataSource(DataSource):
     def get_all_tickers(
         self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
         raise NotImplementedError
 
 

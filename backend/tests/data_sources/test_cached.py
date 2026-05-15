@@ -8,7 +8,6 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.data_sources.cached import CachedDataSource
@@ -25,6 +24,7 @@ class _CountingDataSource(DataSource):
         kospi200: pd.DataFrame | None = None,
         ticker_names: pd.DataFrame | None = None,
         all_tickers: pd.DataFrame | None = None,
+        business_days: list[date] | None = None,
     ):
         self._ohlcv = ohlcv
         self._investor = investor
@@ -32,6 +32,7 @@ class _CountingDataSource(DataSource):
         self._kospi200 = kospi200
         self._ticker_names = ticker_names
         self._all_tickers = all_tickers
+        self._business_days = business_days
         self.calls: list[tuple] = []
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
@@ -81,6 +82,12 @@ class _CountingDataSource(DataSource):
         if self._all_tickers is None:
             raise NotImplementedError
         return self._all_tickers.copy()
+
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        self.calls.append(("get_business_days", start, end))
+        if self._business_days is None:
+            raise NotImplementedError
+        return [d for d in self._business_days if start <= d <= end]
 
 
 def _make_ohlcv(ticker: str, dates: list[str]) -> pd.DataFrame:
@@ -205,3 +212,14 @@ def test_empty_response_is_still_cached(tmp_path: Path):
 
     base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
     assert len(base_calls) == 1
+
+
+def test_get_business_days_passthrough(tmp_path: Path):
+    # 영업일 캘린더는 base에 위임 (base의 메모리 캐시가 hit/miss 처리)
+    days = [date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6)]
+    base = _CountingDataSource(business_days=days)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    out = cached.get_business_days(date(2025, 1, 1), date(2025, 1, 10))
+    assert out == days
+    assert ("get_business_days", date(2025, 1, 1), date(2025, 1, 10)) in base.calls

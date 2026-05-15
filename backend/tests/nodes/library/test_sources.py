@@ -63,6 +63,9 @@ class _FakeDataSource(DataSource):
             raise NotImplementedError
         return self.all_tickers_df
 
+    def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
+        raise NotImplementedError
+
 
 def test_kospi200_source_metadata():
     assert KOSPI200SourceNode.category == NodeCategory.SOURCE

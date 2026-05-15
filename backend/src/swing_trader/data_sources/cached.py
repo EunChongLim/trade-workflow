@@ -74,6 +74,10 @@ class CachedDataSource(DataSource):
     ) -> pd.DataFrame:
         return self._base.get_all_tickers(include_kosdaq, reference_date)
 
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        # 영업일 캘린더는 작아서 별도 디스크 캐시 불필요 — base의 메모리 캐시 위임
+        return self._base.get_business_days(start, end)
+
     # ---- 내부 ----
 
     def _fetch_timeseries_with_cache(

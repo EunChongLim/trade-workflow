@@ -79,6 +79,10 @@ class _FakeDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        all_days = sorted({pd.Timestamp(d).date() for d in self.OHLCV["date"]})
+        return [d for d in all_days if start <= d <= end]
+
 
 def test_mvp0_three_node_pipeline_returns_breakout_only():
     register_all_nodes()
@@ -106,3 +110,92 @@ def test_mvp0_three_node_pipeline_returns_breakout_only():
     tickers = [row["ticker"] for row in result.node_results["out"]]
     assert tickers == ["005930"]
     assert result.terminal_node_ids == ["out"]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# MVP 2 작업 단위 3b — KOSPI200 Source → Backtest 통합
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _BacktestFakeDataSource(DataSource):
+    """5영업일 OHLCV — visit/entry/exit 사이클 1회 검증용."""
+
+    DATES = ["2026-05-08", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
+
+    KOSPI200 = pd.DataFrame(
+        [
+            {"ticker": "005930", "name": "삼성전자"},
+            {"ticker": "000660", "name": "SK하이닉스"},
+        ]
+    )
+    OHLCV = pd.DataFrame(
+        _ohlcv_rows("005930", DATES, closes=[100, 100, 100, 110, 120])
+        + _ohlcv_rows("000660", DATES, closes=[100, 100, 100, 105, 108])
+    )
+
+    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+        return self.KOSPI200.copy()
+
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        df = self.OHLCV[self.OHLCV["ticker"].isin(tickers)].copy()
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].reset_index(drop=True)
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        return self.KOSPI200[self.KOSPI200["ticker"].isin(tickers)].copy()
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        days = [pd.Timestamp(d).date() for d in self.DATES]
+        return [d for d in days if start <= d <= end]
+
+
+def test_kospi200_source_to_backtest_produces_trade_history():
+    """KOSPI200 Source → Backtest 메타 노드 — 라이브러리 등록 + 실제 sub-pipeline 재실행 통합."""
+    register_all_nodes()
+
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="kospi200_source"),
+            NodeSpec(
+                id="bt",
+                type="backtest",
+                params={
+                    "start_date": "2026-05-12",
+                    "end_date": "2026-05-12",
+                    "max_positions": 2,
+                    "hold_days": 1,
+                },
+            ),
+        ],
+        edges=[EdgeSpec(source="src", target="bt")],
+    )
+    context = ExecutionContext(
+        data_source=_BacktestFakeDataSource(),
+        reference_time=date(2026, 5, 12),
+    )
+    result = Pipeline(spec).run(context)
+
+    # 005930/000660 모두 매수 → 1영업일 보유 → 5/14 종가 청산
+    trades = result.node_results["bt"]
+    assert {t["ticker"] for t in trades} == {"005930", "000660"}
+    for t in trades:
+        assert t["entry_date"] == date(2026, 5, 13)
+        assert t["exit_date"] == date(2026, 5, 14)
+        assert t["exit_reason"] == "time"
+        assert t["hold_days"] == 1

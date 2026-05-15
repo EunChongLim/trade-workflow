@@ -39,6 +39,9 @@ class _FakeDataSource(DataSource):
     ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
+        raise NotImplementedError
+
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         dates = ["2026-05-10", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
         rows = []

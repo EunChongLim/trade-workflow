@@ -1,74 +1,662 @@
-"""BacktestNode 단위 테스트 (작업 단위 3a: 단일 시점, sub-pipeline 1회 실행).
+"""BacktestNode 단위 테스트.
 
-본격 시뮬레이션 엔진(시점 N개, 진입/청산, 거래내역)은 작업 단위 3b에서.
+작업 단위 3a (기존): 단일 시점, sub-pipeline 1회 실행.
+작업 단위 3b (현재): 시점 N개 순회 + 진입/청산 규칙 + 거래내역 DataFrame.
 """
+
+from __future__ import annotations
 
 from datetime import date
 
 import pandas as pd
 import pytest
 
-from swing_trader.nodes.base import ExecutionContext, NodeCategory
-from swing_trader.nodes.library.backtest import BacktestNode
+from swing_trader.data_sources import DataSource
+from swing_trader.nodes.base import ExecutionContext
+from swing_trader.nodes.library.backtest import BacktestNode, BacktestParams
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 헬퍼: fake DataSource + fake SubRunner
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _FakeDataSource(DataSource):
+    """시뮬레이션이 필요로 하는 ohlcv/business_days만 응답하는 fake."""
+
+    def __init__(
+        self,
+        ohlcv: pd.DataFrame | None = None,
+        business_days: list[date] | None = None,
+        names: dict[str, str] | None = None,
+    ):
+        self._ohlcv = ohlcv if ohlcv is not None else pd.DataFrame()
+        self._business_days = business_days or []
+        self._names = names or {}
+
+    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+        raise NotImplementedError
+
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        df = self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
+        if len(df) == 0:
+            return df
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].reset_index(drop=True)
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        raise NotImplementedError
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        raise NotImplementedError
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        rows = [
+            {"ticker": t, "name": self._names[t]} for t in tickers if t in self._names
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "name"])
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        raise NotImplementedError
+
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        return [d for d in self._business_days if start <= d <= end]
 
 
 class _FakeSubRunner:
-    """``sub_runner.run_at(ref_time)``을 가짜로 — fixed_result를 그대로 반환."""
+    """시점별 결과를 dict[date, list[dict]]로 받아 ``run_at``으로 응답."""
 
-    def __init__(self, fixed_result):
-        self._fixed = fixed_result
-        self.calls: list = []
+    def __init__(
+        self,
+        per_time_rows: dict[date, list[dict]],
+        terminal_id: str = "terminal",
+    ):
+        self._per_time_rows = per_time_rows
+        self._terminal_id = terminal_id
+        self.calls: list[date] = []
 
     def run_at(self, reference_time):
+        from swing_trader.nodes import PipelineResult
+
         self.calls.append(reference_time)
-        return self._fixed
+        rows = self._per_time_rows.get(reference_time, [])
+        return PipelineResult(
+            node_results={self._terminal_id: rows},
+            terminal_node_ids=[self._terminal_id],
+        )
+
+
+def _make_ohlcv(
+    ticker: str, dates: list[date], opens: list[float], highs: list[float],
+    lows: list[float], closes: list[float]
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ticker": ticker,
+                "date": pd.Timestamp(d),
+                "open": o,
+                "high": h,
+                "low": lo,
+                "close": c,
+                "volume": 1000,
+            }
+            for d, o, h, lo, c in zip(dates, opens, highs, lows, closes)
+        ]
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 메타데이터 (기존)
+# ─────────────────────────────────────────────────────────────────────
 
 
 def test_backtest_metadata():
-    # 메타 노드 — NodeCategory는 별도 (Backtest 전용). 일단 type_name/display_name 검증.
     assert BacktestNode.type_name == "backtest"
     assert BacktestNode.display_name == "백테스트"
 
 
-def test_backtest_invokes_sub_runner_at_context_reference_time():
-    # 작업 단위 3a: 단일 시점 — context.now() 또는 reference_time로 sub-pipeline 1회 실행.
-    from swing_trader.nodes import PipelineResult
+# ─────────────────────────────────────────────────────────────────────
+# BacktestParams 검증 — model_validator
+# ─────────────────────────────────────────────────────────────────────
 
-    fixed = PipelineResult(
-        node_results={"terminal": [{"ticker": "005930"}, {"ticker": "000660"}]},
-        terminal_node_ids=["terminal"],
+
+def test_params_requires_at_least_one_exit_rule():
+    with pytest.raises(Exception, match="at least one"):
+        BacktestParams(
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 1, 31),
+            max_positions=3,
+        )
+
+
+def test_params_accepts_single_exit_rule():
+    # 셋 중 하나만 있어도 OK
+    BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=3,
+        hold_days=5,
     )
-    runner = _FakeSubRunner(fixed)
-    ctx = ExecutionContext(reference_time=date(2025, 1, 15))
-
-    node = BacktestNode(BacktestNode.Params())
-    out = node.run_meta(runner, ctx)
-
-    assert runner.calls == [date(2025, 1, 15)]
-    assert list(out["ticker"]) == ["005930", "000660"]
-
-
-def test_backtest_raises_when_sub_pipeline_has_no_terminal():
-    from swing_trader.nodes import PipelineResult
-
-    runner = _FakeSubRunner(
-        PipelineResult(node_results={}, terminal_node_ids=[])
+    BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=3,
+        stop_loss_pct=0.05,
     )
-    node = BacktestNode(BacktestNode.Params())
-    ctx = ExecutionContext(reference_time=date(2025, 1, 15))
+    BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=3,
+        take_profit_pct=0.10,
+    )
 
-    with pytest.raises(Exception, match="terminal"):
-        node.run_meta(runner, ctx)
+
+def test_params_limit_price_requires_entry_limit_pct():
+    with pytest.raises(Exception, match="entry_limit_pct"):
+        BacktestParams(
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 1, 31),
+            max_positions=3,
+            hold_days=5,
+            entry_rule="limit_price",
+        )
 
 
-# ----------------------------- Pipeline 통합 -----------------------------
+def test_params_defaults():
+    p = BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=3,
+        hold_days=5,
+    )
+    assert p.entry_rule == "next_day_open"
+    assert p.entry_limit_pct is None
+    assert p.stop_loss_pct is None
+    assert p.take_profit_pct is None
+    assert p.interval == 1
+    assert p.sort_by_column is None
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 시뮬레이션 — 청산 규칙별
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_hold_days_exit_at_close():
+    """1월 5일에 발굴 → 1월 6일 시가 매수 → hold_days=2 → 1월 7일 종가 청산."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    assert len(out) == 1
+    row = out.iloc[0]
+    assert row["ticker"] == "005930"
+    assert row["name"] == "삼성전자"
+    assert row["entry_date"] == date(2025, 1, 6)
+    assert row["entry_price"] == 100.0  # next_day_open
+    # 1월 6일 매수 → 1월 7일 (보유 1일) → 1월 8일 종가 청산 (보유 2일)
+    assert row["exit_date"] == date(2025, 1, 8)
+    assert row["exit_price"] == 106.0  # 1월 8일 종가
+    assert row["exit_reason"] == "time"
+    assert row["hold_days"] == 2
+    # return_pct = (106 - 100) / 100 = 0.06
+    assert row["return_pct"] == pytest.approx(0.06)
+
+
+def test_stop_loss_exit_when_low_breaches():
+    """진입가 100, stop_loss_pct=0.05 → 95 이하 터치 시 95에 청산."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 98.0, 90.0],
+        highs=[101.0, 99.0, 96.0],
+        lows=[99.0, 93.0, 88.0],  # 1월 7일에 95 아래로 하락
+        closes=[100.0, 94.0, 95.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=100,  # 멀리 두고 stop_loss만 트리거 확인
+        stop_loss_pct=0.05,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["exit_reason"] == "stop_loss"
+    assert row["exit_date"] == date(2025, 1, 7)
+    assert row["exit_price"] == 95.0  # 정확히 stop 가격에 체결
+    assert row["return_pct"] == pytest.approx(-0.05)
+
+
+def test_take_profit_exit_when_high_breaches():
+    """진입가 100, take_profit_pct=0.10 → 110 이상 터치 시 110에 청산."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 105.0, 108.0],
+        highs=[102.0, 108.0, 115.0],  # 1월 8일에 115 (110 돌파)
+        lows=[99.0, 104.0, 107.0],
+        closes=[101.0, 107.0, 113.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=100,
+        take_profit_pct=0.10,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["exit_reason"] == "take_profit"
+    assert row["exit_date"] == date(2025, 1, 8)
+    assert row["exit_price"] == pytest.approx(110.0)
+    assert row["return_pct"] == pytest.approx(0.10)
+
+
+def test_first_trigger_priority_stop_then_take_then_time():
+    """stop_loss와 take_profit이 같은 날 둘 다 터치 시 stop_loss 우선 (보수적)."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    # 1월 7일 low=92(stop 95↓), high=115(take 110↑) — 같은 캔들에 둘 다 터치
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 100.0],
+        highs=[102.0, 115.0],
+        lows=[99.0, 92.0],
+        closes=[100.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=100,
+        stop_loss_pct=0.05,
+        take_profit_pct=0.10,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    assert out.iloc[0]["exit_reason"] == "stop_loss"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 진입 규칙
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_entry_rule_next_day_close():
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 105.0, 110.0],
+        highs=[103.0, 108.0, 113.0],
+        lows=[99.0, 104.0, 109.0],
+        closes=[102.0, 107.0, 112.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+        entry_rule="next_day_close",
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["entry_price"] == 102.0  # 1월 6일 종가
+
+
+def test_entry_rule_limit_price_fills_when_low_below_limit():
+    """limit_price = next_day_open * (1 + entry_limit_pct). 음수면 디스카운트, 양수면 프리미엄.
+    체결 조건: low <= limit이면 limit 가격에 체결."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    # 1월 6일 open=100, low=97 → 1% 디스카운트 가격 99에 체결
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 100.0, 100.0],
+        highs=[102.0, 105.0, 108.0],
+        lows=[97.0, 99.0, 99.0],
+        closes=[100.0, 102.0, 105.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=10,
+        entry_rule="limit_price",
+        entry_limit_pct=-0.01,  # -1%
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["entry_price"] == pytest.approx(99.0)  # 100 * 0.99
+
+
+def test_entry_rule_limit_price_skips_when_not_filled():
+    """limit이 low보다 낮으면 미체결 → 거래 없음."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 100.0],
+        highs=[102.0, 105.0],
+        lows=[99.5, 99.0],  # low가 99.5 — 디스카운트 -2%(=98)보다 높음
+        closes=[101.0, 104.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=10,
+        entry_rule="limit_price",
+        entry_limit_pct=-0.02,  # 98원 limit
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    assert len(out) == 0  # 거래 없음
+
+
+# ─────────────────────────────────────────────────────────────────────
+# max_positions / 정렬 / 시점 순회
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_sort_by_column_picks_top_n():
+    """score_x 내림차순 상위 max_positions만 매수."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("A", [date(2025, 1, 6), date(2025, 1, 7)], [100.0, 105.0], [105.0, 110.0], [99.0, 104.0], [104.0, 108.0]),
+            _make_ohlcv("B", [date(2025, 1, 6), date(2025, 1, 7)], [200.0, 210.0], [205.0, 215.0], [199.0, 209.0], [204.0, 213.0]),
+            _make_ohlcv("C", [date(2025, 1, 6), date(2025, 1, 7)], [50.0, 52.0], [52.0, 54.0], [49.0, 51.0], [51.0, 53.0]),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv,
+        business_days=business_days,
+        names={"A": "A주", "B": "B주", "C": "C주"},
+    )
+    sub_runner = _FakeSubRunner(
+        {
+            date(2025, 1, 5): [
+                {"ticker": "A", "score_x": 50.0},
+                {"ticker": "B", "score_x": 90.0},
+                {"ticker": "C", "score_x": 70.0},
+            ]
+        }
+    )
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+        sort_by_column="score_x",
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    # B(90), C(70) 매수. A(50)는 skip.
+    assert set(out["ticker"]) == {"B", "C"}
+
+
+def test_no_sort_uses_row_order():
+    """sort_by_column=None이면 행 순서 그대로."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("A", [date(2025, 1, 6), date(2025, 1, 7)], [100.0]*2, [105.0]*2, [99.0]*2, [104.0]*2),
+            _make_ohlcv("B", [date(2025, 1, 6), date(2025, 1, 7)], [100.0]*2, [105.0]*2, [99.0]*2, [104.0]*2),
+            _make_ohlcv("C", [date(2025, 1, 6), date(2025, 1, 7)], [100.0]*2, [105.0]*2, [99.0]*2, [104.0]*2),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A", "B": "B", "C": "C"})
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}]}
+    )
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    # 행 순서 A, B 상위 2개
+    assert set(out["ticker"]) == {"A", "B"}
+
+
+def test_max_positions_full_skips_new_discoveries():
+    """t1에 B,C 매수(보유 중) → t2에 D 발굴되어도 max=2 가득이라 skip."""
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7),
+        date(2025, 1, 8), date(2025, 1, 9), date(2025, 1, 12),
+    ]
+    # B/C는 1/6 매수, 1/12에 hold_days=5로 청산. D는 1/8 시점에 발굴되지만 풀 가득.
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("B", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9), date(2025, 1, 12)],
+                        [100.0]*5, [101.0]*5, [99.0]*5, [100.0]*5),
+            _make_ohlcv("C", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9), date(2025, 1, 12)],
+                        [100.0]*5, [101.0]*5, [99.0]*5, [100.0]*5),
+            _make_ohlcv("D", [date(2025, 1, 9), date(2025, 1, 12)],
+                        [100.0]*2, [101.0]*2, [99.0]*2, [100.0]*2),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"B": "B", "C": "C", "D": "D"})
+    sub_runner = _FakeSubRunner(
+        {
+            date(2025, 1, 5): [{"ticker": "B"}, {"ticker": "C"}],
+            date(2025, 1, 8): [{"ticker": "D"}],
+        }
+    )
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
+        max_positions=2,
+        hold_days=5,
+        interval=3,  # 1/5, 1/8 두 시점
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    # B, C만 거래됨. D는 skip
+    assert set(out["ticker"]) == {"B", "C"}
+
+
+def test_interval_visits_every_n_business_days():
+    """interval=2 → 영업일 캘린더 2일 간격으로만 sub-pipeline 실행."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)]
+    ohlcv = pd.DataFrame()  # 발굴 결과 비어서 거래 없음 — 시점 호출 횟수만 확인
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days)
+    sub_runner = _FakeSubRunner({})
+
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 9),
+        max_positions=1,
+        hold_days=1,
+        interval=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    BacktestNode(params).run_meta(sub_runner, ctx)
+
+    # 1/5, 1/7, 1/9 — 3개
+    assert sub_runner.calls == [date(2025, 1, 5), date(2025, 1, 7), date(2025, 1, 9)]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 거래내역 DataFrame — score_* 컬럼 보존
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_trades_include_entry_score_columns():
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 110.0],
+        highs=[102.0, 115.0],
+        lows=[99.0, 109.0],
+        closes=[101.0, 113.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A", "score_volume": 87.5, "score_momentum": 65.2}]}
+    )
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["score_volume"] == 87.5
+    assert row["score_momentum"] == 65.2
+
+
+def test_empty_discovery_at_visit_yields_no_trade():
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ds = _FakeDataSource(ohlcv=pd.DataFrame(), business_days=business_days)
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): []})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    # 빈 거래내역 — DataFrame은 비어있고 기본 컬럼만 갖춤
+    assert len(out) == 0
+    expected_cols = {"ticker", "name", "entry_date", "entry_price", "exit_date",
+                     "exit_price", "hold_days", "return_pct", "exit_reason"}
+    assert expected_cols.issubset(set(out.columns))
+
+
+def test_no_exit_until_end_keeps_open_position_until_data_end():
+    """end_date를 지나서도 청산 조건 안 맞으면 마지막 영업일 종가로 강제 청산."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
+
+    # hold_days=100 — 데이터 범위 밖. 강제 청산되어야 함.
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
+        max_positions=1,
+        hold_days=100,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    row = out.iloc[0]
+    assert row["exit_date"] == date(2025, 1, 8)
+    assert row["exit_price"] == 106.0
+    assert row["exit_reason"] == "end_of_data"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Pipeline 통합 — 기존 3a 테스트 유지 + 3b 통합 시나리오
+# ─────────────────────────────────────────────────────────────────────
 
 
 def test_pipeline_runs_backtest_meta_node_replaying_sub_pipeline():
-    """Source → Backtest 그래프 — Pipeline이 메타 노드 만나면 sub_spec 추출 + sub_runner 호출."""
+    """Source → Backtest 그래프 — Pipeline이 메타 노드 만나면 sub_spec 추출 + sub_runner 호출.
+
+    작업 단위 3a 호환 테스트: 백테스트 파라미터 없이도 동작은 못 함. 3b부터는 파라미터 필수.
+    여기서는 최소 파라미터 + fake data source로 통합 동작만 확인.
+    """
     from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
     from swing_trader.nodes.registry import clear_registry, register_node
     from tests.nodes._dummies import DummySource
+
+    business_days = [date(2025, 1, 14), date(2025, 1, 15), date(2025, 1, 16)]
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("005930", [date(2025, 1, 15), date(2025, 1, 16)],
+                        [100.0, 105.0], [102.0, 107.0], [99.0, 104.0], [101.0, 106.0]),
+            _make_ohlcv("000660", [date(2025, 1, 15), date(2025, 1, 16)],
+                        [200.0, 210.0], [205.0, 215.0], [199.0, 209.0], [204.0, 213.0]),
+            _make_ohlcv("035420", [date(2025, 1, 15), date(2025, 1, 16)],
+                        [150.0, 155.0], [155.0, 160.0], [149.0, 154.0], [154.0, 158.0]),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv,
+        business_days=business_days,
+        names={"005930": "삼성전자", "000660": "SK하이닉스", "035420": "NAVER"},
+    )
 
     clear_registry()
     register_node(DummySource)
@@ -77,14 +665,24 @@ def test_pipeline_runs_backtest_meta_node_replaying_sub_pipeline():
     spec = PipelineSpec(
         nodes=[
             NodeSpec(id="src", type="dummy_source"),
-            NodeSpec(id="bt", type="backtest"),
+            NodeSpec(
+                id="bt",
+                type="backtest",
+                params={
+                    "start_date": "2025-01-14",
+                    "end_date": "2025-01-14",
+                    "max_positions": 3,
+                    "hold_days": 1,
+                },
+            ),
         ],
         edges=[EdgeSpec(source="src", target="bt")],
-        reference_time=date(2025, 1, 15),
+        reference_time=date(2025, 1, 14),
     )
-    result = Pipeline(spec).run()
+    result = Pipeline(spec).run(
+        ExecutionContext(data_source=ds, reference_time=date(2025, 1, 14))
+    )
 
-    # Backtest 결과 = sub-pipeline의 terminal(src)의 결과 그대로
     bt_rows = result.node_results["bt"]
     assert {row["ticker"] for row in bt_rows} == {"005930", "000660", "035420"}
     assert result.terminal_node_ids == ["bt"]

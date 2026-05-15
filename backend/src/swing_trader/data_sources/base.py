@@ -61,3 +61,11 @@ class DataSource(ABC):
         ``include_kosdaq=False``면 KOSPI만, ``True``면 KOSPI + KOSDAQ.
         ``reference_date=None``이면 최신.
         """
+
+    @abstractmethod
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        """[start, end] 구간의 KRX 영업일을 오름차순 ``list[date]``로 반환.
+
+        Backtest 시뮬레이션의 시점 순회와 진입/청산일 결정의 기반이 되는 캘린더.
+        구현체는 KOSPI 지수 OHLCV의 거래일 인덱스를 권장 (휴장일 정확).
+        """

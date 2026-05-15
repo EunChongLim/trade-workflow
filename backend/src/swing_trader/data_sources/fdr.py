@@ -39,6 +39,7 @@ class FinanceDataReaderDataSource(DataSource):
     def __init__(self) -> None:
         self._kospi200_cache: dict[date | None, pd.DataFrame] = {}
         self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
+        self._business_days_cache: dict[tuple[date, date], list[date]] = {}
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
         if reference_date in self._kospi200_cache:
@@ -77,6 +78,20 @@ class FinanceDataReaderDataSource(DataSource):
             self._ohlcv_cache[key] = normalized
             frames.append(normalized)
         return pd.concat(frames, ignore_index=True)
+
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        key = (start, end)
+        cached = self._business_days_cache.get(key)
+        if cached is not None:
+            return cached
+        query = f"get_business_days(start={start}, end={end})"
+        try:
+            raw = fdr.DataReader("KS11", start, end)
+        except Exception as e:
+            raise DataSourceError(source="fdr", query=query, cause=e) from e
+        days = [pd.Timestamp(idx).date() for idx in raw.index]
+        self._business_days_cache[key] = days
+        return days
 
     def get_investor_net_buy(
         self, tickers: list[str], start: date, end: date

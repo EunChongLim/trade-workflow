@@ -141,3 +141,55 @@ def test_get_ohlcv_wraps_error(monkeypatch):
     with pytest.raises(DataSourceError) as exc_info:
         FinanceDataReaderDataSource().get_ohlcv(["005930"], date(2024, 5, 1), date(2024, 5, 3))
     assert exc_info.value.source == "fdr"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# get_business_days — KS11(KOSPI 지수) OHLCV 인덱스 활용
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_get_business_days_returns_dates_from_ks11(monkeypatch):
+    from swing_trader.data_sources import fdr as fdr_module
+
+    captured: dict = {}
+
+    def fake_reader(ticker, start, end):
+        captured["args"] = (ticker, start, end)
+        return _fake_fdr_ohlcv(["2024-05-02", "2024-05-03", "2024-05-07"], [3500, 3520, 3540])
+
+    monkeypatch.setattr(fdr_module.fdr, "DataReader", fake_reader)
+
+    out = FinanceDataReaderDataSource().get_business_days(date(2024, 5, 1), date(2024, 5, 10))
+
+    assert out == [date(2024, 5, 2), date(2024, 5, 3), date(2024, 5, 7)]
+    assert captured["args"][0] == "KS11"
+
+
+def test_get_business_days_caches(monkeypatch):
+    from swing_trader.data_sources import fdr as fdr_module
+
+    call_count = {"n": 0}
+
+    def fake_reader(ticker, start, end):
+        call_count["n"] += 1
+        return _fake_fdr_ohlcv(["2024-05-02"], [3500])
+
+    monkeypatch.setattr(fdr_module.fdr, "DataReader", fake_reader)
+
+    ds = FinanceDataReaderDataSource()
+    ds.get_business_days(date(2024, 5, 1), date(2024, 5, 10))
+    ds.get_business_days(date(2024, 5, 1), date(2024, 5, 10))
+    assert call_count["n"] == 1
+
+
+def test_get_business_days_wraps_error(monkeypatch):
+    from swing_trader.data_sources import fdr as fdr_module
+
+    def boom(ticker, start, end):
+        raise RuntimeError("fdr down")
+
+    monkeypatch.setattr(fdr_module.fdr, "DataReader", boom)
+
+    with pytest.raises(DataSourceError) as exc_info:
+        FinanceDataReaderDataSource().get_business_days(date(2024, 5, 1), date(2024, 5, 10))
+    assert exc_info.value.source == "fdr"

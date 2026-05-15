@@ -52,6 +52,7 @@ class PyKrxDataSource(DataSource):
         self._kospi200_cache: dict[date | None, pd.DataFrame] = {}
         self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
         self._investor_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
+        self._business_days_cache: dict[tuple[date, date], list[date]] = {}
 
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
         if reference_date in self._kospi200_cache:
@@ -158,6 +159,22 @@ class PyKrxDataSource(DataSource):
         except Exception as e:
             raise DataSourceError(source="pykrx", query=query, cause=e) from e
         return pd.DataFrame(rows, columns=["ticker", "name"])
+
+    def get_business_days(self, start: date, end: date) -> list[date]:
+        key = (start, end)
+        cached = self._business_days_cache.get(key)
+        if cached is not None:
+            return cached
+        query = f"get_business_days(start={start}, end={end})"
+        try:
+            raw = stock.get_index_ohlcv_by_date(
+                _to_yyyymmdd(start), _to_yyyymmdd(end), "1001"
+            )
+        except Exception as e:
+            raise DataSourceError(source="pykrx", query=query, cause=e) from e
+        days = [pd.Timestamp(idx).date() for idx in raw.index]
+        self._business_days_cache[key] = days
+        return days
 
     def get_investor_net_buy(
         self, tickers: list[str], start: date, end: date

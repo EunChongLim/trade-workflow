@@ -259,3 +259,70 @@ def test_get_ohlcv_cache_key_includes_date_range(monkeypatch):
     ds.get_ohlcv(["005930"], date(2026, 5, 2), date(2026, 5, 2))  # 다른 범위 → 재호출
 
     assert len(captured) == 2
+
+
+# ─────────────────────────────────────────────────────────────────────
+# get_business_days — KRX 영업일 캘린더 (KOSPI 지수 OHLCV 인덱스 활용)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _pykrx_index_ohlcv_frame(dates: list[str]) -> pd.DataFrame:
+    """``stock.get_index_ohlcv_by_date`` 반환 형태를 모사."""
+    idx = pd.DatetimeIndex(pd.to_datetime(dates), name="날짜")
+    return pd.DataFrame(
+        [(1.0, 1.0, 1.0, 1.0, 1, 1.0) for _ in dates],
+        index=idx,
+        columns=["시가", "고가", "저가", "종가", "거래량", "거래대금"],
+    )
+
+
+def test_get_business_days_returns_dates_from_kospi_index(monkeypatch):
+    from pykrx import stock
+
+    captured: dict = {}
+
+    def fake_index_ohlcv(fromdate, todate, ticker, **kwargs):
+        captured["args"] = (fromdate, todate, ticker)
+        # 1월 1일(공휴일), 1월 2일(영업일), 1월 5일(월요일 영업일), 1월 6일(영업일)
+        return _pykrx_index_ohlcv_frame(["2026-01-02", "2026-01-05", "2026-01-06"])
+
+    monkeypatch.setattr(stock, "get_index_ohlcv_by_date", fake_index_ohlcv)
+
+    out = PyKrxDataSource().get_business_days(date(2026, 1, 1), date(2026, 1, 7))
+
+    assert out == [date(2026, 1, 2), date(2026, 1, 5), date(2026, 1, 6)]
+    assert captured["args"] == ("20260101", "20260107", "1001")  # KOSPI 종합 지수
+
+
+def test_get_business_days_caches_per_range(monkeypatch):
+    from pykrx import stock
+
+    call_count = {"n": 0}
+
+    def fake_index_ohlcv(fromdate, todate, ticker, **kwargs):
+        call_count["n"] += 1
+        return _pykrx_index_ohlcv_frame(["2026-01-02"])
+
+    monkeypatch.setattr(stock, "get_index_ohlcv_by_date", fake_index_ohlcv)
+
+    ds = PyKrxDataSource()
+    ds.get_business_days(date(2026, 1, 1), date(2026, 1, 7))
+    ds.get_business_days(date(2026, 1, 1), date(2026, 1, 7))  # cache hit
+    assert call_count["n"] == 1
+
+    ds.get_business_days(date(2026, 1, 8), date(2026, 1, 14))  # 다른 범위
+    assert call_count["n"] == 2
+
+
+def test_get_business_days_wraps_error(monkeypatch):
+    from pykrx import stock
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("KRX timeout")
+
+    monkeypatch.setattr(stock, "get_index_ohlcv_by_date", boom)
+
+    with pytest.raises(DataSourceError) as exc_info:
+        PyKrxDataSource().get_business_days(date(2026, 1, 1), date(2026, 1, 7))
+    assert exc_info.value.source == "pykrx"
+    assert "get_business_days" in exc_info.value.query
