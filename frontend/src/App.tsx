@@ -26,6 +26,26 @@ import type { NodeMeta, PipelineResult } from "./types";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
 const AUTO_PREVIEW_DEBOUNCE_MS = 500;
+// 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
+// 캐시 대상에서 제외 — 새로고침 후 캔들 차트는 재실행 필요.
+const STORAGE_EXCLUDED_COLUMNS = new Set(["ohlcv"]);
+
+function stripHeavyColumns(result: PipelineResult): PipelineResult {
+  const lightened: Record<string, Record<string, unknown>[]> = {};
+  for (const [nodeId, rows] of Object.entries(result.node_results)) {
+    lightened[nodeId] = rows.map((row) => {
+      const next: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(row)) {
+        if (!STORAGE_EXCLUDED_COLUMNS.has(k)) next[k] = v;
+      }
+      return next;
+    });
+  }
+  return {
+    node_results: lightened,
+    terminal_node_ids: result.terminal_node_ids,
+  };
+}
 
 function loadStoredRunResult(): PipelineResult | null {
   try {
@@ -41,8 +61,16 @@ function loadStoredRunResult(): PipelineResult | null {
 function persistRunResult(result: PipelineResult | null): void {
   if (result === null) {
     sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
-  } else {
-    sessionStorage.setItem(RUN_RESULT_STORAGE_KEY, JSON.stringify(result));
+    return;
+  }
+  try {
+    sessionStorage.setItem(
+      RUN_RESULT_STORAGE_KEY,
+      JSON.stringify(stripHeavyColumns(result)),
+    );
+  } catch {
+    // 용량 초과 등 — 저장 실패는 silent. 메모리 상태는 그대로 유지.
+    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
   }
 }
 
