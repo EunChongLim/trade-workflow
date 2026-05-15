@@ -1,0 +1,188 @@
+import { useEffect, useRef } from "react";
+import {
+  AreaSeries,
+  LineSeries,
+  createChart,
+  type IChartApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+
+import styles from "./BacktestMetricsView.module.css";
+
+interface Metrics {
+  total_return: number;
+  max_drawdown: number;
+  win_rate: number;
+  sharpe_ratio: number;
+  trade_count: number;
+  avg_return: number;
+  avg_hold_days: number;
+}
+
+interface EquityPoint {
+  date: string;
+  cumulative_return: number;
+  drawdown: number;
+}
+
+interface BacktestRow {
+  metrics?: Metrics;
+  equity_curve?: EquityPoint[];
+}
+
+function asMetrics(row: Record<string, unknown>): Metrics | null {
+  const m = row.metrics;
+  if (m && typeof m === "object" && "total_return" in m) {
+    return m as unknown as Metrics;
+  }
+  return null;
+}
+
+function asEquityCurve(row: Record<string, unknown>): EquityPoint[] | null {
+  const curve = row.equity_curve;
+  if (Array.isArray(curve)) return curve as EquityPoint[];
+  return null;
+}
+
+function formatPct(v: number): string {
+  return `${(v * 100).toFixed(2)}%`;
+}
+
+function formatNumber(v: number, digits = 2): string {
+  return Number.isFinite(v) ? v.toFixed(digits) : "-";
+}
+
+export function hasBacktestMetrics(rows: Record<string, unknown>[]): boolean {
+  return rows.length > 0 && asMetrics(rows[0]) !== null;
+}
+
+export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] }) {
+  const metrics = rows.length > 0 ? asMetrics(rows[0]) : null;
+  const equityCurve = rows.length > 0 ? asEquityCurve(rows[0]) : null;
+  if (!metrics) return null;
+
+  const totalReturnClass =
+    metrics.total_return >= 0 ? styles.cardValuePositive : styles.cardValueNegative;
+
+  return (
+    <div className={styles.wrap}>
+      <div className={styles.cardGrid}>
+        <MetricCard
+          label="누적 수익률"
+          value={formatPct(metrics.total_return)}
+          valueClass={totalReturnClass}
+        />
+        <MetricCard
+          label="MDD"
+          value={formatPct(metrics.max_drawdown)}
+          valueClass={styles.cardValueNegative}
+        />
+        <MetricCard label="승률" value={formatPct(metrics.win_rate)} />
+        <MetricCard label="샤프" value={formatNumber(metrics.sharpe_ratio, 2)} />
+        <MetricCard label="거래 수" value={metrics.trade_count.toString()} />
+        <MetricCard
+          label="평균 수익률"
+          value={formatPct(metrics.avg_return)}
+        />
+        <MetricCard
+          label="평균 보유일"
+          value={formatNumber(metrics.avg_hold_days, 1)}
+        />
+      </div>
+      {equityCurve && equityCurve.length > 0 ? (
+        <EquityCurveChart points={equityCurve} />
+      ) : null}
+    </div>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  valueClass,
+}: {
+  label: string;
+  value: string;
+  valueClass?: string;
+}) {
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardLabel}>{label}</div>
+      <div className={`${styles.cardValue} ${valueClass ?? ""}`}>{value}</div>
+    </div>
+  );
+}
+
+function dateToTime(d: string): UTCTimestamp {
+  return (new Date(d + "T00:00:00Z").getTime() / 1000) as UTCTimestamp;
+}
+
+function EquityCurveChart({ points }: { points: EquityPoint[] }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const chart = createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { color: "#ffffff" },
+        textColor: "#1a1a1a",
+      },
+      grid: {
+        vertLines: { color: "#f0f0f2" },
+        horzLines: { color: "#f0f0f2" },
+      },
+      rightPriceScale: { borderColor: "#e5e5e7" },
+      timeScale: { borderColor: "#e5e5e7", timeVisible: false },
+    });
+    chartRef.current = chart;
+
+    const cumLine = chart.addSeries(LineSeries, {
+      color: "#1976d2",
+      lineWidth: 2,
+      title: "누적 수익률",
+      priceFormat: { type: "percent" },
+    });
+    cumLine.setData(
+      points.map((p) => ({
+        time: dateToTime(p.date),
+        value: p.cumulative_return * 100,
+      })),
+    );
+
+    const ddArea = chart.addSeries(
+      AreaSeries,
+      {
+        topColor: "rgba(211, 47, 47, 0.3)",
+        bottomColor: "rgba(211, 47, 47, 0.05)",
+        lineColor: "#d32f2f",
+        lineWidth: 1,
+        title: "Drawdown",
+        priceFormat: { type: "percent" },
+      },
+      1,
+    );
+    ddArea.setData(
+      points.map((p) => ({
+        time: dateToTime(p.date),
+        value: p.drawdown * 100,
+      })),
+    );
+
+    chart.timeScale().fitContent();
+
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, [points]);
+
+  return (
+    <div className={styles.chartWrap}>
+      <div className={styles.chartTitle}>Equity Curve</div>
+      <div ref={containerRef} className={styles.chart} />
+    </div>
+  );
+}

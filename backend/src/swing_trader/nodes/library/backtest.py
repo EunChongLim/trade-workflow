@@ -14,6 +14,7 @@ ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 �
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
@@ -167,7 +168,7 @@ class BacktestNode(MetaNode):
                 if trade is not None:
                     trades.append(trade)
 
-        return _build_trades_df(trades)
+        return _build_trades_df(trades, params.max_positions)
 
     # ------------------------------------------------------------------
     # 단계별 헬퍼
@@ -361,10 +362,80 @@ def _empty_trades_df() -> pd.DataFrame:
     return pd.DataFrame(columns=_TRADE_BASE_COLUMNS)
 
 
-def _build_trades_df(trades: list[dict[str, Any]]) -> pd.DataFrame:
+def _build_trades_df(
+    trades: list[dict[str, Any]], max_positions: int
+) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
     df = pd.DataFrame(trades)
     base = [c for c in _TRADE_BASE_COLUMNS if c in df.columns]
     extra = [c for c in df.columns if c not in _TRADE_BASE_COLUMNS]
-    return df[base + extra]
+    df = df[base + extra]
+
+    equity_curve = _compute_equity_curve(trades, max_positions)
+    metrics = _compute_metrics(trades, max_positions, equity_curve)
+    df["metrics"] = [dict(metrics) for _ in range(len(df))]
+    df["equity_curve"] = [list(equity_curve) for _ in range(len(df))]
+    return df
+
+
+def _compute_equity_curve(
+    trades: list[dict[str, Any]], max_positions: int
+) -> list[dict[str, Any]]:
+    """청산일 오름차순 누적 수익률 + drawdown. 균등 분할(`max_positions`) 가정."""
+    if not trades:
+        return []
+    sorted_t = sorted(trades, key=lambda t: t["exit_date"])
+    curve: list[dict[str, Any]] = []
+    cum = 0.0
+    peak = 0.0
+    for t in sorted_t:
+        cum += float(t["return_pct"]) / max_positions
+        peak = max(peak, cum)
+        v = 1.0 + cum
+        v_peak = 1.0 + peak
+        drawdown = (v - v_peak) / v_peak if v_peak > 0 else 0.0
+        exit_date = t["exit_date"]
+        date_str = (
+            exit_date.isoformat()
+            if hasattr(exit_date, "isoformat")
+            else str(exit_date)
+        )
+        curve.append(
+            {
+                "date": date_str,
+                "cumulative_return": cum,
+                "drawdown": drawdown,
+            }
+        )
+    return curve
+
+
+def _compute_metrics(
+    trades: list[dict[str, Any]],
+    max_positions: int,
+    equity_curve: list[dict[str, Any]],
+) -> dict[str, Any]:
+    n = len(trades)
+    if n == 0:
+        return {}
+    returns = [float(t["return_pct"]) for t in trades]
+    wins = sum(1 for r in returns if r > 0)
+
+    mean_r = statistics.mean(returns)
+    std_r = statistics.pstdev(returns) if n > 1 else 0.0
+    sharpe = mean_r / std_r if std_r > 0 else 0.0
+
+    total_return = equity_curve[-1]["cumulative_return"] if equity_curve else 0.0
+    mdd = min((e["drawdown"] for e in equity_curve), default=0.0)
+    avg_hold = sum(int(t["hold_days"]) for t in trades) / n
+
+    return {
+        "total_return": total_return,
+        "max_drawdown": mdd,
+        "win_rate": wins / n,
+        "sharpe_ratio": sharpe,
+        "trade_count": n,
+        "avg_return": mean_r,
+        "avg_hold_days": avg_hold,
+    }

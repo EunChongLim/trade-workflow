@@ -595,6 +595,112 @@ def test_empty_discovery_at_visit_yields_no_trade():
     assert expected_cols.issubset(set(out.columns))
 
 
+def test_metrics_attached_to_each_trade_row():
+    """N건 거래 시 모든 행에 metrics nested + equity_curve nested 컬럼 부착."""
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7),
+        date(2025, 1, 8), date(2025, 1, 9),
+    ]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 100.0, 100.0, 100.0],
+        highs=[105.0, 105.0, 105.0, 105.0],
+        lows=[99.0, 99.0, 99.0, 99.0],
+        closes=[100.0, 110.0, 100.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    assert "metrics" in out.columns
+    assert "equity_curve" in out.columns
+    metrics = out.iloc[0]["metrics"]
+    assert set(metrics.keys()) >= {
+        "total_return", "max_drawdown", "win_rate", "sharpe_ratio",
+        "trade_count", "avg_return", "avg_hold_days",
+    }
+    assert metrics["trade_count"] == 1
+    # return = (110 - 100) / 100 = 0.10, win → win_rate = 1.0
+    assert metrics["win_rate"] == pytest.approx(1.0)
+    assert metrics["avg_return"] == pytest.approx(0.10)
+    # total_return = 0.10 / max_positions(2) = 0.05 (균등 분할 가정)
+    assert metrics["total_return"] == pytest.approx(0.05)
+
+
+def test_equity_curve_records_each_trade_exit_in_order():
+    """equity_curve는 거래 청산일 오름차순으로 누적 수익률 + drawdown 기록."""
+    business_days = [date(2025, 1, 5)] + [date(2025, 1, d) for d in range(6, 16)]
+    # A: 1/6 매수(open 100), 1/7 take_profit 110 청산 (+10%)
+    # B: 1/6 매수(open 100), 1/8 stop_loss 85 청산 (-15%) — 1/7 low=89는 안 터치
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("A", [date(2025, 1, 6), date(2025, 1, 7)],
+                        [100.0, 105.0], [102.0, 115.0], [99.0, 104.0], [101.0, 113.0]),
+            _make_ohlcv("B", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+                        [100.0, 90.0, 80.0], [101.0, 91.0, 82.0],
+                        [99.0, 89.0, 79.0], [90.0, 80.0, 80.0]),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A", "B": "B"})
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}]}
+    )
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=100,  # time exit 멀리 두고 stop/take만 트리거
+        stop_loss_pct=0.15,
+        take_profit_pct=0.10,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    equity_curve = out.iloc[0]["equity_curve"]
+    assert isinstance(equity_curve, list)
+    assert len(equity_curve) == 2
+    # 청산일 오름차순 (1/7 < 1/8) — A take_profit 먼저, B stop_loss 나중
+    assert equity_curve[0]["date"] == "2025-01-07"
+    assert equity_curve[1]["date"] == "2025-01-08"
+    # cumulative: A의 +10%/2 = +0.05 → B의 -15%/2 = -0.075 → 누적 -0.025
+    assert equity_curve[0]["cumulative_return"] == pytest.approx(0.05)
+    assert equity_curve[1]["cumulative_return"] == pytest.approx(-0.025)
+    expected_dd = (1.0 + -0.025 - (1.0 + 0.05)) / (1.0 + 0.05)
+    assert equity_curve[1]["drawdown"] == pytest.approx(expected_dd)
+    assert equity_curve[0]["drawdown"] == pytest.approx(0.0)
+
+    metrics = out.iloc[0]["metrics"]
+    assert metrics["win_rate"] == pytest.approx(0.5)
+    assert metrics["max_drawdown"] == pytest.approx(expected_dd)
+
+
+def test_empty_trades_does_not_attach_metrics():
+    """거래 0건이면 빈 DataFrame 그대로 (기존 작업 단위 3b 호환)."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
+    ds = _FakeDataSource(ohlcv=pd.DataFrame(), business_days=business_days)
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): []})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    assert len(out) == 0
+    # metrics/equity_curve는 빈 결과에 없음 (호환성)
+    assert "metrics" not in out.columns or len(out) == 0
+
+
 def test_no_exit_until_end_keeps_open_position_until_data_end():
     """end_date를 지나서도 청산 조건 안 맞으면 마지막 영업일 종가로 강제 청산."""
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]

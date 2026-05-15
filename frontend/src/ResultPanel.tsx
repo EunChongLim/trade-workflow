@@ -1,6 +1,9 @@
+import { BacktestMetricsView, hasBacktestMetrics } from "./BacktestMetricsView";
 import { CandleChartView } from "./CandleChartView";
 import styles from "./ResultPanel.module.css";
 import type { PipelineResult } from "./types";
+
+const HIDDEN_TABLE_COLUMNS = new Set(["metrics", "equity_curve", "ohlcv"]);
 
 function hasOhlcvSeries(rows: Record<string, unknown>[]): boolean {
   return rows.length > 0 && Array.isArray(rows[0].ohlcv);
@@ -46,11 +49,7 @@ export function ResultPanel({
           <span className={styles.nodeId}>{selectedNodeId}</span>
           <span className={styles.rowCount}>{rows.length}건 · 선택 노드 미리보기</span>
         </header>
-        {hasOhlcvSeries(rows) ? (
-          <CandleChartView rows={rows} />
-        ) : (
-          <ResultTable rows={rows} />
-        )}
+        <ResultBody rows={rows} />
       </section>
     );
   }
@@ -69,11 +68,7 @@ export function ResultPanel({
               <span className={styles.nodeId}>{nodeId}</span>
               <span className={styles.rowCount}>{rows.length}건</span>
             </header>
-            {hasOhlcvSeries(rows) ? (
-              <CandleChartView rows={rows} />
-            ) : (
-              <ResultTable rows={rows} />
-            )}
+            <ResultBody rows={rows} />
           </section>
         );
       })}
@@ -81,11 +76,27 @@ export function ResultPanel({
   );
 }
 
+function ResultBody({ rows }: { rows: Record<string, unknown>[] }) {
+  // ohlcv > metrics > 일반 표 우선순위 — CandleChart 노드 의도가 명확하므로 차트 우선.
+  if (hasOhlcvSeries(rows)) return <CandleChartView rows={rows} />;
+  if (hasBacktestMetrics(rows)) {
+    return (
+      <>
+        <BacktestMetricsView rows={rows} />
+        <ResultTable rows={rows} />
+      </>
+    );
+  }
+  return <ResultTable rows={rows} />;
+}
+
 function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
   if (rows.length === 0) {
     return <p className={styles.message}>(빈 결과)</p>;
   }
-  const columns = Object.keys(rows[0]);
+  const columns = Object.keys(rows[0]).filter(
+    (c) => !HIDDEN_TABLE_COLUMNS.has(c),
+  );
   return (
     <div className={styles.tableWrap}>
       <table className={styles.table}>
