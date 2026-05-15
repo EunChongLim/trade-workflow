@@ -83,15 +83,18 @@ class CandleChartOutputNode(OutputNode):
         fetch_actual_start = window[0]
 
         tickers = df_in["ticker"].tolist()
-        ohlcv = ds.get_ohlcv(tickers, fetch_actual_start, ref)
-        if len(ohlcv) > 0:
-            ohlcv = ohlcv.copy()
-            ohlcv["date"] = pd.to_datetime(ohlcv["date"])
-
-        series_by_ticker = {
-            ticker: _build_series(ohlcv, ticker, display_start, params.ma_periods)
-            for ticker in tickers
-        }
+        # ticker 1개씩 fetch — 매번 cancel 체크 가능. CachedDataSource가 인스턴스 단위로
+        # 캐시 hit을 보장하므로 묶음 호출 대비 추가 비용은 거의 없음.
+        series_by_ticker: dict[str, list[dict]] = {}
+        for ticker in tickers:
+            context.check_cancelled(where=f"candle_chart ticker={ticker}")
+            ohlcv = ds.get_ohlcv([ticker], fetch_actual_start, ref)
+            if len(ohlcv) > 0:
+                ohlcv = ohlcv.copy()
+                ohlcv["date"] = pd.to_datetime(ohlcv["date"])
+            series_by_ticker[ticker] = _build_series(
+                ohlcv, ticker, display_start, params.ma_periods
+            )
 
         out = df_in.copy()
         out["ohlcv"] = out["ticker"].map(series_by_ticker)
