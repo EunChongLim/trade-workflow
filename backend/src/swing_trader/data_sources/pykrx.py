@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import date
 
 import pandas as pd
@@ -185,42 +186,36 @@ class PyKrxDataSource(DataSource):
         todate = _to_yyyymmdd(end)
         query = f"get_investor_net_buy(tickers=[{len(tickers)} items], start={start}, end={end})"
 
+        # 미인증 상태면 첫 호출 시점에 명확한 에러로 빠르게 알림.
+        # KRX_ID/KRX_PW 환경변수가 없으면 pykrx의 build_krx_session이 None을 반환.
+        if not os.environ.get("KRX_ID") or not os.environ.get("KRX_PW"):
+            raise DataSourceError(
+                source="pykrx",
+                query=query,
+                cause=RuntimeError(
+                    "외국인/기관 순매수는 KRX 회원 인증이 필요합니다 — "
+                    "backend/.env에 KRX_ID / KRX_PW를 채우고 백엔드를 재시작하세요. "
+                    "(회원 가입: https://data.krx.co.kr)"
+                ),
+            )
+
         frames: list[pd.DataFrame] = []
         for ticker in tickers:
             key = (ticker, start, end)
             cached = self._investor_cache.get(key)
             if cached is not None:
-                frames.append(cached)
+                if len(cached) > 0:
+                    frames.append(cached)
                 continue
             try:
                 raw = stock.get_market_trading_value_by_date(fromdate, todate, ticker)
             except Exception as e:
                 raise DataSourceError(source="pykrx", query=query, cause=e) from e
             if raw.empty:
-                # 인증 상태 확인 — 미인증이면 "로그인 필요" 안내, 인증돼 있으면
-                # 데이터 가용 범위 밖(보통 미래 시점)이라는 안내로 분기.
-                from pykrx.website.comm.auth import get_auth_session
-
-                session = get_auth_session()
-                if session is None or not getattr(session, "is_authenticated", False):
-                    cause = RuntimeError(
-                        "KRX returned empty investor data. 외국인/기관 순매수는 "
-                        "KRX 회원 인증이 필요합니다 — backend/.env에 KRX_ID / "
-                        "KRX_PW를 채우고 백엔드를 재시작하세요. (회원 가입: "
-                        "https://data.krx.co.kr)"
-                    )
-                else:
-                    cause = RuntimeError(
-                        f"KRX returned empty investor data for ticker={ticker} "
-                        f"range={start}~{end}. KRX 데이터 가용 범위 밖일 가능성이 "
-                        "큽니다 — 헤더의 기준일을 KRX가 공시한 영업일(예: 2024-12-26)"
-                        "로 설정한 뒤 다시 실행하세요."
-                    )
-                raise DataSourceError(
-                    source="pykrx",
-                    query=query,
-                    cause=cause,
-                )
+                # 종목별 빈 응답 — 상장폐지/거래정지/신규상장/요청 범위 외 등 정상 케이스.
+                # 캐시에 빈 frame 저장하여 재호출 방지, 다음 ticker로 진행.
+                self._investor_cache[key] = pd.DataFrame(columns=_INVESTOR_COLUMNS)
+                continue
             df = raw.rename(columns=_PYKRX_INVESTOR_TO_ENGLISH).reset_index()
             if "날짜" in df.columns:
                 df = df.rename(columns={"날짜": "date"})
@@ -230,4 +225,6 @@ class PyKrxDataSource(DataSource):
             normalized = df[_INVESTOR_COLUMNS]
             self._investor_cache[key] = normalized
             frames.append(normalized)
+        if not frames:
+            return pd.DataFrame(columns=_INVESTOR_COLUMNS)
         return pd.concat(frames, ignore_index=True)

@@ -326,3 +326,76 @@ def test_get_business_days_wraps_error(monkeypatch):
         PyKrxDataSource().get_business_days(date(2026, 1, 1), date(2026, 1, 7))
     assert exc_info.value.source == "pykrx"
     assert "get_business_days" in exc_info.value.query
+
+
+# ─────────────────────────────────────────────────────────────────────
+# get_investor_net_buy — KRX 인증 + 종목별 fault tolerance
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _pykrx_investor_frame(dates: list[str], rows: list[tuple]) -> pd.DataFrame:
+    """``stock.get_market_trading_value_by_date`` 반환 형태(한국어 컬럼)."""
+    idx = pd.DatetimeIndex(pd.to_datetime(dates), name="날짜")
+    return pd.DataFrame(
+        rows,
+        index=idx,
+        columns=["기관합계", "기타법인", "개인", "외국인합계", "전체"],
+    )
+
+
+def test_investor_missing_credentials_raises_clear_error(monkeypatch):
+    """KRX_ID/KRX_PW 환경변수 없으면 첫 호출에서 명확한 안내 에러."""
+    monkeypatch.delenv("KRX_ID", raising=False)
+    monkeypatch.delenv("KRX_PW", raising=False)
+
+    with pytest.raises(DataSourceError) as exc_info:
+        PyKrxDataSource().get_investor_net_buy(
+            ["005930"], date(2024, 12, 20), date(2024, 12, 26)
+        )
+    assert exc_info.value.source == "pykrx"
+    assert "KRX_ID" in str(exc_info.value.cause)
+    assert ".env" in str(exc_info.value.cause)
+
+
+def test_investor_per_ticker_empty_response_skips_silently(monkeypatch):
+    """한 ticker가 빈 응답이어도 다른 ticker 데이터는 정상 반환."""
+    from pykrx import stock
+
+    monkeypatch.setenv("KRX_ID", "fake_id")
+    monkeypatch.setenv("KRX_PW", "fake_pw")
+
+    def fake(fromdate, todate, ticker, **kwargs):
+        if ticker == "999999":
+            return pd.DataFrame()  # 빈 응답
+        return _pykrx_investor_frame(
+            ["2024-12-20"],
+            [(100_000, 0, 0, 200_000, 0)],
+        )
+
+    monkeypatch.setattr(stock, "get_market_trading_value_by_date", fake)
+
+    out = PyKrxDataSource().get_investor_net_buy(
+        ["005930", "999999", "000660"],
+        date(2024, 12, 20),
+        date(2024, 12, 26),
+    )
+    # 005930 / 000660만 결과에 포함. 999999는 skip.
+    assert set(out["ticker"]) == {"005930", "000660"}
+
+
+def test_investor_all_empty_responses_returns_empty_frame(monkeypatch):
+    """모든 ticker가 빈 응답이면 빈 DataFrame 반환 (예외 X)."""
+    from pykrx import stock
+
+    monkeypatch.setenv("KRX_ID", "fake_id")
+    monkeypatch.setenv("KRX_PW", "fake_pw")
+    monkeypatch.setattr(
+        stock, "get_market_trading_value_by_date",
+        lambda *a, **kw: pd.DataFrame(),
+    )
+
+    out = PyKrxDataSource().get_investor_net_buy(
+        ["005930", "000660"], date(2024, 12, 20), date(2024, 12, 26)
+    )
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
