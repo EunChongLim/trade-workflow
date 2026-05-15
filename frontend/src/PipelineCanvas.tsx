@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useRef, type DragEvent } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  type DragEvent,
+} from "react";
 import {
   ReactFlow,
   Background,
@@ -30,25 +37,52 @@ export interface PipelineCanvasProps {
   onSelectionChange: (selectedId: string | null) => void;
 }
 
+export interface PipelineCanvasHandle {
+  focusNode(nodeId: string): void;
+}
+
 let _nodeIdCounter = 0;
 function nextNodeId(type: string): string {
   _nodeIdCounter += 1;
   return `${type}-${_nodeIdCounter}`;
 }
 
-export function PipelineCanvas({
-  library,
-  nodes,
-  edges,
-  nodeStatus,
-  onNodesChange,
-  onEdgesChange,
-  onAddNode,
-  onConnect,
-  onSelectionChange,
-}: PipelineCanvasProps) {
+export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasProps>(
+  function PipelineCanvas(
+    {
+      library,
+      nodes,
+      edges,
+      nodeStatus,
+      onNodesChange,
+      onEdgesChange,
+      onAddNode,
+      onConnect,
+      onSelectionChange,
+    },
+    ref,
+  ) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const { screenToFlowPosition } = useReactFlow();
+  const reactFlow = useReactFlow();
+  const { screenToFlowPosition } = reactFlow;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusNode(nodeId: string) {
+        const node = nodes.find((n) => n.id === nodeId);
+        if (!node) return;
+        const w = (node.width ?? node.measured?.width ?? 140) as number;
+        const h = (node.height ?? node.measured?.height ?? 60) as number;
+        reactFlow.setCenter(
+          node.position.x + w / 2,
+          node.position.y + h / 2,
+          { zoom: 1.2, duration: 400 },
+        );
+      },
+    }),
+    [nodes, reactFlow],
+  );
 
   const libraryByType = useMemo(() => {
     const m = new Map<string, NodeMeta>();
@@ -142,5 +176,6 @@ export function PipelineCanvas({
       </ReactFlow>
     </div>
   );
-}
+  },
+);
 

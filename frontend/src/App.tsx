@@ -16,7 +16,7 @@ import { getNodes, runPipelineStream, type PipelineRunHandle } from "./api";
 import type { CanvasNodeData } from "./CanvasNode";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
-import { PipelineCanvas } from "./PipelineCanvas";
+import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
 import type {
@@ -24,6 +24,7 @@ import type {
   NodeRunStatus,
   PipelineResult,
 } from "./types";
+import { validatePipelineForRun } from "./validate";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
 // 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
@@ -87,6 +88,7 @@ export default function App() {
   const [runError, setRunError] = useState<string | null>(null);
   const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
+  const canvasRef = useRef<PipelineCanvasHandle | null>(null);
 
   useEffect(() => {
     getNodes()
@@ -153,8 +155,30 @@ export default function App() {
     return node ? (node.data as CanvasNodeData) : null;
   }, [nodes, selectedId]);
 
+  const focusAndSelect = useCallback((nodeId: string) => {
+    setSelectedId(nodeId);
+    canvasRef.current?.focusNode(nodeId);
+  }, []);
+
   const onRun = useCallback(() => {
     if (runHandleRef.current !== null) return; // 이미 실행 중
+
+    // 실행 전 검증 — 입력 연결/필수 파라미터
+    const issues = validatePipelineForRun(nodes, edges, library);
+    if (issues.length > 0) {
+      const invalidStatus: Record<string, NodeRunStatus> = {};
+      for (const n of nodes) invalidStatus[n.id] = "pending";
+      for (const issue of issues) invalidStatus[issue.nodeId] = "error";
+      setNodeStatus(invalidStatus);
+      setRunError(
+        issues
+          .map((i) => `[${i.nodeId}] ${i.reason}`)
+          .join("\n"),
+      );
+      focusAndSelect(issues[0].nodeId);
+      return;
+    }
+
     setRunning(true);
     setRunError(null);
 
@@ -174,6 +198,7 @@ export default function App() {
         case "error":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "error" }));
           setRunError(event.message);
+          focusAndSelect(event.node_id);
           break;
         case "cancelled":
           setNodeStatus((cur) => {
@@ -195,6 +220,7 @@ export default function App() {
           setRunError(event.message);
           if (event.node_id) {
             setNodeStatus((cur) => ({ ...cur, [event.node_id!]: "error" }));
+            focusAndSelect(event.node_id);
           }
           setRunning(false);
           runHandleRef.current = null;
@@ -202,7 +228,7 @@ export default function App() {
       }
     });
     runHandleRef.current = handle;
-  }, [nodes, edges]);
+  }, [nodes, edges, library, focusAndSelect]);
 
   const onCancel = useCallback(() => {
     runHandleRef.current?.cancel();
@@ -254,6 +280,7 @@ export default function App() {
         ) : (
           <ReactFlowProvider>
             <PipelineCanvas
+              ref={canvasRef}
               library={library}
               nodes={nodes}
               edges={edges}
