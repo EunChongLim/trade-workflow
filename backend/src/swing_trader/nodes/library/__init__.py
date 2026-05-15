@@ -2,6 +2,7 @@
 
 from ..registry import register_node
 from .backtest import BacktestNode
+from .candle_chart import CandleChartOutputNode
 from .combines import SetCombineNode
 from .filters import (
     BoxBreakoutFilterNode,
@@ -35,6 +36,7 @@ ALL_LIBRARY_NODES = [
     SetCombineNode,
     ResultListOutputNode,
     ExcelDownloadOutputNode,
+    CandleChartOutputNode,
     BacktestNode,
 ]
 
@@ -54,6 +56,7 @@ __all__ = [
     "AllMarketSourceNode",
     "BacktestNode",
     "BoxBreakoutFilterNode",
+    "CandleChartOutputNode",
     "CustomTickersSourceNode",
     "DemandScoreNode",
     "ExcelDownloadOutputNode",

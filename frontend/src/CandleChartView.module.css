@@ -1,0 +1,71 @@
+.wrap {
+  padding: 8px 12px 12px 12px;
+}
+
+.message {
+  color: #8e8e93;
+  font-size: 13px;
+  padding: 12px;
+}
+
+.tickerBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.tickerButton {
+  font-size: 11px;
+  padding: 4px 10px;
+  border: 1px solid #d1d1d6;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #1a1a1a;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.tickerButton:hover {
+  background: #f0f0f2;
+}
+
+.tickerButtonActive {
+  background: #1976d2;
+  border-color: #1976d2;
+  color: #ffffff;
+}
+
+.tickerButtonActive:hover {
+  background: #1565c0;
+}
+
+.chartWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chartHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.chartTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.tradeBadge {
+  font-size: 11px;
+  color: #6e6e73;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.chart {
+  width: 100%;
+  height: 320px;
+}

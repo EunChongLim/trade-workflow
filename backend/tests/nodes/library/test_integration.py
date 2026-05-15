@@ -199,3 +199,55 @@ def test_kospi200_source_to_backtest_produces_trade_history():
         assert t["exit_date"] == date(2026, 5, 14)
         assert t["exit_reason"] == "time"
         assert t["hold_days"] == 1
+
+
+def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
+    """KOSPI200 Source → Backtest → CandleChart — 거래내역에 OHLCV nested 컬럼이 결합되는지 확인.
+
+    프론트는 ohlcv 컬럼이 있으면 차트 뷰로 분기하고, entry_date/exit_date 컬럼은 마커로 자동 매핑.
+    """
+    register_all_nodes()
+
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="kospi200_source"),
+            NodeSpec(
+                id="bt",
+                type="backtest",
+                params={
+                    "start_date": "2026-05-12",
+                    "end_date": "2026-05-12",
+                    "max_positions": 2,
+                    "hold_days": 1,
+                },
+            ),
+            NodeSpec(
+                id="chart",
+                type="candle_chart",
+                params={"period_days": 5, "ma_periods": [3]},
+            ),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="bt"),
+            EdgeSpec(source="bt", target="chart"),
+        ],
+    )
+    context = ExecutionContext(
+        data_source=_BacktestFakeDataSource(),
+        reference_time=date(2026, 5, 14),
+    )
+    result = Pipeline(spec).run(context)
+
+    chart_rows = result.node_results["chart"]
+    assert {row["ticker"] for row in chart_rows} == {"005930", "000660"}
+    for row in chart_rows:
+        # 거래 컬럼 보존 + ohlcv 추가
+        assert "entry_date" in row
+        assert "exit_date" in row
+        assert "ohlcv" in row
+        assert isinstance(row["ohlcv"], list)
+        assert len(row["ohlcv"]) > 0
+        first_bar = row["ohlcv"][0]
+        assert {"date", "open", "high", "low", "close", "volume", "ma_3"}.issubset(
+            first_bar.keys()
+        )

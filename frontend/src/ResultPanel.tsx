@@ -1,5 +1,10 @@
+import { CandleChartView } from "./CandleChartView";
 import styles from "./ResultPanel.module.css";
 import type { PipelineResult } from "./types";
+
+function hasOhlcvSeries(rows: Record<string, unknown>[]): boolean {
+  return rows.length > 0 && Array.isArray(rows[0].ohlcv);
+}
 
 export interface ResultPanelProps {
   result: PipelineResult | null;
@@ -41,7 +46,11 @@ export function ResultPanel({
           <span className={styles.nodeId}>{selectedNodeId}</span>
           <span className={styles.rowCount}>{rows.length}건 · 선택 노드 미리보기</span>
         </header>
-        <ResultTable rows={rows} />
+        {hasOhlcvSeries(rows) ? (
+          <CandleChartView rows={rows} />
+        ) : (
+          <ResultTable rows={rows} />
+        )}
       </section>
     );
   }
@@ -60,7 +69,11 @@ export function ResultPanel({
               <span className={styles.nodeId}>{nodeId}</span>
               <span className={styles.rowCount}>{rows.length}건</span>
             </header>
-            <ResultTable rows={rows} />
+            {hasOhlcvSeries(rows) ? (
+              <CandleChartView rows={rows} />
+            ) : (
+              <ResultTable rows={rows} />
+            )}
           </section>
         );
       })}
