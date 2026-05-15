@@ -25,3 +25,7 @@ Thumbs.db
 
 # Logs
 *.log
+
+# 사용자 파이프라인 산출물 (엑셀/CSV 다운로드 노드 등)
+*.xlsx
+*.csv
