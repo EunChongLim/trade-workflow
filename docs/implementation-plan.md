@@ -207,7 +207,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 1 / 작업 단위 4 (`ScoreThresholdFilterNode` — `column` ≥ `threshold` 통과; NaN은 자동 탈락; Score 노드와 페어링 패턴)
 - [x] MVP 1 / 작업 단위 5 (Source 노드 2개 — `CustomTickersSourceNode` / `AllMarketSourceNode`; `DataSource.get_ticker_names`·`get_all_tickers` 추상 메서드 추가, PyKrx/FDR 어댑터에 구현)
 - [x] MVP 1 / 작업 단위 6 (`ExcelDownloadOutputNode` — `filename` 경로에 xlsx 저장, `include_columns`로 컬럼 선택; openpyxl 의존성 추가)
-- [ ] **다음: MVP 1 작업 단위 7 — 노드 파라미터 UI 개선** (필드 타입별 입력 컴포넌트: int/float/enum/list 등)
+- [x] MVP 1 / 작업 단위 7 (노드 파라미터 UI 개선 — JSON Schema 분류기 `classifyField` 추가; enum=`<select>`, array=`<textarea>` 줄바꿈/쉼표 split, nullable=빈 값→null, anyOf 처리)
+- [ ] **다음: MVP 1 작업 단위 8 — 노드 결과 미리보기** (노드 클릭 시 그 시점 DataFrame을 카드로 표시)
 
 ---
 

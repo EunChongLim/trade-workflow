@@ -62,6 +62,17 @@
   height: 16px;
 }
 
+textarea.input {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  min-height: 80px;
+}
+
+select.input {
+  background-color: #fff;
+  cursor: pointer;
+}
+
 .empty {
   color: #8e8e93;
   font-size: 13px;

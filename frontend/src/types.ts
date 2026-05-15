@@ -51,11 +51,15 @@ export interface JsonSchema {
 }
 
 export interface JsonSchemaProperty {
-  type?: "string" | "integer" | "number" | "boolean";
+  type?: "string" | "integer" | "number" | "boolean" | "array" | "null";
   title?: string;
   description?: string;
   default?: unknown;
   minimum?: number;
   maximum?: number;
   enum?: unknown[];
+  items?: JsonSchemaProperty;
+  anyOf?: JsonSchemaProperty[];
+  minItems?: number;
+  minLength?: number;
 }

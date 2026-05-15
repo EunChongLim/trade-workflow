@@ -2,6 +2,7 @@ import type { ChangeEvent } from "react";
 
 import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
+import { classifyField, type FieldShape } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
 
 export interface ParameterPanelProps {
@@ -70,24 +71,7 @@ function ParamField({
   onChange: (v: unknown) => void;
 }) {
   const label = prop.title ?? fieldKey;
-  const isNumber = prop.type === "integer" || prop.type === "number";
-  const isBoolean = prop.type === "boolean";
-
-  const handle = (e: ChangeEvent<HTMLInputElement>) => {
-    if (isBoolean) {
-      onChange(e.target.checked);
-    } else if (isNumber) {
-      const raw = e.target.value;
-      if (raw === "") {
-        onChange(undefined);
-      } else {
-        const n = prop.type === "integer" ? parseInt(raw, 10) : parseFloat(raw);
-        onChange(Number.isNaN(n) ? raw : n);
-      }
-    } else {
-      onChange(e.target.value);
-    }
-  };
+  const shape = classifyField(prop);
 
   return (
     <label className={styles.field}>
@@ -97,25 +81,128 @@ function ParamField({
           <span className={styles.description}> · {prop.description}</span>
         )}
       </span>
-      {isBoolean ? (
-        <input
-          type="checkbox"
-          checked={Boolean(value)}
-          onChange={handle}
-          className={styles.checkbox}
-        />
-      ) : (
-        <input
-          type={isNumber ? "number" : "text"}
-          value={value === undefined || value === null ? "" : String(value)}
-          step={prop.type === "integer" ? 1 : "any"}
-          min={prop.minimum}
-          max={prop.maximum}
-          onChange={handle}
-          className={styles.input}
-        />
-      )}
+      <FieldInput shape={shape} value={value} onChange={onChange} />
     </label>
   );
 }
 
+function FieldInput({
+  shape,
+  value,
+  onChange,
+}: {
+  shape: FieldShape;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  switch (shape.kind) {
+    case "boolean":
+      return (
+        <input
+          type="checkbox"
+          checked={Boolean(value)}
+          onChange={(e) => onChange(e.target.checked)}
+          className={styles.checkbox}
+        />
+      );
+
+    case "enum":
+      return (
+        <select
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(e) => onChange(e.target.value || null)}
+          className={styles.input}
+        >
+          {shape.nullable && <option value="">(없음)</option>}
+          {!shape.nullable && value === undefined && (
+            <option value="" disabled>
+              선택…
+            </option>
+          )}
+          {(shape.enumValues ?? []).map((opt) => (
+            <option key={String(opt)} value={String(opt)}>
+              {String(opt)}
+            </option>
+          ))}
+        </select>
+      );
+
+    case "integer":
+    case "number":
+      return (
+        <input
+          type="number"
+          value={value === undefined || value === null ? "" : String(value)}
+          step={shape.kind === "integer" ? 1 : "any"}
+          min={shape.source.minimum}
+          max={shape.source.maximum}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === "") {
+              onChange(shape.nullable ? null : undefined);
+              return;
+            }
+            const n =
+              shape.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
+            onChange(Number.isNaN(n) ? raw : n);
+          }}
+          className={styles.input}
+        />
+      );
+
+    case "array":
+      return (
+        <textarea
+          value={Array.isArray(value) ? (value as unknown[]).join("\n") : ""}
+          placeholder={
+            shape.itemKind === "string"
+              ? "한 줄에 하나씩 입력 (예: 005930)"
+              : "한 줄에 하나씩 숫자 입력"
+          }
+          rows={4}
+          onChange={(e) => onChange(parseArrayInput(e.target.value, shape.itemKind))}
+          className={styles.input}
+        />
+      );
+
+    case "string":
+      return (
+        <input
+          type="text"
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            onChange(raw === "" && shape.nullable ? null : raw);
+          }}
+          className={styles.input}
+        />
+      );
+
+    default:
+      return (
+        <input
+          type="text"
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
+          className={styles.input}
+          disabled
+        />
+      );
+  }
+}
+
+function parseArrayInput(
+  raw: string,
+  itemKind: FieldShape["itemKind"],
+): unknown[] {
+  const items = raw
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (itemKind === "integer" || itemKind === "number") {
+    return items.map((s) =>
+      itemKind === "integer" ? parseInt(s, 10) : parseFloat(s),
+    );
+  }
+  return items;
+}
