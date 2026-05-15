@@ -120,6 +120,7 @@ export function PipelineCanvas({
         }
         onSelectionChange={handleSelectionChange}
         nodeTypes={nodeTypes}
+        deleteKeyCode={["Backspace", "Delete"]}
         fitView
       >
         <Background />

@@ -138,6 +138,14 @@ export default function App() {
     [],
   );
 
+  const onDeleteNode = useCallback((nodeId: string) => {
+    setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+    setEdges((eds) =>
+      eds.filter((e) => e.source !== nodeId && e.target !== nodeId),
+    );
+    setSelectedId((cur) => (cur === nodeId ? null : cur));
+  }, []);
+
   const selectedData = useMemo<CanvasNodeData | null>(() => {
     if (!selectedId) return null;
     const node = nodes.find((n) => n.id === selectedId);
@@ -233,6 +241,7 @@ export default function App() {
             selectedNodeId={selectedId}
             selectedData={selectedData}
             onParamChange={onParamChange}
+            onDeleteNode={onDeleteNode}
           />
         </div>
         <div className={styles.sidebarSection}>

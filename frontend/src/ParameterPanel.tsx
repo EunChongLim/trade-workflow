@@ -10,6 +10,7 @@ export interface ParameterPanelProps {
   selectedNodeId: string | null;
   selectedData: CanvasNodeData | null;
   onParamChange: (nodeId: string, key: string, value: unknown) => void;
+  onDeleteNode: (nodeId: string) => void;
 }
 
 export function ParameterPanel({
@@ -17,6 +18,7 @@ export function ParameterPanel({
   selectedNodeId,
   selectedData,
   onParamChange,
+  onDeleteNode,
 }: ParameterPanelProps) {
   if (!selectedNodeId || !selectedData) {
     return <p className={styles.empty}>노드를 선택하세요</p>;
@@ -34,7 +36,17 @@ export function ParameterPanel({
   return (
     <div className={styles.panel}>
       <div className={styles.header}>
-        <div className={styles.nodeName}>{selectedData.label}</div>
+        <div className={styles.headerRow}>
+          <div className={styles.nodeName}>{selectedData.label}</div>
+          <button
+            type="button"
+            className={styles.deleteButton}
+            onClick={() => onDeleteNode(selectedNodeId)}
+            title="선택 노드 삭제 (Delete / Backspace)"
+          >
+            삭제
+          </button>
+        </div>
         <div className={styles.nodeMeta}>
           {selectedData.type} · {selectedNodeId}
         </div>
