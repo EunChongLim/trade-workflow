@@ -5,9 +5,16 @@ export interface ResultPanelProps {
   result: PipelineResult | null;
   error: string | null;
   running: boolean;
+  /** 선택된 노드 — 있으면 그 시점 DataFrame을 미리보기. 없으면 terminal 결과. */
+  selectedNodeId: string | null;
 }
 
-export function ResultPanel({ result, error, running }: ResultPanelProps) {
+export function ResultPanel({
+  result,
+  error,
+  running,
+  selectedNodeId,
+}: ResultPanelProps) {
   if (running) {
     return <p className={styles.message}>실행 중...</p>;
   }
@@ -16,6 +23,27 @@ export function ResultPanel({ result, error, running }: ResultPanelProps) {
   }
   if (!result) {
     return <p className={styles.message}>실행 결과 없음</p>;
+  }
+
+  // 노드 선택 시 → 그 시점 DataFrame 미리보기 (CONTEXT.md의 노드 결과 관찰 모델)
+  if (selectedNodeId !== null) {
+    const rows = result.node_results[selectedNodeId];
+    if (rows === undefined) {
+      return (
+        <p className={styles.message}>
+          선택 노드의 결과가 없습니다 (아직 실행되지 않았거나 노드가 ID 변경됨)
+        </p>
+      );
+    }
+    return (
+      <section className={styles.section}>
+        <header className={styles.sectionHeader}>
+          <span className={styles.nodeId}>{selectedNodeId}</span>
+          <span className={styles.rowCount}>{rows.length}건 · 선택 노드 미리보기</span>
+        </header>
+        <ResultTable rows={rows} />
+      </section>
+    );
   }
 
   if (result.terminal_node_ids.length === 0) {

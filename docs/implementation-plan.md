@@ -208,7 +208,9 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 1 / 작업 단위 5 (Source 노드 2개 — `CustomTickersSourceNode` / `AllMarketSourceNode`; `DataSource.get_ticker_names`·`get_all_tickers` 추상 메서드 추가, PyKrx/FDR 어댑터에 구현)
 - [x] MVP 1 / 작업 단위 6 (`ExcelDownloadOutputNode` — `filename` 경로에 xlsx 저장, `include_columns`로 컬럼 선택; openpyxl 의존성 추가)
 - [x] MVP 1 / 작업 단위 7 (노드 파라미터 UI 개선 — JSON Schema 분류기 `classifyField` 추가; enum=`<select>`, array=`<textarea>` 줄바꿈/쉼표 split, nullable=빈 값→null, anyOf 처리)
-- [ ] **다음: MVP 1 작업 단위 8 — 노드 결과 미리보기** (노드 클릭 시 그 시점 DataFrame을 카드로 표시)
+- [x] MVP 1 / 작업 단위 8 (노드 결과 미리보기 — 노드 선택 시 `result.node_results[id]`를 ResultPanel에 표시. 자동 실행 미리보기는 MVP 1 이후로 미룸)
+- [x] **🎉 MVP 1 완료** — 시나리오: 코스피200 박스권 돌파 AND 외국인 순매수 → 거래량 점수 정렬 → 상위 5개 → 엑셀 다운로드, 노드 조합으로 표현 가능
+- [ ] **다음: MVP 2 진입 — 백테스트 (메타 노드)** ([implementation-plan.md](implementation-plan.md#mvp-2--백테스트-메타-노드) MVP 2 섹션)
 
 ---
 
