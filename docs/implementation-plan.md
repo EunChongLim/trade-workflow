@@ -212,7 +212,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] **🎉 MVP 1 완료** — 시나리오: 코스피200 박스권 돌파 AND 외국인 순매수 → 거래량 점수 정렬 → 상위 5개 → 엑셀 다운로드, 노드 조합으로 표현 가능
 - [x] MVP 2 / 작업 단위 1 (메타 노드 인프라 — `ExecutionContext.reference_time` + `now()`; 모든 일반 노드 `_today()` → `context.now()` 마이그레이션; `PipelineSpec.reference_time` 필드로 API에서 시점 명시 가능; `MetaNode` docstring 갱신, 본격 인터페이스는 작업 단위 3에서)
 - [x] MVP 2 / 작업 단위 2 (데이터 소스 캐싱 강화 — `CachedDataSource` 데코레이터: OHLCV/investor를 ticker별 누적 Parquet + sidecar JSON 메타로 fetched 범위 추적; main.py가 `FinanceDataReaderDataSource`를 wrap하여 `.cache/` 디렉토리에 저장; 메타 메서드는 base의 메모리 캐시 위임. SQLite 디스크 캐시는 향후 최적화)
-- [ ] **다음: MVP 2 작업 단위 3 — Backtest 노드 구현** (시점 재실행 엔진, 진입/청산 규칙, max_positions, 결과 DataFrame)
+- [x] MVP 2 / 작업 단위 3a (메타 노드 인터페이스 + 최소 Backtest — `MetaNode.run_meta(sub_runner, context)` 추상 인터페이스; `SubPipelineRunner(sub_spec, base_context).run_at(reference_time)`; Pipeline 엔진이 메타 노드 만나면 ancestor 그래프를 sub_spec으로 묶어 runner 전달; 최소 `BacktestNode`는 단일 시점에서 sub-pipeline 1회 실행 후 terminal 결과 반환; `NodeCategory.META` 추가)
+- [ ] **다음: MVP 2 작업 단위 3b — Backtest 시뮬레이션 엔진** (시점 N개 순회, 진입/청산 규칙 다양화 (`next_day_open`/`fixed_days`/`stop_loss_pct`/`take_profit_pct`), `max_positions`, 거래내역 DataFrame)
 
 ---
 

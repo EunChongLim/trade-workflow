@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import ExecutionContext
+from .base import ExecutionContext, MetaNode
 from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
 from .registry import get_node_class
 
@@ -110,11 +110,18 @@ class Pipeline:
 
         for nid in self._topological_order:
             node = self._instances[nid]
-            incoming = self._reverse_adjacency[nid]
-            inputs = [results[src_id] for src_id in incoming]
 
             try:
-                df_out = node.run(inputs, context)
+                if isinstance(node, MetaNode):
+                    # 메타 노드: input edges로 이어진 ancestor 그래프를 sub_spec으로 묶어
+                    # SubPipelineRunner를 전달. inputs는 사용 안 함 — 메타 노드가 시점별 재실행.
+                    sub_spec = self._extract_sub_spec(nid)
+                    sub_runner = SubPipelineRunner(sub_spec, context)
+                    df_out = node.run_meta(sub_runner, context)
+                else:
+                    incoming = self._reverse_adjacency[nid]
+                    inputs = [results[src_id] for src_id in incoming]
+                    df_out = node.run(inputs, context)
             except NodeContractError as e:
                 # 베이스는 node_id를 모름. Pipeline에서 보강한 새 인스턴스로 re-raise.
                 raise NodeContractError(
@@ -136,3 +143,42 @@ class Pipeline:
             node_results={nid: df.to_dict(orient="records") for nid, df in results.items()},
             terminal_node_ids=terminal_ids,
         )
+
+    def _extract_sub_spec(self, meta_node_id: str) -> PipelineSpec:
+        """``meta_node_id``의 모든 ancestor 노드 + 그들 사이 edge로 구성된 sub-PipelineSpec."""
+        ancestors: set[str] = set()
+        stack = list(self._reverse_adjacency[meta_node_id])
+        while stack:
+            nid = stack.pop()
+            if nid in ancestors:
+                continue
+            ancestors.add(nid)
+            stack.extend(self._reverse_adjacency[nid])
+
+        sub_nodes = [n for n in self.spec.nodes if n.id in ancestors]
+        sub_edges = [
+            e
+            for e in self.spec.edges
+            if e.source in ancestors and e.target in ancestors
+        ]
+        return PipelineSpec(nodes=sub_nodes, edges=sub_edges)
+
+
+class SubPipelineRunner:
+    """메타 노드에 전달되는 sub-pipeline 재실행기.
+
+    메타 노드가 ``run_at(reference_time)``을 호출하면 sub-pipeline 전체가 그 시점으로 실행되어
+    ``PipelineResult``를 반환. 같은 ``base_context.data_source`` 인스턴스를 공유하여 인메모리/
+    디스크 캐시가 시점 간 hit 가능.
+    """
+
+    def __init__(self, sub_spec: PipelineSpec, base_context: ExecutionContext) -> None:
+        self._sub_spec = sub_spec
+        self._base_context = base_context
+
+    def run_at(self, reference_time: date) -> PipelineResult:
+        ctx = ExecutionContext(
+            data_source=self._base_context.data_source,
+            reference_time=reference_time,
+        )
+        return Pipeline(self._sub_spec).run(ctx)

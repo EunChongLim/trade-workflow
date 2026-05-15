@@ -1,6 +1,7 @@
 """swing-trader 노드 라이브러리 — MVP 0의 3개 노드부터 점진적 확장."""
 
 from ..registry import register_node
+from .backtest import BacktestNode
 from .combines import SetCombineNode
 from .filters import (
     BoxBreakoutFilterNode,
@@ -34,6 +35,7 @@ ALL_LIBRARY_NODES = [
     SetCombineNode,
     ResultListOutputNode,
     ExcelDownloadOutputNode,
+    BacktestNode,
 ]
 
 
@@ -50,6 +52,7 @@ def register_all_nodes() -> None:
 __all__ = [
     "ALL_LIBRARY_NODES",
     "AllMarketSourceNode",
+    "BacktestNode",
     "BoxBreakoutFilterNode",
     "CustomTickersSourceNode",
     "DemandScoreNode",

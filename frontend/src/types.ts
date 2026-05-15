@@ -5,7 +5,8 @@ export type NodeCategory =
   | "filter"
   | "score"
   | "combine"
-  | "output";
+  | "output"
+  | "meta";
 
 export interface NodeMeta {
   type: string;

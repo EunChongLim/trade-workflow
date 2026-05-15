@@ -48,6 +48,7 @@ class NodeCategory(str, Enum):
     SCORE = "score"
     COMBINE = "combine"
     OUTPUT = "output"
+    META = "meta"
 
 
 class ParamsBase(BaseModel):
@@ -86,12 +87,24 @@ class RegularNode(Node, ABC):
 
 
 class MetaNode(Node, ABC):
-    """메타 노드 — 시점 재실행기. 현재는 marker, 본격 인터페이스는 작업 단위 3(Backtest)에서.
+    """메타 노드 — 시점 재실행기.
 
     일반 노드와 달리 자신의 입력 파이프라인 정의를 참조하여 ``ExecutionContext.reference_time``
     을 바꿔가며 반복 실행. Pipeline 엔진이 메타 노드를 만나면 일반 노드의 ``run`` 시그니처
     (DataFrame in → DataFrame out) 대신 sub-pipeline 재실행기를 전달한다. ([ADR 0001])
     """
+
+    category: ClassVar[NodeCategory] = NodeCategory.META
+    min_inputs: ClassVar[int] = 1
+    max_inputs: ClassVar[int | None] = None
+
+    @abstractmethod
+    def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:
+        """sub_runner.run_at(reference_time)을 호출해 시점 1회 이상 실행 후 결과 DataFrame 반환.
+
+        ``sub_runner``는 duck-typed ``SubPipelineRunner``(``nodes.pipeline``). 메타 노드는
+        시점을 자유롭게 제어하므로 입력 DataFrame을 직접 받지 않는다.
+        """
 
 
 class SourceNode(RegularNode, ABC):
