@@ -1,0 +1,198 @@
+"""디스크 캐시 데코레이터 DataSource.
+
+영업일 데이터는 한 번 가져오면 변경되지 않으므로 영구 캐시한다.
+
+- OHLCV / investor: ``cache_dir/ohlcv/<ticker>.parquet`` 등 ticker별 누적 Parquet.
+  요청 범위가 캐시 범위에 포함되면 hit, 아니면 base 호출 후 merge.
+- 메타 (kospi200/ticker_names/market_cap/all_tickers): SQLite (이후 작업).
+- ``reference_date=None``(최신)은 캐시 hit 안 함 — 매일 변경될 수 있으므로.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from .base import DataSource
+
+_OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
+_INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
+
+
+class CachedDataSource(DataSource):
+    """``base`` DataSource를 감싸고 영업일 시계열을 Parquet 디스크 캐시."""
+
+    def __init__(self, base: DataSource, cache_dir: Path):
+        self._base = base
+        self._cache_dir = Path(cache_dir)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        self._ohlcv_dir = self._cache_dir / "ohlcv"
+        self._ohlcv_dir.mkdir(parents=True, exist_ok=True)
+        self._investor_dir = self._cache_dir / "investor"
+        self._investor_dir.mkdir(parents=True, exist_ok=True)
+
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        return self._fetch_timeseries_with_cache(
+            tickers,
+            start,
+            end,
+            dir_=self._ohlcv_dir,
+            columns=_OHLCV_COLUMNS,
+            base_fn=self._base.get_ohlcv,
+        )
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        return self._fetch_timeseries_with_cache(
+            tickers,
+            start,
+            end,
+            dir_=self._investor_dir,
+            columns=_INVESTOR_COLUMNS,
+            base_fn=self._base.get_investor_net_buy,
+        )
+
+    # ---- 일단 passthrough — 후속 단위에서 캐싱 추가 ----
+
+    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+        return self._base.get_kospi200(reference_date)
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        return self._base.get_market_cap(tickers, reference_date)
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        return self._base.get_ticker_names(tickers)
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        return self._base.get_all_tickers(include_kosdaq, reference_date)
+
+    # ---- 내부 ----
+
+    def _fetch_timeseries_with_cache(
+        self,
+        tickers: list[str],
+        start: date,
+        end: date,
+        *,
+        dir_: Path,
+        columns: list[str],
+        base_fn,
+    ) -> pd.DataFrame:
+        """ticker별 누적 Parquet 캐시 패턴 — OHLCV/investor 공통.
+
+        ``base_fn(tickers, start, end)``를 호출해 누락 ticker를 채운다. 캐시 hit 판정은
+        sidecar JSON의 ``fetched_start``/``fetched_end`` 메타 사용 — 영업일 데이터에 빈
+        날이 있어도 정확한 범위 커버 검증 가능.
+        """
+        frames: list[pd.DataFrame] = []
+        missing: list[str] = []
+
+        for ticker in tickers:
+            path = dir_ / f"{ticker}.parquet"
+            cached = self._read_cache_slice(path, start, end)
+            if cached is not None:
+                frames.append(cached)
+            else:
+                missing.append(ticker)
+
+        if missing:
+            new_data = base_fn(missing, start, end)
+            if len(new_data) > 0:
+                new_data = new_data.copy()
+                new_data["date"] = pd.to_datetime(new_data["date"])
+            for ticker in missing:
+                ticker_data = (
+                    new_data[new_data["ticker"] == ticker]
+                    if len(new_data) > 0
+                    else pd.DataFrame(columns=columns)
+                )
+                self._merge_into_cache(
+                    dir_ / f"{ticker}.parquet", ticker_data, start, end
+                )
+                frames.append(ticker_data)
+
+        if not frames:
+            return pd.DataFrame(columns=columns)
+        return pd.concat(frames, ignore_index=True)
+
+    @classmethod
+    def _read_cache_slice(
+        cls, path: Path, start: date, end: date
+    ) -> pd.DataFrame | None:
+        """fetched 범위가 요청 범위를 커버하면 슬라이스 반환, 아니면 ``None``.
+
+        base가 빈 결과를 줘서 parquet 파일이 없지만 메타에 fetched 범위만 있는 경우는
+        빈 DataFrame을 hit로 반환 (재호출 방지).
+        """
+        meta = cls._read_meta(path)
+        if meta is None:
+            return None
+        if meta["fetched_start"] > start or meta["fetched_end"] < end:
+            return None
+        if not path.exists():
+            return pd.DataFrame()
+        df = pd.read_parquet(path)
+        if len(df) == 0:
+            return df
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].copy()
+
+    @classmethod
+    def _merge_into_cache(
+        cls,
+        path: Path,
+        new_data: pd.DataFrame,
+        fetched_start: date,
+        fetched_end: date,
+    ) -> None:
+        if path.exists() and len(new_data) > 0:
+            existing = pd.read_parquet(path)
+            existing["date"] = pd.to_datetime(existing["date"])
+            combined = pd.concat([existing, new_data], ignore_index=True)
+            combined = combined.drop_duplicates(
+                subset=["ticker", "date"], keep="last"
+            ).sort_values("date")
+            combined.to_parquet(path, index=False)
+        elif len(new_data) > 0:
+            new_data.to_parquet(path, index=False)
+        # 데이터가 비어도 fetched 범위는 메타에 기록 (재호출 방지)
+        cls._write_meta(path, fetched_start, fetched_end)
+
+    @staticmethod
+    def _meta_path(parquet_path: Path) -> Path:
+        return parquet_path.with_suffix(".meta.json")
+
+    @classmethod
+    def _read_meta(cls, parquet_path: Path) -> dict | None:
+        mp = cls._meta_path(parquet_path)
+        if not mp.exists():
+            return None
+        raw = json.loads(mp.read_text())
+        return {
+            "fetched_start": date.fromisoformat(raw["fetched_start"]),
+            "fetched_end": date.fromisoformat(raw["fetched_end"]),
+        }
+
+    @classmethod
+    def _write_meta(
+        cls, parquet_path: Path, fetched_start: date, fetched_end: date
+    ) -> None:
+        existing = cls._read_meta(parquet_path)
+        if existing is not None:
+            fs = min(existing["fetched_start"], fetched_start)
+            fe = max(existing["fetched_end"], fetched_end)
+        else:
+            fs = fetched_start
+            fe = fetched_end
+        cls._meta_path(parquet_path).write_text(
+            json.dumps({"fetched_start": fs.isoformat(), "fetched_end": fe.isoformat()})
+        )

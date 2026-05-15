@@ -1,0 +1,207 @@
+"""CachedDataSource — 디스크 캐시 데코레이터 테스트.
+
+기본 정책: ticker별 누적 Parquet (OHLCV/investor) + SQLite 메타 캐시.
+``reference_date=None``(최신)은 캐시 hit 안 함.
+"""
+
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from swing_trader.data_sources import DataSource
+from swing_trader.data_sources.cached import CachedDataSource
+
+
+class _CountingDataSource(DataSource):
+    """호출 카운트를 기록하는 fake base. 페이로드는 생성자에서 받아 그대로 응답."""
+
+    def __init__(
+        self,
+        ohlcv: pd.DataFrame | None = None,
+        investor: pd.DataFrame | None = None,
+        market_cap: pd.DataFrame | None = None,
+        kospi200: pd.DataFrame | None = None,
+        ticker_names: pd.DataFrame | None = None,
+        all_tickers: pd.DataFrame | None = None,
+    ):
+        self._ohlcv = ohlcv
+        self._investor = investor
+        self._market_cap = market_cap
+        self._kospi200 = kospi200
+        self._ticker_names = ticker_names
+        self._all_tickers = all_tickers
+        self.calls: list[tuple] = []
+
+    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+        self.calls.append(("get_kospi200", reference_date))
+        if self._kospi200 is None:
+            raise NotImplementedError
+        return self._kospi200.copy()
+
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        self.calls.append(("get_ohlcv", tuple(tickers), start, end))
+        if self._ohlcv is None:
+            raise NotImplementedError
+        df = self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask]
+
+    def get_investor_net_buy(
+        self, tickers: list[str], start: date, end: date
+    ) -> pd.DataFrame:
+        self.calls.append(("get_investor_net_buy", tuple(tickers), start, end))
+        if self._investor is None:
+            raise NotImplementedError
+        df = self._investor[self._investor["ticker"].isin(tickers)].copy()
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask]
+
+    def get_market_cap(
+        self, tickers: list[str], reference_date: date | None = None
+    ) -> pd.DataFrame:
+        self.calls.append(("get_market_cap", tuple(tickers), reference_date))
+        if self._market_cap is None:
+            raise NotImplementedError
+        return self._market_cap[self._market_cap["ticker"].isin(tickers)].copy()
+
+    def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+        self.calls.append(("get_ticker_names", tuple(tickers)))
+        if self._ticker_names is None:
+            raise NotImplementedError
+        return self._ticker_names[self._ticker_names["ticker"].isin(tickers)].copy()
+
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        self.calls.append(("get_all_tickers", include_kosdaq, reference_date))
+        if self._all_tickers is None:
+            raise NotImplementedError
+        return self._all_tickers.copy()
+
+
+def _make_ohlcv(ticker: str, dates: list[str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ticker": ticker,
+                "date": pd.Timestamp(d),
+                "open": 100.0,
+                "high": 105.0,
+                "low": 95.0,
+                "close": 102.0,
+                "volume": 1000,
+            }
+            for d in dates
+        ]
+    )
+
+
+def test_ohlcv_caches_repeated_call_with_same_range(tmp_path: Path):
+    ohlcv = _make_ohlcv("005930", ["2025-01-02", "2025-01-03", "2025-01-06"])
+    base = _CountingDataSource(ohlcv=ohlcv)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    df1 = cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+    df2 = cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+
+    # 두 번째 호출은 캐시 hit → base 호출 횟수 1
+    base_ohlcv_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_ohlcv_calls) == 1
+    assert len(df1) == 3
+    assert len(df2) == 3
+
+
+def test_ohlcv_hits_cache_for_narrower_range(tmp_path: Path):
+    # 첫 호출: 2025-01-01 ~ 2025-01-10. 다음 호출: 2025-01-03 ~ 2025-01-06 (좁은 범위)
+    # → 캐시가 fetched 범위 안이므로 hit
+    ohlcv = _make_ohlcv("005930", ["2025-01-02", "2025-01-03", "2025-01-06"])
+    base = _CountingDataSource(ohlcv=ohlcv)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+    df2 = cached.get_ohlcv(["005930"], date(2025, 1, 3), date(2025, 1, 6))
+
+    base_ohlcv_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_ohlcv_calls) == 1
+    # 좁은 범위 데이터 슬라이스 (2025-01-03, 2025-01-06)
+    assert len(df2) == 2
+
+
+def test_ohlcv_misses_cache_for_wider_range(tmp_path: Path):
+    # 첫 호출 후 더 넓은 범위 요청 → 새로 base 호출
+    ohlcv = _make_ohlcv("005930", ["2025-01-02", "2025-01-08", "2025-01-15"])
+    base = _CountingDataSource(ohlcv=ohlcv)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 20))
+
+    base_ohlcv_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_ohlcv_calls) == 2
+
+
+def test_ohlcv_caches_per_ticker_independently(tmp_path: Path):
+    # 005930만 캐시된 상태에서 005930 + 000660 요청 → 000660만 base 호출
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("005930", ["2025-01-02"]),
+            _make_ohlcv("000660", ["2025-01-02"]),
+        ],
+        ignore_index=True,
+    )
+    base = _CountingDataSource(ohlcv=ohlcv)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 5))
+    base.calls.clear()
+
+    df = cached.get_ohlcv(["005930", "000660"], date(2025, 1, 1), date(2025, 1, 5))
+
+    base_ohlcv_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    # 000660만 base 호출
+    assert len(base_ohlcv_calls) == 1
+    assert base_ohlcv_calls[0][1] == ("000660",)
+    assert set(df["ticker"]) == {"005930", "000660"}
+
+
+def test_investor_caches_repeated_call(tmp_path: Path):
+    investor = pd.DataFrame(
+        [
+            {
+                "ticker": "005930",
+                "date": pd.Timestamp("2025-01-02"),
+                "foreign_net_buy": 100,
+                "institution_net_buy": 50,
+            },
+            {
+                "ticker": "005930",
+                "date": pd.Timestamp("2025-01-03"),
+                "foreign_net_buy": 200,
+                "institution_net_buy": 80,
+            },
+        ]
+    )
+    base = _CountingDataSource(investor=investor)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_investor_net_buy(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+    cached.get_investor_net_buy(["005930"], date(2025, 1, 1), date(2025, 1, 10))
+
+    inv_calls = [c for c in base.calls if c[0] == "get_investor_net_buy"]
+    assert len(inv_calls) == 1
+
+
+def test_empty_response_is_still_cached(tmp_path: Path):
+    # base가 빈 결과를 줘도 fetched 범위는 기록 — 재호출 방지
+    base = _CountingDataSource(ohlcv=pd.DataFrame(columns=["ticker", "date"]))
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["UNKNOWN"], date(2025, 1, 1), date(2025, 1, 5))
+    cached.get_ohlcv(["UNKNOWN"], date(2025, 1, 1), date(2025, 1, 5))
+
+    base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_calls) == 1

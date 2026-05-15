@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
-from .data_sources import FinanceDataReaderDataSource
+from .data_sources import CachedDataSource, FinanceDataReaderDataSource
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 
@@ -17,7 +18,9 @@ async def lifespan(app: FastAPI):
     register_all_nodes()
     # FinanceDataReader: pykrx의 KRX 호출이 현재 호환성 이슈로 빈 응답을 받기
     # 때문에 기본 어댑터로 채택. KRX 정상화되면 PyKrxDataSource로 교체 가능.
-    app.state.data_source = FinanceDataReaderDataSource()
+    # CachedDataSource로 wrap — 영업일 OHLCV/investor를 ``.cache/`` Parquet 디스크 캐시.
+    base = FinanceDataReaderDataSource()
+    app.state.data_source = CachedDataSource(base, cache_dir=Path(".cache"))
     yield
     clear_registry()
 

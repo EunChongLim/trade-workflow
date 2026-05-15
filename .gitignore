@@ -29,3 +29,6 @@ Thumbs.db
 # 사용자 파이프라인 산출물 (엑셀/CSV 다운로드 노드 등)
 *.xlsx
 *.csv
+
+# DataSource 디스크 캐시 (영업일 OHLCV/investor Parquet)
+.cache/

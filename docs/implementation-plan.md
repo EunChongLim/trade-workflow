@@ -211,7 +211,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 1 / 작업 단위 8 (노드 결과 미리보기 — 노드 선택 시 `result.node_results[id]`를 ResultPanel에 표시. 자동 실행 미리보기는 MVP 1 이후로 미룸)
 - [x] **🎉 MVP 1 완료** — 시나리오: 코스피200 박스권 돌파 AND 외국인 순매수 → 거래량 점수 정렬 → 상위 5개 → 엑셀 다운로드, 노드 조합으로 표현 가능
 - [x] MVP 2 / 작업 단위 1 (메타 노드 인프라 — `ExecutionContext.reference_time` + `now()`; 모든 일반 노드 `_today()` → `context.now()` 마이그레이션; `PipelineSpec.reference_time` 필드로 API에서 시점 명시 가능; `MetaNode` docstring 갱신, 본격 인터페이스는 작업 단위 3에서)
-- [ ] **다음: MVP 2 작업 단위 2 — 데이터 소스 캐싱 강화** (SQLite + Parquet, 백테스트의 같은 과거 데이터 반복 조회 대응)
+- [x] MVP 2 / 작업 단위 2 (데이터 소스 캐싱 강화 — `CachedDataSource` 데코레이터: OHLCV/investor를 ticker별 누적 Parquet + sidecar JSON 메타로 fetched 범위 추적; main.py가 `FinanceDataReaderDataSource`를 wrap하여 `.cache/` 디렉토리에 저장; 메타 메서드는 base의 메모리 캐시 위임. SQLite 디스크 캐시는 향후 최적화)
+- [ ] **다음: MVP 2 작업 단위 3 — Backtest 노드 구현** (시점 재실행 엔진, 진입/청산 규칙, max_positions, 결과 DataFrame)
 
 ---
 
