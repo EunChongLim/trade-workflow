@@ -26,19 +26,17 @@ uv run ruff format .
 - `tests/` — pytest 테스트
 - `pyproject.toml` — uv 의존성 명세
 
-## 환경 변수 (선택)
+## 환경 변수 (선택, `.env` 파일 권장)
 
 외국인/기관 순매수, 수급 점수 노드는 KRX 회원 인증이 필요한 endpoint를 호출합니다.
-사용하려면 KRX 계정([data.krx.co.kr](https://data.krx.co.kr) 회원 가입) 후 환경변수
-설정 — 설정 안 해도 다른 노드는 정상 동작합니다.
+사용하려면 KRX 계정([data.krx.co.kr](https://data.krx.co.kr) 회원 가입) 후
+`backend/.env` 파일에 키를 채워 넣으세요. 백엔드 시동 시 자동 로드됩니다.
 
 ```bash
-# PowerShell
-$env:KRX_ID = "..."; $env:KRX_PW = "..."
-uv run uvicorn swing_trader.main:app --reload --port 8000
-
-# bash
-KRX_ID=... KRX_PW=... uv run uvicorn swing_trader.main:app --reload --port 8000
+cp backend/.env.example backend/.env
+# .env 파일을 열어 KRX_ID / KRX_PW 값 채우기
 ```
 
-환경변수 없이 외국인/기관 노드를 실행하면 안내 메시지가 결과 패널에 표시됩니다.
+`.env`는 `.gitignore`에 포함되어 추적되지 않습니다 (커밋되는 건 `.env.example` 템플릿만).
+셸 환경변수가 이미 설정돼 있으면 그쪽이 우선 (`override=False`). 미설정 시 다른
+노드는 정상 동작하고 외국인/기관/수급 노드만 안내 에러를 던집니다.

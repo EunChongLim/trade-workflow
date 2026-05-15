@@ -1234,6 +1234,7 @@ dependencies = [
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "pykrx" },
+    { name = "python-dotenv" },
     { name = "setuptools" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -1253,6 +1254,7 @@ requires-dist = [
     { name = "pandas", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=17.0" },
     { name = "pykrx", specifier = ">=1.2.8" },
+    { name = "python-dotenv", specifier = ">=1.2.2" },
     { name = "setuptools", specifier = "<81" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]

@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -10,6 +11,10 @@ from .api.pipeline import router as pipeline_router
 from .data_sources import CachedDataSource, PyKrxDataSource
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
+
+# backend/.env 우선 로드 — KRX_ID/KRX_PW 등 비밀 값을 파일로 관리.
+# 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 
 @asynccontextmanager
