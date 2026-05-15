@@ -197,15 +197,29 @@ class PyKrxDataSource(DataSource):
             except Exception as e:
                 raise DataSourceError(source="pykrx", query=query, cause=e) from e
             if raw.empty:
+                # 인증 상태 확인 — 미인증이면 "로그인 필요" 안내, 인증돼 있으면
+                # 데이터 가용 범위 밖(보통 미래 시점)이라는 안내로 분기.
+                from pykrx.website.comm.auth import get_auth_session
+
+                session = get_auth_session()
+                if session is None or not getattr(session, "is_authenticated", False):
+                    cause = RuntimeError(
+                        "KRX returned empty investor data. 외국인/기관 순매수는 "
+                        "KRX 회원 인증이 필요합니다 — backend/.env에 KRX_ID / "
+                        "KRX_PW를 채우고 백엔드를 재시작하세요. (회원 가입: "
+                        "https://data.krx.co.kr)"
+                    )
+                else:
+                    cause = RuntimeError(
+                        f"KRX returned empty investor data for ticker={ticker} "
+                        f"range={start}~{end}. KRX 데이터 가용 범위 밖일 가능성이 "
+                        "큽니다 — 헤더의 기준일을 KRX가 공시한 영업일(예: 2024-12-26)"
+                        "로 설정한 뒤 다시 실행하세요."
+                    )
                 raise DataSourceError(
                     source="pykrx",
                     query=query,
-                    cause=RuntimeError(
-                        "KRX returned empty investor data. 외국인/기관 순매수는 "
-                        "KRX 회원 인증이 필요합니다 — KRX_ID / KRX_PW 환경변수를 "
-                        "설정한 뒤 백엔드를 재시작하세요. (KRX 회원 가입: "
-                        "https://global.krx.co.kr 또는 https://data.krx.co.kr)"
-                    ),
+                    cause=cause,
                 )
             df = raw.rename(columns=_PYKRX_INVESTOR_TO_ENGLISH).reset_index()
             if "날짜" in df.columns:

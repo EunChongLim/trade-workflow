@@ -87,6 +87,8 @@ export default function App() {
   );
   const [runError, setRunError] = useState<string | null>(null);
   const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
+  // ISO YYYY-MM-DD. 빈 문자열이면 백엔드가 date.today() 사용 (Live 모드).
+  const [referenceTime, setReferenceTime] = useState<string>("");
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
   const canvasRef = useRef<PipelineCanvasHandle | null>(null);
 
@@ -187,6 +189,7 @@ export default function App() {
     setNodeStatus(initialStatus);
 
     const spec = buildPipelineSpec(nodes, edges);
+    if (referenceTime) spec.reference_time = referenceTime;
     const handle = runPipelineStream(spec, (event) => {
       switch (event.type) {
         case "started":
@@ -228,7 +231,7 @@ export default function App() {
       }
     });
     runHandleRef.current = handle;
-  }, [nodes, edges, library, focusAndSelect]);
+  }, [nodes, edges, library, focusAndSelect, referenceTime]);
 
   const onCancel = useCallback(() => {
     runHandleRef.current?.cancel();
@@ -248,6 +251,26 @@ export default function App() {
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
         <div className={styles.headerActions}>
+          <label className={styles.refTime}>
+            <span className={styles.refTimeLabel}>기준일</span>
+            <input
+              type="date"
+              value={referenceTime}
+              onChange={(e) => setReferenceTime(e.target.value)}
+              className={styles.refTimeInput}
+              title="비우면 오늘 기준 (Live 모드). KRX 외국인/기관 데이터는 과거 영업일 필요."
+            />
+            {referenceTime && (
+              <button
+                type="button"
+                onClick={() => setReferenceTime("")}
+                className={styles.refTimeClear}
+                title="기준일 초기화 (Live)"
+              >
+                ✕
+              </button>
+            )}
+          </label>
           {running ? (
             <button
               className={`${styles.runButton} ${styles.cancelButton}`}
