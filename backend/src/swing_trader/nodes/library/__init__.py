@@ -1,6 +1,7 @@
 """swing-trader 노드 라이브러리 — MVP 0의 3개 노드부터 점진적 확장."""
 
 from ..registry import register_node
+from .combines import SetCombineNode
 from .filters import (
     BoxBreakoutFilterNode,
     ForeignNetBuyFilterNode,
@@ -26,6 +27,7 @@ ALL_LIBRARY_NODES = [
     VolumeScoreNode,
     MomentumScoreNode,
     DemandScoreNode,
+    SetCombineNode,
     ResultListOutputNode,
 ]
 
@@ -52,6 +54,7 @@ __all__ = [
     "MovingAverageAlignedFilterNode",
     "NDayHighFilterNode",
     "ResultListOutputNode",
+    "SetCombineNode",
     "VolumeScoreNode",
     "VolumeSurgeFilterNode",
     "register_all_nodes",
