@@ -220,12 +220,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] MVP 2 / 작업 단위 7 (WebSocket 실시간 실행 + 협력적 중지 + 노드 상태 시각화 — `Pipeline.run_with_progress(callback, cancel_event)` 추가, BacktestNode 매 영업일 cancel 체크, CandleChartOutputNode ticker별 cancel 체크. `WebSocket /ws/pipeline/run` 엔드포인트(thread + asyncio.Queue 다리, 클라가 `{type:"cancel"}` 송신 시 cancel_event.set()). 프론트 자동 미리보기 폐기, `runPipelineStream`으로 전환. CanvasNode 카드에 status 테두리/배지(pending/running/done/error/cancelled). 헤더 실행↔중지 버튼 토글. `PipelineCanvasHandle.focusNode()`로 에러 노드 자동 panning + 선택. 실행 전 검증 `validatePipelineForRun`(입력 수/필수 파라미터). 연결 snap radius 70px, 노드 삭제 UX(Delete/Backspace + 사이드바 빨간 버튼). 헤더에 `reference_time` 날짜 입력 UI)
 - [x] MVP 2 / 작업 단위 8 (데이터 소스 정비 — pykrx 1.0.51 → 1.2.8 업그레이드. main.py 기본 어댑터 FinanceDataReader → PyKrxDataSource(OHLCV/시가총액/지수 모두 정상). 외국인/기관/수급 노드는 KRX 회원 인증 필요 — `backend/.env` + `python-dotenv`로 KRX_ID/KRX_PW 관리, .env.example 템플릿 + .gitignore. PyKrxDataSource.get_investor_net_buy에 ticker별 fault tolerance: 미인증이면 첫 호출에서 명확한 에러, 인증 OK 상태에서 ticker 빈 응답이면 그 ticker만 skip)
 - [x] **🎉 MVP 2 완료** — 백테스트 + 시각화로 전략 검증 가능 (KOSPI200 박스권 돌파 → 거래량 점수 정렬 → Backtest → 메트릭/equity curve, 또는 → CandleChart로 거래 시점 마킹 차트)
-
----
-
-## Phase 1 완성 — 알림 + 보조 (다음 단계)
-
-상세는 [Phase 1 완성](#phase-1-완성--알림--보조) 섹션 참조. 시작 시 작업 단위 1(발굴 기록 DB)부터. 알림 노드는 외부 API 의존성 때문에 마지막 작업 단위로 미뤄짐.
+- [x] Phase 1 완성 / 작업 단위 1 (발굴 기록 DB — `DiscoveryPersistOutputNode`: SQLite `.cache/swing-trader.db`에 `table_name`별 별도 테이블 자동 생성. 스키마는 `(reference_date, ticker, name, extra)` 고정 + JSON `extra`로 가변 컬럼(score_*/filter_* 등) 보존. `INSERT OR REPLACE` upsert로 같은 `(reference_date, ticker)` 재실행 시 최신화. table_name은 `[a-zA-Z_][a-zA-Z0-9_]*` 정규식으로 검증해 SQL injection 방지)
+- [ ] **다음: Phase 1 완성 작업 단위 2 — 보조 Filter/Score 노드** (RSI 범위 / 골든크로스 / 볼린저 / 거래대금 임계값 / 상장기간 / 종합 점수 — [node-catalog.md](node-catalog.md) "후반" 표시 노드들)
 
 ---
 

@@ -15,6 +15,7 @@ from .filters import (
     VolumeSurgeFilterNode,
 )
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
+from .persist import DiscoveryPersistOutputNode
 from .scores import DemandScoreNode, MomentumScoreNode, VolumeScoreNode
 from .sources import AllMarketSourceNode, CustomTickersSourceNode, KOSPI200SourceNode
 
@@ -37,6 +38,7 @@ ALL_LIBRARY_NODES = [
     ResultListOutputNode,
     ExcelDownloadOutputNode,
     CandleChartOutputNode,
+    DiscoveryPersistOutputNode,
     BacktestNode,
 ]
 
@@ -59,6 +61,7 @@ __all__ = [
     "CandleChartOutputNode",
     "CustomTickersSourceNode",
     "DemandScoreNode",
+    "DiscoveryPersistOutputNode",
     "ExcelDownloadOutputNode",
     "ForeignNetBuyFilterNode",
     "InstitutionNetBuyFilterNode",
