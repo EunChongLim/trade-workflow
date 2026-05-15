@@ -54,6 +54,14 @@
   cursor: not-allowed;
 }
 
+.cancelButton {
+  background: #ff3b30;
+}
+
+.cancelButton:hover:not(:disabled) {
+  background: #d70015;
+}
+
 .library {
   grid-area: library;
   border-right: 1px solid #e5e5e7;

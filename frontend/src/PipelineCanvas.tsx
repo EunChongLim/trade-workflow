@@ -16,12 +16,13 @@ import {
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
 import { NODE_MIME } from "./LibraryPanel";
 import { defaultParamsFromSchema } from "./schema-utils";
-import type { NodeMeta } from "./types";
+import type { NodeMeta, NodeRunStatus } from "./types";
 
 export interface PipelineCanvasProps {
   library: NodeMeta[];
   nodes: Node[];
   edges: Edge[];
+  nodeStatus: Record<string, NodeRunStatus>;
   onNodesChange: OnNodesChange<Node>;
   onEdgesChange: OnEdgesChange<Edge>;
   onAddNode: (node: Node<CanvasNodeData>) => void;
@@ -39,6 +40,7 @@ export function PipelineCanvas({
   library,
   nodes,
   edges,
+  nodeStatus,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -103,6 +105,17 @@ export function PipelineCanvas({
     [onSelectionChange],
   );
 
+  const nodesWithStatus = useMemo(
+    () =>
+      nodes.map((n) => {
+        const status = nodeStatus[n.id];
+        const data = n.data as CanvasNodeData;
+        if (data.status === status) return n;
+        return { ...n, data: { ...data, status } };
+      }),
+    [nodes, nodeStatus],
+  );
+
   return (
     <div
       ref={wrapperRef}
@@ -111,7 +124,7 @@ export function PipelineCanvas({
       onDrop={handleDrop}
     >
       <ReactFlow
-        nodes={nodes}
+        nodes={nodesWithStatus}
         edges={edges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}

@@ -44,6 +44,16 @@ export interface ApiError {
   node_type?: string;
 }
 
+export type NodeRunStatus = "pending" | "running" | "done" | "error" | "cancelled";
+
+export type PipelineRunEvent =
+  | { type: "started"; node_id: string; node_type: string }
+  | { type: "finished"; node_id: string }
+  | { type: "error"; node_id: string; message: string }
+  | { type: "cancelled"; node_id?: string; message?: string }
+  | { type: "done"; result: PipelineResult }
+  | { type: "fatal"; message: string; node_id?: string; node_type?: string };
+
 // Pydantic v2 model_json_schema의 최소 사용 형태.
 export interface JsonSchema {
   type?: string;

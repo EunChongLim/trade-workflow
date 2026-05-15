@@ -12,20 +12,20 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
-import { ApiCallError, getNodes, runPipeline } from "./api";
+import { getNodes, runPipelineStream, type PipelineRunHandle } from "./api";
 import type { CanvasNodeData } from "./CanvasNode";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas } from "./PipelineCanvas";
 import { ResultPanel } from "./ResultPanel";
-import {
-  buildPipelineSpec,
-  buildPreviewPipelineSpec,
-} from "./pipeline-spec";
-import type { NodeMeta, PipelineResult } from "./types";
+import { buildPipelineSpec } from "./pipeline-spec";
+import type {
+  NodeMeta,
+  NodeRunStatus,
+  PipelineResult,
+} from "./types";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
-const AUTO_PREVIEW_DEBOUNCE_MS = 500;
 // 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
 // 캐시 대상에서 제외 — 새로고침 후 캔들 차트는 재실행 필요.
 const STORAGE_EXCLUDED_COLUMNS = new Set(["ohlcv"]);
@@ -69,7 +69,6 @@ function persistRunResult(result: PipelineResult | null): void {
       JSON.stringify(stripHeavyColumns(result)),
     );
   } catch {
-    // 용량 초과 등 — 저장 실패는 silent. 메모리 상태는 그대로 유지.
     sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
   }
 }
@@ -82,14 +81,12 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
-  // 전체 실행 결과 (sessionStorage 백업) — 메타 노드 결과는 여기서만 옴
   const [runResult, setRunResult] = useState<PipelineResult | null>(() =>
     loadStoredRunResult(),
   );
   const [runError, setRunError] = useState<string | null>(null);
-  // 자동 미리보기 결과 (메타 노드 + 후손 제외, 메모리 only)
-  const [previewResult, setPreviewResult] = useState<PipelineResult | null>(null);
-  const previewAbortRef = useRef<AbortController | null>(null);
+  const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
+  const runHandleRef = useRef<PipelineRunHandle | null>(null);
 
   useEffect(() => {
     getNodes()
@@ -97,35 +94,6 @@ export default function App() {
       .catch((e: Error) => setLibraryError(e.message));
   }, []);
 
-  // 자동 미리보기 — 그래프 변경 후 500ms 디바운스
-  useEffect(() => {
-    if (nodes.length === 0) {
-      setPreviewResult(null);
-      return;
-    }
-    const handle = setTimeout(async () => {
-      // 진행 중인 이전 요청 취소
-      previewAbortRef.current?.abort();
-      const controller = new AbortController();
-      previewAbortRef.current = controller;
-      try {
-        const spec = buildPreviewPipelineSpec(nodes, edges);
-        if (spec.nodes.length === 0) {
-          setPreviewResult(null);
-          return;
-        }
-        const result = await runPipeline(spec);
-        if (!controller.signal.aborted) {
-          setPreviewResult(result);
-        }
-      } catch {
-        // 자동 미리보기 에러는 silent — 그래프가 invalid 상태일 수 있음
-      }
-    }, AUTO_PREVIEW_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
-  }, [nodes, edges]);
-
-  // 전체 실행 결과를 sessionStorage에 백업
   useEffect(() => {
     persistRunResult(runResult);
   }, [runResult]);
@@ -172,6 +140,11 @@ export default function App() {
       eds.filter((e) => e.source !== nodeId && e.target !== nodeId),
     );
     setSelectedId((cur) => (cur === nodeId ? null : cur));
+    setNodeStatus((cur) => {
+      const next = { ...cur };
+      delete next[nodeId];
+      return next;
+    });
   }, []);
 
   const selectedData = useMemo<CanvasNodeData | null>(() => {
@@ -180,43 +153,67 @@ export default function App() {
     return node ? (node.data as CanvasNodeData) : null;
   }, [nodes, selectedId]);
 
-  const onRun = useCallback(async () => {
+  const onRun = useCallback(() => {
+    if (runHandleRef.current !== null) return; // 이미 실행 중
     setRunning(true);
     setRunError(null);
-    try {
-      const spec = buildPipelineSpec(nodes, edges);
-      const result = await runPipeline(spec);
-      setRunResult(result);
-    } catch (e) {
-      if (e instanceof ApiCallError) {
-        const node_id = e.payload.node_id ? ` [${e.payload.node_id}]` : "";
-        setRunError(`(${e.status})${node_id} ${e.payload.detail}`);
-      } else if (e instanceof Error) {
-        setRunError(e.message);
-      } else {
-        setRunError(String(e));
+
+    const initialStatus: Record<string, NodeRunStatus> = {};
+    for (const n of nodes) initialStatus[n.id] = "pending";
+    setNodeStatus(initialStatus);
+
+    const spec = buildPipelineSpec(nodes, edges);
+    const handle = runPipelineStream(spec, (event) => {
+      switch (event.type) {
+        case "started":
+          setNodeStatus((cur) => ({ ...cur, [event.node_id]: "running" }));
+          break;
+        case "finished":
+          setNodeStatus((cur) => ({ ...cur, [event.node_id]: "done" }));
+          break;
+        case "error":
+          setNodeStatus((cur) => ({ ...cur, [event.node_id]: "error" }));
+          setRunError(event.message);
+          break;
+        case "cancelled":
+          setNodeStatus((cur) => {
+            const next = { ...cur };
+            for (const [k, v] of Object.entries(next)) {
+              if (v === "running") next[k] = "cancelled";
+            }
+            return next;
+          });
+          setRunning(false);
+          runHandleRef.current = null;
+          break;
+        case "done":
+          setRunResult(event.result);
+          setRunning(false);
+          runHandleRef.current = null;
+          break;
+        case "fatal":
+          setRunError(event.message);
+          if (event.node_id) {
+            setNodeStatus((cur) => ({ ...cur, [event.node_id!]: "error" }));
+          }
+          setRunning(false);
+          runHandleRef.current = null;
+          break;
       }
-      setRunResult(null);
-    } finally {
-      setRunning(false);
-    }
+    });
+    runHandleRef.current = handle;
   }, [nodes, edges]);
 
-  // 통합 결과 — preview(최신 일반 노드) + runResult(메타 노드 포함 전체)
-  // preview 결과를 우선시하되 runResult의 메타 노드 결과는 보존.
-  const combinedResult = useMemo<PipelineResult | null>(() => {
-    if (!previewResult && !runResult) return null;
-    return {
-      node_results: {
-        ...(runResult?.node_results ?? {}),
-        ...(previewResult?.node_results ?? {}),
-      },
-      terminal_node_ids:
-        runResult?.terminal_node_ids ??
-        previewResult?.terminal_node_ids ??
-        [],
+  const onCancel = useCallback(() => {
+    runHandleRef.current?.cancel();
+  }, []);
+
+  // 언마운트 시 진행 중 WebSocket 정리
+  useEffect(() => {
+    return () => {
+      runHandleRef.current?.close();
     };
-  }, [previewResult, runResult]);
+  }, []);
 
   const canRun = nodes.length > 0 && !running;
 
@@ -225,13 +222,22 @@ export default function App() {
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
         <div className={styles.headerActions}>
-          <button
-            className={styles.runButton}
-            onClick={onRun}
-            disabled={!canRun}
-          >
-            {running ? "실행 중..." : "전체 실행"}
-          </button>
+          {running ? (
+            <button
+              className={`${styles.runButton} ${styles.cancelButton}`}
+              onClick={onCancel}
+            >
+              중지
+            </button>
+          ) : (
+            <button
+              className={styles.runButton}
+              onClick={onRun}
+              disabled={!canRun}
+            >
+              실행
+            </button>
+          )}
         </div>
       </header>
 
@@ -251,6 +257,7 @@ export default function App() {
               library={library}
               nodes={nodes}
               edges={edges}
+              nodeStatus={nodeStatus}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onAddNode={onAddNode}
@@ -275,7 +282,7 @@ export default function App() {
         <div className={styles.sidebarSection}>
           <h2 className={styles.sidebarHeading}>결과</h2>
           <ResultPanel
-            result={combinedResult}
+            result={runResult}
             error={runError}
             running={running}
             selectedNodeId={selectedId}

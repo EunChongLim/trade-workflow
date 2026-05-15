@@ -1,10 +1,27 @@
-from fastapi import APIRouter, Depends
+"""Pipeline 실행 API — 동기 POST + WebSocket 진행 스트림 + 협력적 중단."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+from typing import Any
+
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
 
 from ..data_sources import DataSource
 from ..dependencies import get_data_source
 from ..nodes import ExecutionContext, Pipeline, PipelineResult, PipelineSpec
+from ..nodes.errors import (
+    NodeContractError,
+    NodeExecutionError,
+    PipelineCancelledError,
+    PipelineValidationError,
+)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.post("/pipeline/run", response_model=PipelineResult)
@@ -16,3 +33,120 @@ def run_pipeline(
         data_source=data_source, reference_time=spec.reference_time
     )
     return Pipeline(spec).run(context)
+
+
+@router.websocket("/ws/pipeline/run")
+async def run_pipeline_ws(websocket: WebSocket) -> None:
+    """WebSocket으로 PipelineSpec 받아 실행하면서 노드 진행 이벤트 스트림.
+
+    프로토콜:
+      클라 → 서버: 첫 메시지로 ``{"spec": PipelineSpec.json}``
+      클라 → 서버: 실행 중 ``{"type": "cancel"}`` 송신 시 협력적 중단
+      서버 → 클라: ``{"type": "started"|"finished"|"error"|"cancelled", "node_id": ...}``
+                   마지막 ``{"type": "done", "result": PipelineResult.json}``
+                   또는 ``{"type": "cancelled"}`` / ``{"type": "fatal", "message": ...}``
+    """
+    await websocket.accept()
+    try:
+        first = await websocket.receive_json()
+    except WebSocketDisconnect:
+        return
+
+    try:
+        spec = PipelineSpec(**(first.get("spec") or {}))
+    except ValidationError as e:
+        await websocket.send_json({"type": "fatal", "message": str(e)})
+        await websocket.close()
+        return
+
+    data_source: DataSource = websocket.app.state.data_source
+    cancel_event = threading.Event()
+    event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    def emit(event: dict[str, Any]) -> None:
+        # 워커 스레드에서 호출 — asyncio 큐로 thread-safe하게 전달
+        loop.call_soon_threadsafe(event_queue.put_nowait, event)
+
+    def run_in_thread() -> None:
+        try:
+            context = ExecutionContext(
+                data_source=data_source,
+                reference_time=spec.reference_time,
+                cancel_event=cancel_event,
+            )
+            result = Pipeline(spec).run_with_progress(
+                context=context,
+                progress_callback=emit,
+                cancel_event=cancel_event,
+            )
+            emit({"type": "done", "result": result.model_dump()})
+        except PipelineCancelledError as e:
+            emit({"type": "cancelled", "message": str(e)})
+        except PipelineValidationError as e:
+            emit({"type": "fatal", "message": f"validation: {e}"})
+        except NodeExecutionError as e:
+            emit(
+                {
+                    "type": "fatal",
+                    "message": str(e),
+                    "node_id": e.node_id,
+                    "node_type": e.node_type,
+                }
+            )
+        except NodeContractError as e:
+            emit(
+                {
+                    "type": "fatal",
+                    "message": str(e),
+                    "node_id": e.node_id,
+                    "node_type": e.type_name,
+                }
+            )
+        except Exception as e:
+            logger.exception("Pipeline thread crashed")
+            emit({"type": "fatal", "message": f"{type(e).__name__}: {e}"})
+
+    worker = threading.Thread(target=run_in_thread, daemon=True)
+    worker.start()
+
+    async def pump_events() -> None:
+        while True:
+            event = await event_queue.get()
+            await websocket.send_json(event)
+            if event["type"] in ("done", "cancelled", "fatal"):
+                return
+
+    async def pump_cancel_messages() -> None:
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                if isinstance(msg, dict) and msg.get("type") == "cancel":
+                    cancel_event.set()
+                    return
+        except WebSocketDisconnect:
+            cancel_event.set()
+
+    events_task = asyncio.create_task(pump_events())
+    cancel_task = asyncio.create_task(pump_cancel_messages())
+
+    try:
+        done, pending = await asyncio.wait(
+            {events_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        # events_task가 끝났으면 정상 종료, cancel_task가 먼저면 워커 완료까지 대기
+        if events_task not in done:
+            cancel_event.set()
+            try:
+                await events_task
+            except Exception:
+                logger.exception("events_task failed after cancel")
+        for task in pending:
+            task.cancel()
+    finally:
+        # 워커 정리 (cancel set 이후 자체 종료 대기, 데몬이라 강제 종료 가능)
+        worker.join(timeout=2.0)
+        try:
+            await websocket.close()
+        except RuntimeError:
+            pass  # 이미 닫힘

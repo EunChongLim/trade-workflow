@@ -122,6 +122,9 @@ class BacktestNode(MetaNode):
         trades: list[dict[str, Any]] = []
 
         for d in business_days:
+            # 협력적 중단 체크 — 매 영업일마다
+            context.check_cancelled(where=f"backtest day={d.isoformat()}")
+
             # (A) 진입 처리 — 어제 발굴된 후보 중 entry_day == 오늘인 것 진입
             remaining_pending: list[_PendingEntry] = []
             for entry in pending:

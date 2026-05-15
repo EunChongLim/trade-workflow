@@ -25,3 +25,7 @@ class NodeContractError(Exception):
         self.node_id = node_id
         prefix = f"Node {node_id} ({type_name})" if node_id else f"Node {type_name}"
         super().__init__(f"{prefix} contract violated: {message}")
+
+
+class PipelineCancelledError(Exception):
+    """``cancel_event`` set으로 인한 협력적 중단. API는 200 ``cancelled`` 응답."""

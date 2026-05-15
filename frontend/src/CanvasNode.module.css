@@ -50,3 +50,64 @@
 .category-output {
   border-top: 4px solid #ff3b30;
 }
+.category-meta {
+  border-top: 4px solid #5856d6;
+}
+
+/* 실행 상태 — 테두리 색 (카테고리 색을 덮음). status가 우선 */
+.status-pending {
+  border-color: #d1d1d6;
+}
+.status-running {
+  border-color: #ffc107;
+  box-shadow: 0 0 0 3px rgba(255, 193, 7, 0.25);
+}
+.status-done {
+  border-color: #34c759;
+}
+.status-error {
+  border-color: #ff3b30;
+  box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.2);
+}
+.status-cancelled {
+  border-color: #8e8e93;
+}
+
+.statusBadge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  background: #ffffff;
+  border: 1.5px solid currentColor;
+  line-height: 1;
+}
+.statusBadge.status-pending { color: #b0b0b5; }
+.statusBadge.status-running { color: #ff9500; }
+.statusBadge.status-done { color: #34c759; }
+.statusBadge.status-error { color: #ff3b30; }
+.statusBadge.status-cancelled { color: #8e8e93; }
+
+.node {
+  position: relative;
+}
+
+/* 스피너 */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}

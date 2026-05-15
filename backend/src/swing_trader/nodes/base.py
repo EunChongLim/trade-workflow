@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar
@@ -9,7 +10,7 @@ from typing import TYPE_CHECKING, ClassVar
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from .errors import NodeContractError
+from .errors import NodeContractError, PipelineCancelledError
 
 if TYPE_CHECKING:
     from swing_trader.data_sources import DataSource
@@ -24,14 +25,30 @@ class ExecutionContext:
     ``reference_time``은 모든 노드의 "기준 시점" — Live 모드에서는 ``None``(``date.today()``로
     해석), Backtest 모드에서는 메타 노드가 과거 여러 값으로 제어. Look-ahead bias 방지의
     핵심: 시점 t의 노드 실행 시 시점 t 이전 데이터만 사용해야 한다 ([ADR 0001]).
+
+    ``cancel_event``는 협력적 중단을 위한 ``threading.Event``. set되면 메타 노드의 시점
+    순회 등 긴 루프가 자체적으로 체크하여 ``PipelineCancelledError``를 raise.
     """
 
     data_source: DataSource | None = None
     reference_time: date | None = None
+    cancel_event: threading.Event | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""
         return self.reference_time if self.reference_time is not None else date.today()
+
+    def check_cancelled(self, *, where: str = "") -> None:
+        """중단 신호 체크 — 메타 노드 루프 안에서 주기적으로 호출."""
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise PipelineCancelledError(
+                f"Pipeline cancelled{(' at ' + where) if where else ''}"
+            )
+
+    def with_cancel_event(
+        self, cancel_event: threading.Event | None
+    ) -> "ExecutionContext":
+        return replace(self, cancel_event=cancel_event)
 
 
 def _require_ticker_column(df: pd.DataFrame, *, type_name: str, role: str) -> None:

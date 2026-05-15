@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import threading
 from collections import defaultdict, deque
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -8,8 +10,15 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from .base import ExecutionContext, MetaNode
-from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
+from .errors import (
+    NodeContractError,
+    NodeExecutionError,
+    PipelineCancelledError,
+    PipelineValidationError,
+)
 from .registry import get_node_class
+
+ProgressCallback = Callable[[dict[str, Any]], None]
 
 
 class NodeSpec(BaseModel):
@@ -104,12 +113,39 @@ class Pipeline:
         return order
 
     def run(self, context: ExecutionContext | None = None) -> PipelineResult:
+        return self.run_with_progress(context=context)
+
+    def run_with_progress(
+        self,
+        context: ExecutionContext | None = None,
+        progress_callback: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> PipelineResult:
+        """노드별 started/finished/error 이벤트 emit + 협력적 중단 지원.
+
+        ``progress_callback``은 ``{"type": "started"|"finished"|"error", "node_id": str, ...}``
+        형태의 dict를 받는다. None이면 단순 실행.
+
+        ``cancel_event``가 set되면 다음 노드 실행 전 ``PipelineCancelledError``. 메타 노드
+        내부 루프(예: BacktestNode의 시점 순회)도 같은 cancel_event를 ``ExecutionContext``로
+        전달받아 자체 체크해야 한다.
+        """
         if context is None:
             context = ExecutionContext()
+        context = context.with_cancel_event(cancel_event)
         results: dict[str, pd.DataFrame] = {}
 
+        def emit(event: dict[str, Any]) -> None:
+            if progress_callback is not None:
+                progress_callback(event)
+
         for nid in self._topological_order:
+            if cancel_event is not None and cancel_event.is_set():
+                raise PipelineCancelledError(
+                    f"Pipeline cancelled before node {nid}"
+                )
             node = self._instances[nid]
+            emit({"type": "started", "node_id": nid, "node_type": node.type_name})
 
             try:
                 if isinstance(node, MetaNode):
@@ -122,21 +158,29 @@ class Pipeline:
                     incoming = self._reverse_adjacency[nid]
                     inputs = [results[src_id] for src_id in incoming]
                     df_out = node.run(inputs, context)
+            except PipelineCancelledError:
+                # 메타 노드 내부에서 cancel 발생 시 그대로 전파
+                emit({"type": "cancelled", "node_id": nid})
+                raise
             except NodeContractError as e:
-                # 베이스는 node_id를 모름. Pipeline에서 보강한 새 인스턴스로 re-raise.
-                raise NodeContractError(
+                err = NodeContractError(
                     type_name=e.type_name,
                     message=e.message,
                     node_id=nid,
-                ) from e
+                )
+                emit({"type": "error", "node_id": nid, "message": str(err)})
+                raise err from e
             except Exception as e:
-                raise NodeExecutionError(
+                err = NodeExecutionError(
                     node_id=nid,
                     node_type=node.type_name,
                     cause=e,
-                ) from e
+                )
+                emit({"type": "error", "node_id": nid, "message": str(err)})
+                raise err from e
 
             results[nid] = df_out
+            emit({"type": "finished", "node_id": nid})
 
         terminal_ids = [nid for nid in self._topological_order if not self._adjacency[nid]]
         return PipelineResult(
@@ -180,5 +224,6 @@ class SubPipelineRunner:
         ctx = ExecutionContext(
             data_source=self._base_context.data_source,
             reference_time=reference_time,
+            cancel_event=self._base_context.cancel_event,
         )
         return Pipeline(self._sub_spec).run(ctx)
