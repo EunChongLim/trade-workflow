@@ -37,9 +37,6 @@ class _ListingDateDataSource(DataSource):
         ]
         return pd.DataFrame(rows, columns=["ticker", "listing_date"])
 
-    def get_kospi200(self, reference_date=None):
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers, start, end):
         raise NotImplementedError
 

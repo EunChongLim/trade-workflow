@@ -30,9 +30,6 @@ class _FakeDataSource(DataSource):
         self._business_days = business_days or []
         self.ohlcv_calls: list[tuple[list[str], date, date]] = []
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         self.ohlcv_calls.append((list(tickers), start, end))
         if len(self._ohlcv) == 0:

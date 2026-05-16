@@ -22,7 +22,6 @@ class _CountingDataSource(DataSource):
         ohlcv: pd.DataFrame | None = None,
         investor: pd.DataFrame | None = None,
         market_cap: pd.DataFrame | None = None,
-        kospi200: pd.DataFrame | None = None,
         ticker_names: pd.DataFrame | None = None,
         all_tickers: pd.DataFrame | None = None,
         business_days: list[date] | None = None,
@@ -30,17 +29,10 @@ class _CountingDataSource(DataSource):
         self._ohlcv = ohlcv
         self._investor = investor
         self._market_cap = market_cap
-        self._kospi200 = kospi200
         self._ticker_names = ticker_names
         self._all_tickers = all_tickers
         self._business_days = business_days
         self.calls: list[tuple] = []
-
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        self.calls.append(("get_kospi200", reference_date))
-        if self._kospi200 is None:
-            raise NotImplementedError
-        return self._kospi200.copy()
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         self.calls.append(("get_ohlcv", tuple(tickers), start, end))

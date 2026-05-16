@@ -14,7 +14,9 @@ from swing_trader.main import app
 class _FakeDataSource(DataSource):
     """3-노드 통합 시나리오: 005930은 박스권 돌파, 000660은 미돌파."""
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
         return pd.DataFrame(
             [
                 {"ticker": "005930", "name": "삼성전자"},
@@ -33,11 +35,6 @@ class _FakeDataSource(DataSource):
         raise NotImplementedError
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
-    def get_all_tickers(
-        self, include_kosdaq: bool, reference_date: date | None = None
-    ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
@@ -94,7 +91,7 @@ def test_post_pipeline_run_with_empty_spec_returns_empty_result(client):
 def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source):
     payload = {
         "nodes": [
-            {"id": "src", "type": "kospi200_source", "params": {}},
+            {"id": "src", "type": "all_market_source", "params": {}},
             {
                 "id": "flt",
                 "type": "box_breakout_filter",
@@ -129,9 +126,6 @@ def test_post_pipeline_run_executes_three_node_scenario(client, fake_data_source
 
 class _BacktestWsDataSource(DataSource):
     """custom_tickers_source 이름 + backtest 시뮬레이션용 ohlcv/business_days."""
-
-    def get_kospi200(self, reference_date=None):  # pragma: no cover
-        raise NotImplementedError
 
     def get_ohlcv(self, tickers, start, end):
         if "005930" not in tickers:

@@ -1,10 +1,10 @@
-"""KIS 종목 마스터 파일(.mst) — 전체 종목/이름/KOSPI200 (ADR 0004).
+"""KIS 종목 마스터 파일(.mst) — 전체 종목/이름 (ADR 0004).
 
 KIS REST에는 "전체 상장 종목" 엔드포인트가 없어(닭-달걀) 공식 배포
 마스터 파일을 1회 다운로드·파싱한다. ``.cache/`` 1일 캐시 + 다운로드
 실패 시 마지막 캐시(stale) 사용. 레이아웃은 KIS 공개 레시피 기준:
 part1 단축코드=row[0:9], 한글명=row[21:len-part2]; KOSPI part2 228자,
-KOSDAQ 222자. KOSPI200 = KOSPI part2 offset 18 이 "0"/"" 아니면 편입.
+KOSDAQ 222자.
 """
 
 from __future__ import annotations
@@ -23,12 +23,12 @@ from ..errors import DataSourceError
 
 KOSPI_PART2_LEN = 228
 KOSDAQ_PART2_LEN = 222
-# 그룹코드2+시총규모1+업종대4+중4+소4+제조1+저유동1+지배구조1 = 18
-_KOSPI200_OFFSET = 18
 _MASTER_URL = (
     "https://new.real.download.dws.co.kr/common/master/{name}_code.mst.zip"
 )
-_CACHE_NAME = "kis_master.json"
+# v2: ADR 0004 2026-05-17 개정으로 죽은 is_kospi200 필드를 제거(스키마 변경).
+# 파일명 bump → 옛 5-튜플 캐시를 무시하고 4-튜플로 재다운로드.
+_CACHE_NAME = "kis_master_v2.json"
 
 
 @dataclass(frozen=True)
@@ -36,14 +36,12 @@ class MasterRow:
     ticker: str
     name: str
     market: str  # "KOSPI" | "KOSDAQ"
-    is_kospi200: bool
     group_code: str  # 증권그룹: "ST"=주권(보통주/우선주), "EF"=ETF, "EN"=ETN ...
 
 
 def parse_master_lines(lines: Iterable[str], market: str) -> list[MasterRow]:
     # KIS 공개 레시피: part2=row[-N:], part1=나머지. part1[0:9]=단축코드,
-    # part1[21:]=한글명. part2[0:2]=그룹코드(인덱스0,폭2),
-    # part2[18:19]=KOSPI200섹터업종(인덱스8; 회원이면 "0"/"" 아님).
+    # part1[21:]=한글명. part2[0:2]=그룹코드(인덱스0,폭2).
     part2_len = KOSPI_PART2_LEN if market == "KOSPI" else KOSDAQ_PART2_LEN
     rows: list[MasterRow] = []
     for raw in lines:
@@ -57,10 +55,7 @@ def parse_master_lines(lines: Iterable[str], market: str) -> list[MasterRow]:
             continue
         part2 = row[len(row) - part2_len :]
         group_code = part2[0:2].strip()
-        is200 = market == "KOSPI" and part2[
-            _KOSPI200_OFFSET : _KOSPI200_OFFSET + 1
-        ].strip() not in ("", "0")
-        rows.append(MasterRow(ticker, name, market, is200, group_code))
+        rows.append(MasterRow(ticker, name, market, group_code))
     return rows
 
 
@@ -111,9 +106,7 @@ def _read_cache(path: Path) -> tuple[str, list[MasterRow]] | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        rows = [
-            MasterRow(r[0], r[1], r[2], bool(r[3]), r[4]) for r in raw["rows"]
-        ]
+        rows = [MasterRow(r[0], r[1], r[2], r[3]) for r in raw["rows"]]
         return str(raw["date"]), rows
     except (ValueError, KeyError, OSError, IndexError):
         return None
@@ -126,8 +119,7 @@ def _write_cache(path: Path, day: str, rows: list[MasterRow]) -> None:
             {
                 "date": day,
                 "rows": [
-                    [r.ticker, r.name, r.market, r.is_kospi200, r.group_code]
-                    for r in rows
+                    [r.ticker, r.name, r.market, r.group_code] for r in rows
                 ],
             },
             ensure_ascii=False,

@@ -24,9 +24,6 @@ class _OhlcvOnlyDataSource(DataSource):
         self._history = history
         self.ohlcv_calls: list[tuple[list[str], date, date]] = []
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         self.ohlcv_calls.append((list(tickers), start, end))
         rows = []

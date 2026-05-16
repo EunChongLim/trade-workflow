@@ -36,7 +36,7 @@ def _ohlcv_rows(ticker: str, dates: list[str], closes: list[float]) -> list[dict
 class _FakeDataSource(DataSource):
     """2종목 시나리오: 005930은 박스권 돌파, 000660은 미돌파."""
 
-    KOSPI200 = pd.DataFrame(
+    LISTING = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
             {"ticker": "000660", "name": "SK하이닉스"},
@@ -55,8 +55,10 @@ class _FakeDataSource(DataSource):
         )
     )
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        return self.KOSPI200.copy()
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        return self.LISTING.copy()
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         return self.OHLCV[self.OHLCV["ticker"].isin(tickers)].copy()
@@ -74,11 +76,6 @@ class _FakeDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
-    def get_all_tickers(
-        self, include_kosdaq: bool, reference_date: date | None = None
-    ) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
     def get_business_days(self, start: date, end: date) -> list[date]:
         all_days = sorted({pd.Timestamp(d).date() for d in self.OHLCV["date"]})
         return [d for d in all_days if start <= d <= end]
@@ -89,7 +86,7 @@ def test_mvp0_three_node_pipeline_returns_breakout_only():
 
     spec = PipelineSpec(
         nodes=[
-            NodeSpec(id="src", type="kospi200_source"),
+            NodeSpec(id="src", type="all_market_source"),
             NodeSpec(
                 id="flt",
                 type="box_breakout_filter",
@@ -113,7 +110,7 @@ def test_mvp0_three_node_pipeline_returns_breakout_only():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# MVP 2 작업 단위 3b — KOSPI200 Source → Backtest 통합
+# MVP 2 작업 단위 3b — 전체시장 Source → Backtest 통합
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -122,7 +119,7 @@ class _BacktestFakeDataSource(DataSource):
 
     DATES = ["2026-05-08", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
 
-    KOSPI200 = pd.DataFrame(
+    LISTING = pd.DataFrame(
         [
             {"ticker": "005930", "name": "삼성전자"},
             {"ticker": "000660", "name": "SK하이닉스"},
@@ -133,8 +130,10 @@ class _BacktestFakeDataSource(DataSource):
         + _ohlcv_rows("000660", DATES, closes=[100, 100, 100, 105, 108])
     )
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        return self.KOSPI200.copy()
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        return self.LISTING.copy()
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         df = self.OHLCV[self.OHLCV["ticker"].isin(tickers)].copy()
@@ -153,25 +152,20 @@ class _BacktestFakeDataSource(DataSource):
         raise NotImplementedError
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
-        return self.KOSPI200[self.KOSPI200["ticker"].isin(tickers)].copy()
-
-    def get_all_tickers(
-        self, include_kosdaq: bool, reference_date: date | None = None
-    ) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
+        return self.LISTING[self.LISTING["ticker"].isin(tickers)].copy()
 
     def get_business_days(self, start: date, end: date) -> list[date]:
         days = [pd.Timestamp(d).date() for d in self.DATES]
         return [d for d in days if start <= d <= end]
 
 
-def test_kospi200_source_to_backtest_produces_trade_history():
-    """KOSPI200 Source → Backtest 메타 노드 — 라이브러리 등록 + 실제 sub-pipeline 재실행 통합."""
+def test_all_market_source_to_backtest_produces_trade_history():
+    """전체시장 Source → Backtest 메타 노드 — 라이브러리 등록 + 실제 sub-pipeline 재실행 통합."""
     register_all_nodes()
 
     spec = PipelineSpec(
         nodes=[
-            NodeSpec(id="src", type="kospi200_source"),
+            NodeSpec(id="src", type="all_market_source"),
             NodeSpec(
                 id="bt",
                 type="backtest",
@@ -202,7 +196,7 @@ def test_kospi200_source_to_backtest_produces_trade_history():
 
 
 def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
-    """KOSPI200 Source → Backtest → CandleChart — 거래내역에 OHLCV nested 컬럼이 결합되는지 확인.
+    """전체시장 Source → Backtest → CandleChart — 거래내역에 OHLCV nested 컬럼이 결합되는지 확인.
 
     프론트는 ohlcv 컬럼이 있으면 차트 뷰로 분기하고, entry_date/exit_date 컬럼은 마커로 자동 매핑.
     """
@@ -210,7 +204,7 @@ def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
 
     spec = PipelineSpec(
         nodes=[
-            NodeSpec(id="src", type="kospi200_source"),
+            NodeSpec(id="src", type="all_market_source"),
             NodeSpec(
                 id="bt",
                 type="backtest",

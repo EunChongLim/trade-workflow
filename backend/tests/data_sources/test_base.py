@@ -12,20 +12,17 @@ def test_data_source_is_abstract():
 
 
 def test_incomplete_subclass_cannot_be_instantiated():
-    class OnlyKospi(DataSource):
-        def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+    class OnlyOhlcv(DataSource):
+        def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
             return pd.DataFrame()
 
-    # get_ohlcv 미구현
+    # get_investor_net_buy 등 나머지 추상 메서드 미구현
     with pytest.raises(TypeError):
-        OnlyKospi()
+        OnlyOhlcv()
 
 
 def test_complete_subclass_can_be_instantiated_and_called():
     class FakeDS(DataSource):
-        def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-            return pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
-
         def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
             return pd.DataFrame(
                 [
@@ -64,9 +61,6 @@ def test_complete_subclass_can_be_instantiated_and_called():
             return [start, end]
 
     ds = FakeDS()
-    kospi = ds.get_kospi200()
-    assert list(kospi["ticker"]) == ["005930"]
-
     ohlcv = ds.get_ohlcv(["005930", "000660"], date(2026, 5, 1), date(2026, 5, 1))
     assert set(ohlcv["ticker"]) == {"005930", "000660"}
     assert set(ohlcv.columns) >= {"ticker", "date", "open", "high", "low", "close", "volume"}
@@ -77,9 +71,6 @@ def test_complete_subclass_can_be_instantiated_and_called():
 
 def test_incomplete_subclass_without_business_days_cannot_be_instantiated():
     class MissingBusinessDays(DataSource):
-        def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-            return pd.DataFrame()
-
         def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
             return pd.DataFrame()
 

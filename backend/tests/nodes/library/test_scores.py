@@ -28,9 +28,6 @@ class _FakeDataSource(DataSource):
         self._investor = investor
         self._market_cap = market_cap
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         if self._ohlcv is None:
             raise NotImplementedError

@@ -20,10 +20,6 @@ class DataSource(ABC):
     """
 
     @abstractmethod
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        """코스피200 구성 종목. 컬럼: ``ticker``, ``name``."""
-
-    @abstractmethod
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         """N개 종목의 일별 OHLCV을 long form으로 반환.
 

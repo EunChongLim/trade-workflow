@@ -8,10 +8,6 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "pandas>=2.2",
     "requests>=2.32",
-    # pykrx: KOSPI200 구성종목 조회 1곳에만 한정 사용 (ADR 0004 예외).
-    # 그 외 모든 데이터는 KIS. setuptools 핀은 pykrx 빌드 워크어라운드.
-    "pykrx>=1.2.8",
-    "setuptools<81",
     "openpyxl>=3.1",
     "pyarrow>=17.0",
     "python-dotenv>=1.2.2",

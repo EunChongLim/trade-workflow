@@ -34,9 +34,6 @@ class _FakeDataSource(DataSource):
         self._investor = investor
         self.investor_calls: list[tuple[list[str], date, date]] = []
 
-    def get_kospi200(self, reference_date=None):
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers, start, end):
         if len(self._ohlcv) == 0:
             return self._ohlcv

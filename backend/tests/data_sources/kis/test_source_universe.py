@@ -1,4 +1,4 @@
-"""KisDataSource get_all_tickers / get_ticker_names / get_kospi200 — 마스터 기반."""
+"""KisDataSource get_all_tickers / get_ticker_names — 마스터 기반."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ from swing_trader.data_sources.kis._master import MasterRow
 from swing_trader.data_sources.kis.source import KisDataSource
 
 _IDX = [
-    MasterRow("005930", "삼성전자", "KOSPI", True, "S"),
-    MasterRow("000660", "SK하이닉스", "KOSPI", True, "S"),
-    MasterRow("123450", "코스피기타", "KOSPI", False, "S"),
-    MasterRow("069500", "KODEX200", "KOSPI", False, "E"),  # ETF — 유니버스 제외
-    MasterRow("035720", "카카오", "KOSDAQ", False, "S"),
+    MasterRow("005930", "삼성전자", "KOSPI", "S"),
+    MasterRow("000660", "SK하이닉스", "KOSPI", "S"),
+    MasterRow("123450", "코스피기타", "KOSPI", "S"),
+    MasterRow("069500", "KODEX200", "KOSPI", "E"),  # ETF — 유니버스 제외
+    MasterRow("035720", "카카오", "KOSDAQ", "S"),
 ]
 
 
@@ -43,50 +43,6 @@ def test_ticker_names_filters_and_excludes_unknown():
         "035720": "카카오",
     }
     assert len(ds.get_ticker_names([])) == 0
-
-
-def test_kospi200_uses_pykrx_constituents_with_master_names():
-    """KOSPI200 구성은 pykrx 지수 deposit(단일 호출, 좁은 예외 — ADR 0004),
-    이름은 KIS 마스터로 매핑. reference_date 통과(look-ahead 정확)."""
-    seen = {}
-
-    def fake_constituents(ref):
-        seen["ref"] = ref
-        return ["005930", "000660"]
-
-    ds = KisDataSource(
-        object(),
-        cache_dir=None,
-        master_loader=lambda: _IDX,
-        kospi200_loader=fake_constituents,
-    )
-    from datetime import date
-
-    out = ds.get_kospi200(reference_date=date(2026, 1, 2))
-    assert list(out.columns) == ["ticker", "name"]
-    assert dict(zip(out["ticker"], out["name"])) == {
-        "005930": "삼성전자",
-        "000660": "SK하이닉스",
-    }
-    assert seen["ref"] == date(2026, 1, 2)  # 시점 통과
-
-
-def test_kospi200_loader_failure_raises_datasource_error():
-    from swing_trader.data_sources.errors import DataSourceError
-
-    def boom(ref):
-        raise RuntimeError("KRX 지수 deposit 실패")
-
-    ds = KisDataSource(
-        object(), cache_dir=None,
-        master_loader=lambda: _IDX, kospi200_loader=boom,
-    )
-    try:
-        ds.get_kospi200()
-        raised = False
-    except DataSourceError as e:
-        raised = e.query == "get_kospi200"
-    assert raised
 
 
 def test_master_loaded_once_per_instance():

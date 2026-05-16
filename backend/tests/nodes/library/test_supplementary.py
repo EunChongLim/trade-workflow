@@ -35,9 +35,6 @@ class _FakeOhlcvDataSource(DataSource):
     def __init__(self, ohlcv: pd.DataFrame):
         self._ohlcv = ohlcv
 
-    def get_kospi200(self, reference_date=None):  # pragma: no cover
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers, start, end) -> pd.DataFrame:
         df = self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
         if len(df) == 0:

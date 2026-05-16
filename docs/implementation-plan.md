@@ -25,6 +25,7 @@ swing-trader의 MVP 단계별 구현 작업 가이드. 다음 세션(다른 AI �
 사용자가 다음 시나리오를 완수할 수 있다:
 1. `python main.py` 실행 후 브라우저로 `localhost:포트` 접속
 2. 빈 캔버스에서 라이브러리 패널에서 노드 3개 드래그: `코스피200`, `박스권 돌파`, `결과 리스트`
+   - (역사적 기록 — `코스피200` 노드는 [ADR 0004](adr/0004-kis-sole-data-source.md) 2026-05-17 개정으로 폐기. 동등 시나리오는 `전체 시장` + `시가총액 상위`(`top_n=200`) 레시피로 구성한다.)
 3. 노드들을 화살표로 연결
 4. `박스권 돌파` 노드 파라미터 입력 (box_period=60, breakout_pct=5)
 5. "실행" 버튼 클릭
@@ -226,6 +227,7 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] Phase 1 완성 / 작업 단위 4 (UX 폴리싱 — 스코프는 묶음 질문으로 확정. **노드 역할 설명**: `registry.list_nodes()`가 클래스 *자체* `__doc__`(MRO 미상속, `inspect.cleandoc`)을 `description`으로 노출 — 카테고리 베이스 일반 설명 상속 방지하는 deep 단일 출처. docstring 없던/빈약했던 8개 노드(외국인·기관 순매수/볼린저/코스피200/백테스트/발굴기록DB/캔들차트/종목상세카드)에 사용자 대상 역할 docstring 추가. 프론트 `NodeMeta.description` + LibraryPanel 카드 2줄 요약·전체 title 툴팁 + ParameterPanel 헤더 pre-wrap 설명. **에러 배너**: ResultPanel의 에러 통째 치환 제거(마지막 성공 결과 유지) → App이 dismissable `role=alert` 배너 소유, `<pre>` pre-wrap으로 다중 줄 검증 에러 가독성. **결과 진행률**: 실행 중 결과 섹션에 X/N 노드 완료 + 실패 수 + progress bar(이전 결과 보이는 중에도 노출). **빈/실패 안내**: "실행 결과 없음"·"(빈 결과)"·선택 노드 미존재 문구를 진단 힌트(앞단 Filter 과엄격/기준일 데이터 부족, 노드 클릭해 단계 확인)로 교체. **단축키는 Q4에서 "미도입" 선택**으로 스코프 제외. 백엔드 +1 TDD 테스트(322 통과), ruff/tsc/eslint(변경 파일) green)
 - [x] Phase 1 완성 / 작업 단위 5 (알림 노드 — `TelegramNotifyOutputNode`(Output/Notify). 디자인 묶음 질문 4개 전부 추천 채택: **토큰=`TELEGRAM_BOT_TOKEN` env**(KRX_ID/PW와 동일 .env+python-dotenv, PipelineSpec/sessionStorage/발굴DB에 평문 잔존 방지, 미설정 시 `NodeContractError`), **chat_id=노드 파라미터**(비밀 아님, 파이프라인별 채널), **컬럼 선택+고정 포맷**(`include_columns`(엑셀 노드 패턴 — 누락 시 에러)/`top_n`, `발굴 N건` + 행별 `name(ticker) · col=val`), **전송 실패=경고 로깅 후 passthrough**(네트워크/HTTPStatus 모두 `except` → `logging.warning`, 발굴 결과 안 버림 — 수급 fault-tolerance 패턴과 일관), **httpx를 main 의존성 승격**(dev→main, telegram sendMessage POST). `_format_message`는 순수 함수로 분리(HTTP 없이 테스트). +9 TDD 테스트(331 통과), ruff green)
 - [x] **🎉 Phase 1 완성 완료** — 발굴 파이프라인을 노드 조합으로 정의 + 백테스트 검증 + 발굴 이력 DB + 종목 상세 카드 + 텔레그램 알림까지. 노드 라이브러리 ~26개
+- [x] KIS 전환 후속 / KOSPI200 폐기 (2026-05-17) — `get_kospi200`(`DataSource` ABC/KIS/Cached)·`KOSPI200SourceNode`·pykrx 의존성·`.mst` 죽은 `is_kospi200` 필드를 **완전 제거**. 신규 **`MarketCapTopNFilterNode`**(시가총액 상위, `top_n` 기본 200, 컬럼 미추가·동점 ticker asc·시총 없음 skip, 백테스트 look-ahead 캐비엇 docstring) 추가. KOSPI200은 `전체 시장`+`시가총액 상위` 노드 레시피로 대체(백엔드 로직 없음). 영향 테스트는 `전체 시장`/`사용자 정의`/새 필터로 마이그레이션, 새 노드 9 TDD 케이스. ADR 0004 2026-05-17 개정 절이 권위 출처. 백엔드 378 통과·ruff clean. (pykrx 완전 폐기 — 스크래핑 취약성 클래스 코드베이스에서 0)
 - [ ] **다음: Phase 2 진입** — 본 문서 범위 밖, 별도 계획 작성 예정. Trade 카테고리(KIS 모의투자 API — 사용자 계정 보유) / 사용자 정의 노드 GUI 빌더 / 포트폴리오·매매 관리 대시보드. ([CONTEXT.md](../CONTEXT.md) "Phase 2 (미래)" 참조)
 
 ---

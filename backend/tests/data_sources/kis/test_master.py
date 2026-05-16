@@ -1,8 +1,7 @@
 """KIS 종목 마스터(.mst) 파서 + 다운로드/캐시/stale 폴백 (ADR 0004).
 
 part1: 단축코드=row[0:9], 한글명=row[21:len-PART2]. KOSPI part2 228 /
-KOSDAQ 222. KOSPI200 = KOSPI part2 offset 18(그룹코드2+시총규모1+업종대4+
-중4+소4+제조1+저유동1+지배구조1) 가 "0"/"" 아니면 편입.
+KOSDAQ 222. part2[0:2]=증권그룹코드.
 """
 
 from __future__ import annotations
@@ -11,13 +10,12 @@ from swing_trader.data_sources.errors import DataSourceError
 from swing_trader.data_sources.kis import _master
 
 
-def _kospi_line(code: str, name: str, kospi200: str, group: str = "S") -> str:
+def _kospi_line(code: str, name: str, group: str = "S") -> str:
     # part1: code(0:9) + 표준코드(9:21) + name(21:) ; part2: 228자.
-    # part2[0:2]=그룹코드, part2[18]=KOSPI200섹터업종
+    # part2[0:2]=그룹코드
     part1 = code.ljust(9) + "X" * 12 + name
     part2 = list("0" * 228)
     part2[0:2] = list(group.ljust(2))
-    part2[18] = kospi200
     return part1 + "".join(part2)
 
 
@@ -27,11 +25,11 @@ def _kosdaq_line(code: str, name: str, group: str = "S") -> str:
     return code.ljust(9) + "X" * 12 + name + "".join(part2)
 
 
-def test_parse_kospi_part1_group_and_kospi200_flag():
+def test_parse_kospi_part1_and_group():
     lines = [
-        _kospi_line("005930", "삼성전자", "1", group="S"),
-        _kospi_line("123450", "어떤종목", "0", group="S"),
-        _kospi_line("069500", "KODEX200", "0", group="E"),  # ETF
+        _kospi_line("005930", "삼성전자", group="S"),
+        _kospi_line("123450", "어떤종목", group="S"),
+        _kospi_line("069500", "KODEX200", group="E"),  # ETF
     ]
     rows = _master.parse_master_lines(lines, "KOSPI")
     assert [(r.ticker, r.name, r.market, r.group_code) for r in rows] == [
@@ -39,9 +37,6 @@ def test_parse_kospi_part1_group_and_kospi200_flag():
         ("123450", "어떤종목", "KOSPI", "S"),
         ("069500", "KODEX200", "KOSPI", "E"),
     ]
-    assert rows[0].is_kospi200 is True
-    assert rows[1].is_kospi200 is False
-    assert rows[2].is_kospi200 is False
 
 
 def test_parse_kosdaq_part1_group():
@@ -51,7 +46,6 @@ def test_parse_kosdaq_part1_group():
     assert (rows[0].ticker, rows[0].name, rows[0].market, rows[0].group_code) == (
         "035720", "카카오", "KOSDAQ", "S"
     )
-    assert rows[0].is_kospi200 is False
 
 
 def test_build_index_caches_per_day_and_refetches_next_day(tmp_path):
@@ -60,7 +54,7 @@ def test_build_index_caches_per_day_and_refetches_next_day(tmp_path):
     def fake_dl(market: str) -> list[str]:
         calls["n"] += 1
         return (
-            [_kospi_line("005930", "삼성전자", "1")]
+            [_kospi_line("005930", "삼성전자")]
             if market == "KOSPI"
             else [_kosdaq_line("035720", "카카오")]
         )
@@ -81,7 +75,7 @@ def test_build_index_caches_per_day_and_refetches_next_day(tmp_path):
 
 
 def test_build_index_stale_fallback_on_download_error(tmp_path):
-    ok = [_kospi_line("005930", "삼성전자", "1")]
+    ok = [_kospi_line("005930", "삼성전자")]
 
     def good(market):
         return ok if market == "KOSPI" else []

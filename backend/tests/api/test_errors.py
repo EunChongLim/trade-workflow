@@ -18,7 +18,9 @@ from swing_trader.nodes.registry import register_node
 
 
 class _NoOpDataSource(DataSource):
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
         return pd.DataFrame([{"ticker": "005930", "name": "삼성"}])
 
     def get_ohlcv(
@@ -39,18 +41,15 @@ class _NoOpDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
-    def get_all_tickers(
-        self, include_kosdaq: bool, reference_date: date | None = None
-    ) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
         raise NotImplementedError
 
 
 class _FailingDataSource(DataSource):
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        raise DataSourceError(source="kis", query="get_kospi200")
+    def get_all_tickers(
+        self, include_kosdaq: bool, reference_date: date | None = None
+    ) -> pd.DataFrame:
+        raise DataSourceError(source="kis", query="get_all_tickers")
 
     def get_ohlcv(
         self, tickers: list[str], start: date, end: date
@@ -68,11 +67,6 @@ class _FailingDataSource(DataSource):
         raise NotImplementedError
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
-        raise NotImplementedError
-
-    def get_all_tickers(
-        self, include_kosdaq: bool, reference_date: date | None = None
-    ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
@@ -103,7 +97,7 @@ def test_validation_error_returns_400(client):
 def test_data_source_error_returns_502(client):
     _override(_FailingDataSource())
     payload = {
-        "nodes": [{"id": "src", "type": "kospi200_source"}],
+        "nodes": [{"id": "src", "type": "all_market_source"}],
         "edges": [],
     }
     response = client.post("/pipeline/run", json=payload)
@@ -112,10 +106,10 @@ def test_data_source_error_returns_502(client):
 
 
 def test_node_execution_error_returns_500(client):
-    # data_source=None 주입 → KOSPI200SourceNode가 RuntimeError raise
+    # data_source=None 주입 → AllMarketSourceNode가 RuntimeError raise
     app.dependency_overrides[get_data_source] = lambda: None
     payload = {
-        "nodes": [{"id": "src", "type": "kospi200_source"}],
+        "nodes": [{"id": "src", "type": "all_market_source"}],
         "edges": [],
     }
     response = client.post("/pipeline/run", json=payload)
@@ -140,7 +134,7 @@ def test_node_contract_error_returns_500(client):
     _override(_NoOpDataSource())
     payload = {
         "nodes": [
-            {"id": "src", "type": "kospi200_source"},
+            {"id": "src", "type": "all_market_source"},
             {"id": "bf", "type": "bad_filter_for_api"},
         ],
         "edges": [{"source": "src", "target": "bf"}],

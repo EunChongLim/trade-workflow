@@ -5,7 +5,13 @@ def test_get_nodes_lists_library(client):
     assert isinstance(entries, list)
 
     types = {e["type"] for e in entries}
-    assert {"kospi200_source", "box_breakout_filter", "result_list"} <= types
+    assert {
+        "all_market_source",
+        "market_cap_top_n_filter",
+        "box_breakout_filter",
+        "result_list",
+    } <= types
+    assert "kospi200_source" not in types
 
     # 각 엔트리에 메타 정보
     for e in entries:

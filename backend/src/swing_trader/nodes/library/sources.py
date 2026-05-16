@@ -8,25 +8,6 @@ from pydantic import Field
 from ..base import ExecutionContext, ParamsBase, SourceNode
 
 
-class KOSPI200SourceNode(SourceNode):
-    """코스피200 지수 구성 종목 전체를 시작 집합으로 출력하는 Source.
-
-    입력이 없고, 기준 시점의 코스피200 편입 종목(ticker·name)을 내보낸다.
-    대형주 위주 발굴 파이프라인의 출발점으로 사용한다.
-    """
-
-    type_name = "kospi200_source"
-    display_name = "코스피200"
-    Params = ParamsBase
-
-    def _produce(self, context: ExecutionContext) -> pd.DataFrame:
-        if context.data_source is None:
-            raise RuntimeError(
-                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
-            )
-        return context.data_source.get_kospi200()
-
-
 class CustomTickersSourceParams(ParamsBase):
     tickers: list[str] = Field(
         min_length=1, description="시작 종목으로 사용할 ticker 리스트"

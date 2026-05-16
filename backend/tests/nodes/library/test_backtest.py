@@ -34,9 +34,6 @@ class _FakeDataSource(DataSource):
         self._business_days = business_days or []
         self._names = names or {}
 
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        raise NotImplementedError
-
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         df = self._ohlcv[self._ohlcv["ticker"].isin(tickers)].copy()
         if len(df) == 0:

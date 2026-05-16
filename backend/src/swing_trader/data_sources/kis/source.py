@@ -58,22 +58,6 @@ def _f(v: Any) -> float:
         return 0.0
 
 
-_KOSPI200_INDEX_CODE = "1028"
-
-
-def _default_kospi200_loader(reference_date: date | None) -> list[str]:
-    """KOSPI200 구성종목 티커 — pykrx 지수 deposit 단일 호출.
-
-    좁게 격리된 의도적 예외(ADR 0004): KIS .mst는 정확한 KOSPI200 멤버십을
-    못 준다. 이 한 곳에서만 pykrx를 쓰며(저빈도 단일 호출, 보고된 버그의
-    per-ticker 700루프와 다름), OHLCV 등 스캔 경로는 전부 KIS 유지.
-    """
-    from pykrx import stock
-
-    d = reference_date.strftime("%Y%m%d") if reference_date is not None else None
-    return list(stock.get_index_portfolio_deposit_file(_KOSPI200_INDEX_CODE, d))
-
-
 class KisDataSource(DataSource):
     def __init__(
         self,
@@ -81,14 +65,12 @@ class KisDataSource(DataSource):
         *,
         cache_dir: Path | None = None,
         master_loader: Callable[[], list[MasterRow]] | None = None,
-        kospi200_loader: Callable[[date | None], list[str]] | None = None,
     ) -> None:
         self._c = client
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
         self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
         self._master_loader = master_loader
         self._master_cache: list[MasterRow] | None = None
-        self._kospi200_loader = kospi200_loader or _default_kospi200_loader
 
     @classmethod
     def from_env(cls, cache_dir: Path) -> KisDataSource:
@@ -388,23 +370,6 @@ class KisDataSource(DataSource):
             if t in by_code  # 존재하지 않는 ticker는 결과에서 제외
         ]
         return pd.DataFrame(rows, columns=["ticker", "name"])
-
-    def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        # 구성종목 = pykrx 지수 deposit(좁게 격리된 의도적 예외, ADR 0004 —
-        # KIS .mst는 정확한 멤버십 불가). 이름 = KIS 마스터로 매핑.
-        # 실패 시 침묵 오염 대신 명확한 에러.
-        try:
-            tickers = self._kospi200_loader(reference_date)
-        except Exception as e:
-            raise DataSourceError(
-                source="kis", query="get_kospi200", cause=e
-            ) from e
-        by_code = {r.ticker: r.name for r in self._master()}
-        rows = [
-            {"ticker": t, "name": by_code.get(t, "")} for t in tickers
-        ]
-        return pd.DataFrame(rows, columns=["ticker", "name"])
-
 
 def _normalize_ohlcv(
     acc: dict[str, tuple[float, float, float, float, int]], ticker: str
