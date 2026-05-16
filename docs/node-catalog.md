@@ -126,7 +126,7 @@ swing-trader의 노드 라이브러리 초기 세트. 그릴링과 [ADR](adr/) �
 
 | 노드 | MVP | 설명 | 주요 파라미터 |
 |---|---|---|---|
-| 텔레그램 알림 | 후반 | 발굴 결과를 텔레그램 봇 메시지로 전송 | `bot_token`, `chat_id`, `template` |
+| **텔레그램 알림** | 완성 | 발굴 결과를 텔레그램 봇 메시지로 전송 (구현됨) | `chat_id`, `include_columns`, `top_n` (봇 토큰은 `TELEGRAM_BOT_TOKEN` env — 스펙에 평문 미저장) |
 | 슬랙 알림 | 후반 | 슬랙 웹훅으로 전송 | `webhook_url`, `template` |
 
 ### Persist (저장소 기록)

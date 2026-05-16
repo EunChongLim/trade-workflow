@@ -19,6 +19,7 @@ from .filters import (
     TradingValueThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
+from .notify import TelegramNotifyOutputNode
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
 from .persist import DiscoveryPersistOutputNode
 from .stock_detail_card import StockDetailCardOutputNode
@@ -56,6 +57,7 @@ ALL_LIBRARY_NODES = [
     ExcelDownloadOutputNode,
     CandleChartOutputNode,
     StockDetailCardOutputNode,
+    TelegramNotifyOutputNode,
     DiscoveryPersistOutputNode,
     BacktestNode,
 ]
@@ -96,6 +98,7 @@ __all__ = [
     "ScoreThresholdFilterNode",
     "SetCombineNode",
     "StockDetailCardOutputNode",
+    "TelegramNotifyOutputNode",
     "TotalScoreNode",
     "TradingValueThresholdFilterNode",
     "VolumeScoreNode",
