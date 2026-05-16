@@ -42,16 +42,60 @@ _TRADE_BASE_COLUMNS = [
 
 
 class BacktestParams(ParamsBase):
-    start_date: date
-    end_date: date
-    max_positions: int = Field(ge=1)
-    interval: int = Field(default=1, ge=1)
-    entry_rule: EntryRule = "next_day_open"
-    entry_limit_pct: float | None = None
-    hold_days: int | None = Field(default=None, ge=1)
-    stop_loss_pct: float | None = Field(default=None, gt=0)
-    take_profit_pct: float | None = Field(default=None, gt=0)
-    sort_by_column: str | None = None
+    start_date: date = Field(
+        description="시뮬레이션 시작 영업일. 이 날부터 발굴을 시작한다 (YYYY-MM-DD).",
+    )
+    end_date: date = Field(
+        description="시뮬레이션 종료 영업일. 이 날까지 발굴한다 (start_date 이상).",
+    )
+    max_positions: int = Field(
+        ge=1,
+        description="동시에 보유할 최대 종목 수. 발굴 후보가 더 많으면 상위만 균등 매수.",
+    )
+    interval: int = Field(
+        default=1,
+        ge=1,
+        description="발굴 주기(영업일). 1이면 매 영업일, 5면 5영업일마다 발굴.",
+    )
+    entry_rule: EntryRule = Field(
+        default="next_day_open",
+        description=(
+            "매수 시점 규칙. next_day_open=발굴 다음날 시가, "
+            "next_day_close=다음날 종가, limit_price=지정가(entry_limit_pct 필요)."
+        ),
+    )
+    entry_limit_pct: float | None = Field(
+        default=None,
+        description=(
+            "지정가 매수 기준 비율. entry_rule=limit_price일 때만 사용 "
+            "(예: -0.02면 다음날 시가 대비 -2% 도달 시 매수)."
+        ),
+    )
+    hold_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "보유 영업일 수 경과 시 청산(시간 청산). "
+            "손절·익절·보유일 중 최소 하나는 설정해야 함."
+        ),
+    )
+    stop_loss_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="손절 비율. 진입가 대비 이만큼 하락하면 청산 (예: 0.1 = -10%).",
+    )
+    take_profit_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="익절 비율. 진입가 대비 이만큼 상승하면 청산 (예: 0.2 = +20%).",
+    )
+    sort_by_column: str | None = Field(
+        default=None,
+        description=(
+            "발굴 후보 정렬 기준 컬럼(내림차순). 미지정이면 입력 순서. "
+            "max_positions를 넘으면 이 기준 상위만 진입 (예: score_volume)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "BacktestParams":

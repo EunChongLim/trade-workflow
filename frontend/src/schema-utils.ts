@@ -14,6 +14,7 @@ export function defaultParamsFromSchema(
 
 export type FieldKind =
   | "string"
+  | "date"
   | "integer"
   | "number"
   | "boolean"
@@ -54,6 +55,11 @@ export function classifyField(prop: JsonSchemaProperty): FieldShape {
 
   if (prop.enum && prop.enum.length > 0) {
     return { kind: "enum", enumValues: prop.enum, source: prop };
+  }
+
+  // pydantic date 필드 (type=string, format=date) → 날짜 선택 입력
+  if (prop.type === "string" && prop.format === "date") {
+    return { kind: "date", source: prop };
   }
 
   switch (prop.type) {

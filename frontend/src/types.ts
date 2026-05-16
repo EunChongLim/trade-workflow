@@ -67,6 +67,8 @@ export interface JsonSchema {
 
 export interface JsonSchemaProperty {
   type?: "string" | "integer" | "number" | "boolean" | "array" | "null";
+  /** pydantic v2 string format — date 필드는 "date" (날짜 선택 입력 렌더). */
+  format?: string;
   title?: string;
   description?: string;
   default?: unknown;

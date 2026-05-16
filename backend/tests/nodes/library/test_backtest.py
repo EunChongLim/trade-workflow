@@ -123,6 +123,27 @@ def test_backtest_metadata():
     assert BacktestNode.display_name == "백테스트"
 
 
+def test_all_backtest_params_have_korean_descriptions():
+    """모든 백테스트 파라미터에 한글 설명이 있어야 한다 (ParameterPanel 노출)."""
+    schema = BacktestParams.model_json_schema()
+    props = schema["properties"]
+    for key, prop in props.items():
+        # nullable 필드는 anyOf로 감싸여도 description은 바깥에 있다
+        desc = prop.get("description", "")
+        assert desc, f"{key} 파라미터에 description 누락"
+        assert any("가" <= ch <= "힣" for ch in desc), (
+            f"{key} description이 한글이 아님: {desc!r}"
+        )
+
+
+def test_date_params_emit_date_format_for_frontend_picker():
+    """start_date/end_date는 JSON Schema에 format=date — 프론트가 날짜 선택
+    입력(<input type=date>)으로 렌더하는 근거."""
+    props = BacktestParams.model_json_schema()["properties"]
+    assert props["start_date"].get("format") == "date"
+    assert props["end_date"].get("format") == "date"
+
+
 # ─────────────────────────────────────────────────────────────────────
 # BacktestParams 검증 — model_validator
 # ─────────────────────────────────────────────────────────────────────

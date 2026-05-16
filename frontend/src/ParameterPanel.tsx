@@ -121,6 +121,19 @@ function FieldInput({
         />
       );
 
+    case "date":
+      return (
+        <input
+          type="date"
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            onChange(raw === "" ? (shape.nullable ? null : undefined) : raw);
+          }}
+          className={styles.input}
+        />
+      );
+
     case "enum":
       return (
         <select

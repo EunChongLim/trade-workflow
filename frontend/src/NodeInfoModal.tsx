@@ -25,6 +25,7 @@ const CATEGORY_CONTRACT: Record<string, string> = {
 
 const KIND_LABEL: Record<FieldShape["kind"], string> = {
   string: "문자열",
+  date: "날짜",
   integer: "정수",
   number: "실수",
   boolean: "불리언",
