@@ -1,9 +1,15 @@
 import threading
+import time
 
 import pandas as pd
 import pytest
 
-from swing_trader.nodes.base import ExecutionContext, FilterNode, ParamsBase
+from swing_trader.nodes.base import (
+    ExecutionContext,
+    FilterNode,
+    ParamsBase,
+    ScoreNode,
+)
 from swing_trader.nodes.errors import (
     NodeContractError,
     NodeExecutionError,
@@ -427,6 +433,133 @@ def test_run_with_progress_emits_started_and_finished_for_each_node():
     # 위상 정렬 순으로 started 발행
     started_order = [e["node_id"] for e in events if e["type"] == "started"]
     assert started_order == ["n1", "n2", "n3"]
+
+
+def test_finished_event_carries_node_result_rows():
+    """실행 중 완료 노드 결과를 보려면 finished 이벤트에 그 노드 rows가 실려야 함."""
+    _register_basic_dummies()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="n1", type="dummy_source"),
+            NodeSpec(id="n2", type="dummy_add_column"),
+        ],
+        edges=[EdgeSpec(source="n1", target="n2")],
+    )
+    events: list[dict] = []
+    result = Pipeline(spec).run_with_progress(progress_callback=events.append)
+
+    finished = {e["node_id"]: e for e in events if e["type"] == "finished"}
+    # finished의 rows == 최종 결과의 그 노드 node_results (실행 중 미리보기용)
+    assert finished["n1"]["rows"] == result.node_results["n1"]
+    assert finished["n2"]["rows"] == result.node_results["n2"]
+    # DummySource는 3종목 → n1 rows 3건
+    assert len(finished["n1"]["rows"]) == 3
+
+
+class _ConcurrencyProbe:
+    """프로브 노드들이 공유하는 동시 실행 관측 상태 (테스트마다 reset)."""
+
+    lock = threading.Lock()
+    active = 0
+    max_concurrent = 0
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.active = 0
+        cls.max_concurrent = 0
+
+
+class ProbeScore(ScoreNode):
+    type_name = "probe_score"
+    display_name = "Probe"
+    Params = ParamsBase
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        with _ConcurrencyProbe.lock:
+            _ConcurrencyProbe.active += 1
+            _ConcurrencyProbe.max_concurrent = max(
+                _ConcurrencyProbe.max_concurrent, _ConcurrencyProbe.active
+            )
+        time.sleep(0.05)  # 겹칠 시간 창
+        with _ConcurrencyProbe.lock:
+            _ConcurrencyProbe.active -= 1
+        return df.copy()
+
+
+def test_independent_sibling_nodes_run_concurrently():
+    """source → 독립 프로브 3개 → combine: 형제들이 동시 실행돼야 함."""
+    _register_basic_dummies()
+    register_node(ProbeScore)
+    _ConcurrencyProbe.reset()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="a", type="probe_score"),
+            NodeSpec(id="b", type="probe_score"),
+            NodeSpec(id="c", type="probe_score"),
+            NodeSpec(id="cmb", type="dummy_combine"),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="a"),
+            EdgeSpec(source="src", target="b"),
+            EdgeSpec(source="src", target="c"),
+            EdgeSpec(source="a", target="cmb"),
+            EdgeSpec(source="b", target="cmb"),
+            EdgeSpec(source="c", target="cmb"),
+        ],
+    )
+    Pipeline(spec).run()
+    assert _ConcurrencyProbe.max_concurrent >= 2, (
+        f"독립 형제가 순차 실행됨 (max_concurrent={_ConcurrencyProbe.max_concurrent})"
+    )
+
+
+def test_chained_nodes_stay_serial():
+    """의존 사슬은 동시 실행 불가 — max_concurrent == 1."""
+    _register_basic_dummies()
+    register_node(ProbeScore)
+    _ConcurrencyProbe.reset()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="a", type="probe_score"),
+            NodeSpec(id="b", type="probe_score"),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="a"),
+            EdgeSpec(source="a", target="b"),
+        ],
+    )
+    Pipeline(spec).run()
+    assert _ConcurrencyProbe.max_concurrent == 1
+
+
+def test_concurrent_level_propagates_sibling_failure():
+    """동시 실행 레벨에서 형제 하나가 실패하면 run 전체가 에러로 끝나고
+    그 노드의 error 이벤트가 발행돼야 한다."""
+    _register_basic_dummies()
+    register_node(ProbeScore)
+    _ConcurrencyProbe.reset()
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="ok", type="probe_score"),
+            NodeSpec(id="boom", type="dummy_failing"),
+            NodeSpec(id="cmb", type="dummy_combine"),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="ok"),
+            EdgeSpec(source="src", target="boom"),
+            EdgeSpec(source="ok", target="cmb"),
+            EdgeSpec(source="boom", target="cmb"),
+        ],
+    )
+    events: list[dict] = []
+    with pytest.raises(NodeExecutionError):
+        Pipeline(spec).run_with_progress(progress_callback=events.append)
+
+    err_events = [e for e in events if e["type"] == "error"]
+    assert any(e["node_id"] == "boom" for e in err_events)
 
 
 def test_run_with_progress_emits_error_event_on_node_failure():

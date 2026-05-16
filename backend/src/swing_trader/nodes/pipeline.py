@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 from collections import defaultdict, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
@@ -19,6 +20,10 @@ from .errors import (
 from .registry import get_node_class
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+# 같은 레벨(상호 비의존) 노드 동시 실행 상한. pykrx는 네트워크 I/O 바운드라
+# 스레드가 GIL에도 효과적.
+_MAX_WORKERS = 4
 
 
 class NodeSpec(BaseModel):
@@ -96,6 +101,27 @@ class Pipeline:
             self._instances[node_spec.id] = cls(params)
 
         self._topological_order = self._topological_sort(node_ids)
+        self._levels = self._topological_levels(node_ids)
+
+    def _topological_levels(self, node_ids: set[str]) -> list[list[str]]:
+        """위상 레벨로 묶음 — 같은 레벨 노드는 상호 의존이 없어 동시 실행 가능.
+
+        레벨 L은 모든 입력이 레벨 < L에서 완료되는 노드들. 레벨 순서는 순차,
+        레벨 내부는 병렬. (Cycle은 _topological_sort에서 이미 검출)
+        """
+        in_degree = {nid: len(self._reverse_adjacency[nid]) for nid in node_ids}
+        current = sorted([nid for nid, deg in in_degree.items() if deg == 0])
+        levels: list[list[str]] = []
+        while current:
+            levels.append(current)
+            nxt: list[str] = []
+            for nid in current:
+                for succ in self._adjacency[nid]:
+                    in_degree[succ] -= 1
+                    if in_degree[succ] == 0:
+                        nxt.append(succ)
+            current = sorted(nxt)
+        return levels
 
     def _topological_sort(self, node_ids: set[str]) -> list[str]:
         in_degree = {nid: len(self._reverse_adjacency[nid]) for nid in node_ids}
@@ -135,57 +161,98 @@ class Pipeline:
         context = context.with_cancel_event(cancel_event)
         results: dict[str, pd.DataFrame] = {}
 
-        def emit(event: dict[str, Any]) -> None:
-            if progress_callback is not None:
-                progress_callback(event)
+        emit_lock = threading.Lock()
 
-        for nid in self._topological_order:
+        def emit(event: dict[str, Any]) -> None:
+            # 워커 스레드에서 동시 호출 가능 — 콜백 직렬화
+            if progress_callback is not None:
+                with emit_lock:
+                    progress_callback(event)
+
+        for level in self._levels:
             if cancel_event is not None and cancel_event.is_set():
                 raise PipelineCancelledError(
-                    f"Pipeline cancelled before node {nid}"
+                    f"Pipeline cancelled before level {level}"
                 )
-            node = self._instances[nid]
-            emit({"type": "started", "node_id": nid, "node_type": node.type_name})
-
-            try:
-                if isinstance(node, MetaNode):
-                    # 메타 노드: input edges로 이어진 ancestor 그래프를 sub_spec으로 묶어
-                    # SubPipelineRunner를 전달. inputs는 사용 안 함 — 메타 노드가 시점별 재실행.
-                    sub_spec = self._extract_sub_spec(nid)
-                    sub_runner = SubPipelineRunner(sub_spec, context)
-                    df_out = node.run_meta(sub_runner, context)
-                else:
-                    incoming = self._reverse_adjacency[nid]
-                    inputs = [results[src_id] for src_id in incoming]
-                    df_out = node.run(inputs, context)
-            except PipelineCancelledError:
-                # 메타 노드 내부에서 cancel 발생 시 그대로 전파
-                emit({"type": "cancelled", "node_id": nid})
-                raise
-            except NodeContractError as e:
-                err = NodeContractError(
-                    type_name=e.type_name,
-                    message=e.message,
-                    node_id=nid,
+            if len(level) == 1:
+                # 단일 노드 레벨(선형 파이프라인)은 인라인 — 기존 동작 보존
+                self._execute_node(level[0], results, context, emit)
+                continue
+            errors: list[tuple[str, Exception]] = []
+            with ThreadPoolExecutor(
+                max_workers=min(_MAX_WORKERS, len(level))
+            ) as ex:
+                futures = {
+                    ex.submit(
+                        self._execute_node, nid, results, context, emit
+                    ): nid
+                    for nid in level
+                }
+                for fut in futures:
+                    try:
+                        fut.result()
+                    except Exception as e:  # noqa: BLE001 — 대표 에러 전파용 수집
+                        errors.append((futures[fut], e))
+            if errors:
+                # 위상 순서상 가장 앞선 노드의 에러를 대표로 전파
+                errors.sort(
+                    key=lambda x: self._topological_order.index(x[0])
                 )
-                emit({"type": "error", "node_id": nid, "message": str(err)})
-                raise err from e
-            except Exception as e:
-                err = NodeExecutionError(
-                    node_id=nid,
-                    node_type=node.type_name,
-                    cause=e,
-                )
-                emit({"type": "error", "node_id": nid, "message": str(err)})
-                raise err from e
-
-            results[nid] = df_out
-            emit({"type": "finished", "node_id": nid})
+                raise errors[0][1]
 
         terminal_ids = [nid for nid in self._topological_order if not self._adjacency[nid]]
         return PipelineResult(
             node_results={nid: df.to_dict(orient="records") for nid, df in results.items()},
             terminal_node_ids=terminal_ids,
+        )
+
+    def _execute_node(
+        self,
+        nid: str,
+        results: dict[str, pd.DataFrame],
+        context: ExecutionContext,
+        emit: ProgressCallback,
+    ) -> None:
+        """단일 노드 실행 + started/finished/error/cancelled emit. 같은 레벨에서
+        스레드로 동시 호출될 수 있다 (results의 키는 노드별로 달라 경합 없음;
+        ancestor 결과는 이전 레벨에서 완료되어 읽기 안전)."""
+        node = self._instances[nid]
+        emit({"type": "started", "node_id": nid, "node_type": node.type_name})
+        try:
+            if isinstance(node, MetaNode):
+                sub_spec = self._extract_sub_spec(nid)
+                sub_runner = SubPipelineRunner(sub_spec, context)
+                df_out = node.run_meta(sub_runner, context)
+            else:
+                incoming = self._reverse_adjacency[nid]
+                inputs = [results[src_id] for src_id in incoming]
+                df_out = node.run(inputs, context)
+        except PipelineCancelledError:
+            emit({"type": "cancelled", "node_id": nid})
+            raise
+        except NodeContractError as e:
+            err = NodeContractError(
+                type_name=e.type_name, message=e.message, node_id=nid
+            )
+            emit({"type": "error", "node_id": nid, "message": str(err)})
+            raise err from e
+        except Exception as e:
+            err = NodeExecutionError(
+                node_id=nid, node_type=node.type_name, cause=e
+            )
+            emit({"type": "error", "node_id": nid, "message": str(err)})
+            raise err from e
+
+        results[nid] = df_out
+        emit(
+            {
+                "type": "finished",
+                "node_id": nid,
+                # 실행 중에도 완료 노드 결과를 미리 볼 수 있도록 rows 동봉
+                # (최종 done의 node_results와 동일 형식). WS 직렬화는 api의
+                # date-safe 인코더가 처리.
+                "rows": df_out.to_dict(orient="records"),
+            }
         )
 
     def _extract_sub_spec(self, meta_node_id: str) -> PipelineSpec:

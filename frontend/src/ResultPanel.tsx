@@ -37,10 +37,8 @@ export function ResultPanel({
   running,
   selectedNodeId,
 }: ResultPanelProps) {
-  // 에러는 App의 별도 배너가 소유 — 여기서는 마지막 성공 결과를 계속 보여준다.
-  if (running && !result) {
-    return <p className={styles.message}>실행 중...</p>;
-  }
+  // 진행률은 App의 별도 영역이 소유. 여기서는 실행 중에도 완료 노드 결과를
+  // 보여준다 (finished 이벤트가 node_results를 부분 누적).
   if (!result) {
     return (
       <p className={styles.message}>
@@ -56,8 +54,9 @@ export function ResultPanel({
     if (rows === undefined) {
       return (
         <p className={styles.message}>
-          이 노드의 결과가 없습니다. 마지막 실행 이후 추가/변경된 노드일 수
-          있습니다 — 다시 “실행”하면 채워집니다.
+          {running
+            ? "이 노드는 아직 실행 전/중입니다 — 완료되면 결과가 여기에 표시됩니다."
+            : "이 노드의 결과가 없습니다. 마지막 실행 이후 추가/변경된 노드일 수 있습니다 — 다시 “실행”하면 채워집니다."}
         </p>
       );
     }
@@ -73,7 +72,13 @@ export function ResultPanel({
   }
 
   if (result.terminal_node_ids.length === 0) {
-    return <p className={styles.message}>terminal 노드가 없습니다</p>;
+    return (
+      <p className={styles.message}>
+        {running
+          ? "실행 중 — 완료된 노드를 클릭하면 그 노드의 중간 결과를 미리 볼 수 있습니다."
+          : "terminal 노드가 없습니다"}
+      </p>
+    );
   }
 
   return (

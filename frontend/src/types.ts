@@ -50,7 +50,12 @@ export type NodeRunStatus = "pending" | "running" | "done" | "error" | "cancelle
 
 export type PipelineRunEvent =
   | { type: "started"; node_id: string; node_type: string }
-  | { type: "finished"; node_id: string }
+  | {
+      type: "finished";
+      node_id: string;
+      /** 실행 중에도 미리볼 수 있도록 그 노드의 결과 rows 동봉. */
+      rows: Record<string, unknown>[];
+    }
   | { type: "error"; node_id: string; message: string }
   | { type: "cancelled"; node_id?: string; message?: string }
   | { type: "done"; result: PipelineResult }

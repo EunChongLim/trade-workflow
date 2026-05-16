@@ -223,3 +223,59 @@ def test_get_business_days_passthrough(tmp_path: Path):
     out = cached.get_business_days(date(2025, 1, 1), date(2025, 1, 10))
     assert out == days
     assert ("get_business_days", date(2025, 1, 1), date(2025, 1, 10)) in base.calls
+
+
+def test_concurrent_same_ticker_fetch_is_thread_safe(tmp_path: Path):
+    """동시 동일 ticker get_ohlcv — parquet read-merge-write 경합으로 손상/예외
+    없이 모든 호출이 올바른 결과를 받아야 한다 (캐시 계층 잠금)."""
+    import threading
+
+    base_ohlcv = pd.DataFrame(
+        [
+            {
+                "ticker": "005930",
+                "date": pd.Timestamp(d),
+                "open": 100.0 + i,
+                "high": 101.0 + i,
+                "low": 99.0 + i,
+                "close": 100.0 + i,
+                "volume": 1000 + i,
+            }
+            for i, d in enumerate(["2025-01-02", "2025-01-03", "2025-01-06"])
+        ]
+    )
+
+    class _SlowBase(_CountingDataSource):
+        def get_ohlcv(self, tickers, start, end):
+            import time
+
+            time.sleep(0.02)  # merge 경합 창 확대
+            return super().get_ohlcv(tickers, start, end)
+
+    base = _SlowBase(ohlcv=base_ohlcv)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+    start, end = date(2025, 1, 2), date(2025, 1, 6)
+
+    results: list[pd.DataFrame] = []
+    errors: list[Exception] = []
+
+    def worker():
+        try:
+            results.append(cached.get_ohlcv(["005930"], start, end))
+        except Exception as e:  # noqa: BLE001 — 경합 손상 포착
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"동시 접근 중 예외(parquet 손상): {errors[:3]}"
+    assert len(results) == 16
+    for df in results:
+        assert sorted(df["ticker"].unique()) == ["005930"]
+        assert len(df) == 3  # 손상 시 행 누락/중복
+    # 캐시 파일 자체도 유효 (재구성 가능)
+    again = cached.get_ohlcv(["005930"], start, end)
+    assert len(again) == 3

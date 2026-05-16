@@ -188,6 +188,9 @@ export default function App() {
     const initialStatus: Record<string, NodeRunStatus> = {};
     for (const n of nodes) initialStatus[n.id] = "pending";
     setNodeStatus(initialStatus);
+    // 이번 실행용 빈 결과 — finished 이벤트가 노드별로 채워 실행 중에도
+    // 완료 노드를 클릭해 미리볼 수 있다. done에서 최종 결과로 교체.
+    setRunResult({ node_results: {}, terminal_node_ids: [] });
 
     const spec = buildPipelineSpec(nodes, edges);
     if (referenceTime) spec.reference_time = referenceTime;
@@ -198,6 +201,17 @@ export default function App() {
           break;
         case "finished":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "done" }));
+          // 완료 노드 결과를 부분 누적 — 실행 중 그 노드 클릭 시 미리보기
+          setRunResult((prev) => {
+            const base = prev ?? { node_results: {}, terminal_node_ids: [] };
+            return {
+              node_results: {
+                ...base.node_results,
+                [event.node_id]: event.rows,
+              },
+              terminal_node_ids: base.terminal_node_ids,
+            };
+          });
           break;
         case "error":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "error" }));

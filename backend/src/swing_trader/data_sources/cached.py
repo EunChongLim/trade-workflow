@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -27,6 +28,9 @@ class CachedDataSource(DataSource):
 
     def __init__(self, base: DataSource, cache_dir: Path):
         self._base = base
+        # 동시 노드 실행 시 같은 ticker parquet/메타 read-merge-write 경합 방지.
+        # 잠금은 파일 IO 임계구역만 — base 네트워크 fetch는 락 밖에서 병렬 유지.
+        self._io_lock = threading.Lock()
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._ohlcv_dir = self._cache_dir / "ohlcv"
@@ -99,29 +103,35 @@ class CachedDataSource(DataSource):
         frames: list[pd.DataFrame] = []
         missing: list[str] = []
 
-        for ticker in tickers:
-            path = dir_ / f"{ticker}.parquet"
-            cached = self._read_cache_slice(path, start, end)
-            if cached is not None:
-                frames.append(cached)
-            else:
-                missing.append(ticker)
+        # 캐시 슬라이스 읽기 — 파일/메타 IO라 잠금 (write와 상호배제)
+        with self._io_lock:
+            for ticker in tickers:
+                path = dir_ / f"{ticker}.parquet"
+                cached = self._read_cache_slice(path, start, end)
+                if cached is not None:
+                    frames.append(cached)
+                else:
+                    missing.append(ticker)
 
         if missing:
+            # base 네트워크 fetch는 잠금 밖 — 동시 노드 간 병렬 유지
             new_data = base_fn(missing, start, end)
             if len(new_data) > 0:
                 new_data = new_data.copy()
                 new_data["date"] = pd.to_datetime(new_data["date"])
-            for ticker in missing:
-                ticker_data = (
-                    new_data[new_data["ticker"] == ticker]
-                    if len(new_data) > 0
-                    else pd.DataFrame(columns=columns)
-                )
-                self._merge_into_cache(
-                    dir_ / f"{ticker}.parquet", ticker_data, start, end
-                )
-                frames.append(ticker_data)
+            # merge/write는 잠금 — 같은 ticker parquet·메타 경합/손상 방지.
+            # 중복 fetch가 나도 _merge_into_cache의 drop_duplicates로 멱등.
+            with self._io_lock:
+                for ticker in missing:
+                    ticker_data = (
+                        new_data[new_data["ticker"] == ticker]
+                        if len(new_data) > 0
+                        else pd.DataFrame(columns=columns)
+                    )
+                    self._merge_into_cache(
+                        dir_ / f"{ticker}.parquet", ticker_data, start, end
+                    )
+                    frames.append(ticker_data)
 
         if not frames:
             return pd.DataFrame(columns=columns)
