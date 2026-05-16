@@ -564,3 +564,46 @@ class BollingerBreakoutFilterNode(FilterNode):
                 if last_close < ma - self.params.std_dev * sd:
                     passed.append(ticker)
         return df[df["ticker"].isin(passed)].copy()
+
+
+class ListedPeriodFilterParams(ParamsBase):
+    min_days_since_ipo: int = Field(
+        default=365,
+        ge=0,
+        description="상장 후 경과 영업일이 아닌 달력일 기준 최소 일수 (포함).",
+    )
+
+
+class ListedPeriodFilterNode(FilterNode):
+    """기준일 기준 상장 경과일이 ``min_days_since_ipo`` 이상인 종목만 통과.
+
+    상장일은 ``DataSource.get_listing_dates`` 근사(첫 거래일)를 사용한다. 상장일을
+    판정할 수 없는 종목(결과에 없음)은 보수적으로 탈락 — "신규 상장 제외" 의도상
+    검증 불가 종목을 통과시키지 않는다.
+    """
+
+    type_name = "listed_period_filter"
+    display_name = "상장기간"
+    Params = ListedPeriodFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+        today = context.now()
+        listing = context.data_source.get_listing_dates(
+            tickers, reference_date=today
+        )
+        listed_on = dict(zip(listing["ticker"], listing["listing_date"]))
+
+        passed = [
+            t
+            for t in tickers
+            if t in listed_on
+            and (today - listed_on[t]).days >= self.params.min_days_since_ipo
+        ]
+        return df[df["ticker"].isin(passed)].copy()

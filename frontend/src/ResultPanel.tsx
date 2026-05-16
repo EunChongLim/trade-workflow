@@ -1,12 +1,27 @@
 import { BacktestMetricsView, hasBacktestMetrics } from "./BacktestMetricsView";
 import { CandleChartView } from "./CandleChartView";
+import { StockDetailCardView } from "./StockDetailCardView";
 import styles from "./ResultPanel.module.css";
 import type { PipelineResult } from "./types";
 
-const HIDDEN_TABLE_COLUMNS = new Set(["metrics", "equity_curve", "ohlcv"]);
+const HIDDEN_TABLE_COLUMNS = new Set([
+  "metrics",
+  "equity_curve",
+  "ohlcv",
+  "card",
+]);
 
 function hasOhlcvSeries(rows: Record<string, unknown>[]): boolean {
   return rows.length > 0 && Array.isArray(rows[0].ohlcv);
+}
+
+function hasStockDetailCard(rows: Record<string, unknown>[]): boolean {
+  return (
+    rows.length > 0 &&
+    rows[0].card !== null &&
+    typeof rows[0].card === "object" &&
+    !Array.isArray(rows[0].card)
+  );
 }
 
 export interface ResultPanelProps {
@@ -77,8 +92,9 @@ export function ResultPanel({
 }
 
 function ResultBody({ rows }: { rows: Record<string, unknown>[] }) {
-  // ohlcv > metrics > 일반 표 우선순위 — CandleChart 노드 의도가 명확하므로 차트 우선.
+  // ohlcv > card > metrics > 일반 표 우선순위 — Output 노드 의도가 명확하므로 전용 뷰 우선.
   if (hasOhlcvSeries(rows)) return <CandleChartView rows={rows} />;
+  if (hasStockDetailCard(rows)) return <StockDetailCardView rows={rows} />;
   if (hasBacktestMetrics(rows)) {
     return (
       <>

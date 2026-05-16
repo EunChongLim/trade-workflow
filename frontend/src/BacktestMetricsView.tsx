@@ -25,11 +25,6 @@ interface EquityPoint {
   drawdown: number;
 }
 
-interface BacktestRow {
-  metrics?: Metrics;
-  equity_curve?: EquityPoint[];
-}
-
 function asMetrics(row: Record<string, unknown>): Metrics | null {
   const m = row.metrics;
   if (m && typeof m === "object" && "total_return" in m) {

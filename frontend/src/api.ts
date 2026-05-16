@@ -1,7 +1,6 @@
 import type {
   ApiError,
   NodeMeta,
-  PipelineResult,
   PipelineRunEvent,
   PipelineSpec,
 } from "./types";
