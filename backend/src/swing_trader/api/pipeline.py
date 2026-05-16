@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
+import json
 import logging
 import threading
 from typing import Any
@@ -22,6 +24,25 @@ from ..nodes.errors import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _json_default(o: Any) -> Any:
+    """노드 결과 DataFrame에서 나온 비-JSON 타입을 직렬화 가능하게 변환.
+
+    ``date``/``datetime``/``pd.Timestamp``(모두 ``datetime.date`` 하위 타입)는
+    ISO 문자열로. 일반 노드 출력이 어떤 date 컬럼을 담아도 WS 직렬화가 깨지지
+    않도록 하는 단일 경계 (예: Backtest의 entry_date/exit_date).
+    """
+    if isinstance(o, datetime.date):
+        return o.isoformat()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
+def _dump_event(event: dict[str, Any]) -> str:
+    # starlette ``send_json``과 동일 파라미터 + date-safe 기본 인코더
+    return json.dumps(
+        event, separators=(",", ":"), ensure_ascii=False, default=_json_default
+    )
 
 
 @router.post("/pipeline/run", response_model=PipelineResult)
@@ -113,7 +134,19 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
     async def pump_events() -> None:
         while True:
             event = await event_queue.get()
-            await websocket.send_json(event)
+            try:
+                text = _dump_event(event)
+            except (TypeError, ValueError) as e:
+                # 예상 못 한 비-직렬화 타입이라도 프론트가 "실행 중"에 고착되지
+                # 않도록 fatal로 알린다 (메시지는 순수 문자열이라 안전).
+                logger.exception("결과 직렬화 실패")
+                await websocket.send_text(
+                    _dump_event(
+                        {"type": "fatal", "message": f"결과 직렬화 실패: {e}"}
+                    )
+                )
+                return
+            await websocket.send_text(text)
             if event["type"] in ("done", "cancelled", "fatal"):
                 return
 
