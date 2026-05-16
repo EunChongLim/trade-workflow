@@ -9,7 +9,11 @@ from ..base import ExecutionContext, ParamsBase, SourceNode
 
 
 class KOSPI200SourceNode(SourceNode):
-    """코스피200 구성 종목 전체를 노드 데이터 모델로 출력한다."""
+    """코스피200 지수 구성 종목 전체를 시작 집합으로 출력하는 Source.
+
+    입력이 없고, 기준 시점의 코스피200 편입 종목(ticker·name)을 내보낸다.
+    대형주 위주 발굴 파이프라인의 출발점으로 사용한다.
+    """
 
     type_name = "kospi200_source"
     display_name = "코스피200"

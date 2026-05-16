@@ -55,6 +55,33 @@ def test_list_nodes_returns_metadata_and_schema():
         assert isinstance(item["params_schema"], dict)
 
 
+def test_list_nodes_includes_cleaned_docstring_description():
+    class DocumentedFilter(Node):
+        """첫 줄 요약.
+
+        둘째 문단 — 들여쓰기가 inspect.getdoc로 정리되어야 한다.
+        """
+
+        type_name = "documented_filter"
+        category = NodeCategory.FILTER
+        display_name = "문서화된 필터"
+        Params = ParamsBase
+
+        def run(self, df):  # pragma: no cover
+            return df
+
+    register_node(DummySource)  # docstring 없음 → 빈 문자열
+    register_node(DocumentedFilter)
+    by_type = {item["type"]: item for item in list_nodes()}
+
+    assert by_type["dummy_source"]["description"] == ""
+    desc = by_type["documented_filter"]["description"]
+    assert desc.startswith("첫 줄 요약.")
+    assert "둘째 문단 — 들여쓰기가 inspect.getdoc로 정리되어야 한다." in desc
+    # getdoc는 공통 들여쓰기를 제거 — 줄 앞 공백 없어야
+    assert "\n    둘째" not in desc
+
+
 def test_clear_registry_empties_state():
     register_node(DummyOutput)
     clear_registry()

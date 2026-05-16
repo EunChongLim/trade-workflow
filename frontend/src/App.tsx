@@ -246,6 +246,16 @@ export default function App() {
 
   const canRun = nodes.length > 0 && !running;
 
+  const runProgress = useMemo(() => {
+    if (!running || nodes.length === 0) return null;
+    const statuses = Object.values(nodeStatus);
+    const done = statuses.filter((s) => s === "done").length;
+    const failed = statuses.filter(
+      (s) => s === "error" || s === "cancelled",
+    ).length;
+    return { done, failed, total: nodes.length };
+  }, [running, nodes.length, nodeStatus]);
+
   return (
     <div className={styles.layout}>
       <header className={styles.header}>
@@ -331,9 +341,38 @@ export default function App() {
         </div>
         <div className={styles.sidebarSection}>
           <h2 className={styles.sidebarHeading}>결과</h2>
+          {runProgress && (
+            <div className={styles.progress}>
+              <div className={styles.progressLabel}>
+                실행 중… {runProgress.done}/{runProgress.total} 노드 완료
+                {runProgress.failed > 0 && ` · 실패 ${runProgress.failed}`}
+              </div>
+              <div className={styles.progressTrack}>
+                <div
+                  className={styles.progressBar}
+                  style={{
+                    width: `${(runProgress.done / runProgress.total) * 100}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          {runError && (
+            <div className={styles.errorBanner} role="alert">
+              <pre className={styles.errorBannerText}>{runError}</pre>
+              <button
+                type="button"
+                className={styles.errorBannerClose}
+                onClick={() => setRunError(null)}
+                title="에러 닫기"
+                aria-label="에러 닫기"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           <ResultPanel
             result={runResult}
-            error={runError}
             running={running}
             selectedNodeId={selectedId}
           />

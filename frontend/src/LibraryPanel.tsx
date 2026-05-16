@@ -58,15 +58,18 @@ function NodeCard({ node }: { node: NodeMeta }) {
     event.dataTransfer.effectAllowed = "copy";
   };
 
+  const summary = node.description.split("\n")[0];
+
   return (
     <div
       className={`${styles.card} ${styles[`category-${node.category}`]}`}
       draggable
       onDragStart={handleDragStart}
-      title={node.type}
+      title={node.description ? `${node.type}\n\n${node.description}` : node.type}
     >
       <div className={styles.cardName}>{node.display_name}</div>
       <div className={styles.cardType}>{node.type}</div>
+      {summary && <div className={styles.cardSummary}>{summary}</div>}
     </div>
   );
 }

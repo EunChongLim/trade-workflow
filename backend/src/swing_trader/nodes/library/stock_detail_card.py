@@ -72,6 +72,14 @@ class StockDetailCardParams(ParamsBase):
 
 
 class StockDetailCardOutputNode(OutputNode):
+    """발굴된 종목별 분석 메트릭을 묶음 카드로 보여주는 Output.
+
+    각 ticker에 ``metrics`` 묶음을 부착한다 — price(현재가/등락률/52주H·L),
+    fundamental(시총/거래량), indicators(RSI/이평), demand(외국인·기관 누적).
+    demand는 KRX 회원 인증이 필요해 ``metrics``에 명시 선택 시에만 계산한다.
+    프론트는 종목 셀렉터 + 묶음별 섹션으로 렌더. 입력은 passthrough.
+    """
+
     type_name = "stock_detail_card"
     display_name = "종목 상세 카드"
     Params = StockDetailCardParams

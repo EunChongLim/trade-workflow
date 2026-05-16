@@ -12,6 +12,8 @@ export interface NodeMeta {
   type: string;
   category: NodeCategory;
   display_name: string;
+  /** 노드 역할 설명 (백엔드 클래스 docstring). 없으면 빈 문자열. */
+  description: string;
   params_schema: JsonSchema;
 }
 

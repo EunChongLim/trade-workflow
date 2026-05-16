@@ -38,6 +38,13 @@ class CandleChartParams(ParamsBase):
 
 
 class CandleChartOutputNode(OutputNode):
+    """입력 종목들의 OHLCV 캔들 + 이동평균을 차트로 보여주는 Output.
+
+    각 ticker에 기준일 직전 ``period_days``일 캔들과 ``ma_periods`` 이평선을
+    부착한다. 입력에 거래 컬럼(entry_date/exit_date 등)이 있으면 매수·청산
+    마커로 자동 표시 — Backtest 결과 시각화에 사용. 입력은 passthrough.
+    """
+
     type_name = "candle_chart"
     display_name = "캔들 차트"
     Params = CandleChartParams

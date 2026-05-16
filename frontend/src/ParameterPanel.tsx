@@ -50,6 +50,9 @@ export function ParameterPanel({
         <div className={styles.nodeMeta}>
           {selectedData.type} · {selectedNodeId}
         </div>
+        {meta.description && (
+          <p className={styles.nodeDescription}>{meta.description}</p>
+        )}
       </div>
 
       {propEntries.length === 0 ? (

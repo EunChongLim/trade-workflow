@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+
 from .base import Node
 
 _REGISTRY: dict[str, type[Node]] = {}
@@ -25,6 +27,17 @@ def get_node_class(type_name: str) -> type[Node]:
     return _REGISTRY[type_name]
 
 
+def _own_docstring(cls: type[Node]) -> str:
+    """클래스 *자체*의 docstring만 정리해 반환 (MRO 미상속).
+
+    ``inspect.getdoc``은 docstring이 없으면 부모로 거슬러 올라가 카테고리 베이스의
+    일반 설명을 돌려준다. 노드별 역할 설명이 목적이므로 자체 ``__doc__``만 쓴다 —
+    없으면 빈 문자열.
+    """
+    doc = cls.__dict__.get("__doc__")
+    return inspect.cleandoc(doc) if doc else ""
+
+
 def list_nodes() -> list[dict]:
     """라이브러리 메타 정보 + 각 노드의 파라미터 JSON Schema."""
     return [
@@ -32,6 +45,7 @@ def list_nodes() -> list[dict]:
             "type": cls.type_name,
             "category": cls.category.value,
             "display_name": cls.display_name,
+            "description": _own_docstring(cls),
             "params_schema": cls.Params.model_json_schema(),
         }
         for cls in _REGISTRY.values()

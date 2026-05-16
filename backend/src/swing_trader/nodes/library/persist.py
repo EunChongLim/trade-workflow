@@ -34,6 +34,13 @@ class DiscoveryPersistParams(ParamsBase):
 
 
 class DiscoveryPersistOutputNode(OutputNode):
+    """발굴 결과를 SQLite(.cache/swing-trader.db)에 시점별로 누적 기록하는 Output.
+
+    ``table_name`` 테이블에 ``(reference_date, ticker)`` 기준 upsert — 같은 시점
+    재실행 시 최신화된다. score_*/filter_* 등 가변 컬럼은 JSON으로 보존. 매일
+    발굴 이력을 쌓아 시점별 추적·복기에 사용. 입력은 그대로 passthrough.
+    """
+
     type_name = "discovery_persist"
     display_name = "발굴 기록 DB"
     Params = DiscoveryPersistParams

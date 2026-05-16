@@ -151,12 +151,26 @@ class _InvestorNetBuyFilterNode(FilterNode):
 
 
 class ForeignNetBuyFilterNode(_InvestorNetBuyFilterNode):
+    """외국인이 최근 ``consecutive_days``일 연속 순매수하고, 그 기간 매일
+    순매수 금액이 ``min_amount`` 이상인 종목만 통과시키는 Filter.
+
+    외국인 수급이 꾸준히 유입되는 종목을 발굴할 때 사용. 데이터는 KRX 회원
+    인증이 필요하다 (미인증 시 첫 호출에서 안내 에러).
+    """
+
     type_name = "foreign_net_buy_filter"
     display_name = "외국인 순매수"
     _investor_column: ClassVar[str] = "foreign_net_buy"
 
 
 class InstitutionNetBuyFilterNode(_InvestorNetBuyFilterNode):
+    """기관이 최근 ``consecutive_days``일 연속 순매수하고, 그 기간 매일
+    순매수 금액이 ``min_amount`` 이상인 종목만 통과시키는 Filter.
+
+    기관 수급이 꾸준히 유입되는 종목을 발굴할 때 사용. 데이터는 KRX 회원
+    인증이 필요하다 (미인증 시 첫 호출에서 안내 에러).
+    """
+
     type_name = "institution_net_buy_filter"
     display_name = "기관 순매수"
     _investor_column: ClassVar[str] = "institution_net_buy"
@@ -529,7 +543,11 @@ class BollingerBreakoutFilterParams(ParamsBase):
 
 
 class BollingerBreakoutFilterNode(FilterNode):
-    """기준일 종가가 볼린저 밴드 상단/하단을 벗어난 종목 통과."""
+    """기준일 종가가 볼린저 밴드를 벗어난 종목만 통과시키는 Filter.
+
+    밴드 = ``period``일 이동평균 ± ``std_dev``×표준편차. ``direction="upper"``면
+    상단 돌파(과열·강세), ``"lower"``면 하단 이탈(과매도) 종목을 발굴한다.
+    """
 
     type_name = "bollinger_breakout_filter"
     display_name = "볼린저 밴드 돌파"

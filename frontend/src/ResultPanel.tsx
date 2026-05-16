@@ -26,7 +26,6 @@ function hasStockDetailCard(rows: Record<string, unknown>[]): boolean {
 
 export interface ResultPanelProps {
   result: PipelineResult | null;
-  error: string | null;
   running: boolean;
   /** 선택된 노드 — 있으면 그 시점 DataFrame을 미리보기. 없으면 terminal 결과. */
   selectedNodeId: string | null;
@@ -34,18 +33,20 @@ export interface ResultPanelProps {
 
 export function ResultPanel({
   result,
-  error,
   running,
   selectedNodeId,
 }: ResultPanelProps) {
-  if (running) {
+  // 에러는 App의 별도 배너가 소유 — 여기서는 마지막 성공 결과를 계속 보여준다.
+  if (running && !result) {
     return <p className={styles.message}>실행 중...</p>;
   }
-  if (error) {
-    return <p className={`${styles.message} ${styles.error}`}>{error}</p>;
-  }
   if (!result) {
-    return <p className={styles.message}>실행 결과 없음</p>;
+    return (
+      <p className={styles.message}>
+        아직 실행 결과가 없습니다. 노드를 연결하고 상단의 “실행”을 누르세요.
+        각 노드를 클릭하면 그 시점의 중간 결과를 미리 볼 수 있습니다.
+      </p>
+    );
   }
 
   // 노드 선택 시 → 그 시점 DataFrame 미리보기 (CONTEXT.md의 노드 결과 관찰 모델)
@@ -54,7 +55,8 @@ export function ResultPanel({
     if (rows === undefined) {
       return (
         <p className={styles.message}>
-          선택 노드의 결과가 없습니다 (아직 실행되지 않았거나 노드가 ID 변경됨)
+          이 노드의 결과가 없습니다. 마지막 실행 이후 추가/변경된 노드일 수
+          있습니다 — 다시 “실행”하면 채워집니다.
         </p>
       );
     }
@@ -108,7 +110,13 @@ function ResultBody({ rows }: { rows: Record<string, unknown>[] }) {
 
 function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
   if (rows.length === 0) {
-    return <p className={styles.message}>(빈 결과)</p>;
+    return (
+      <p className={styles.message}>
+        통과한 종목이 없습니다. 앞단 Filter 조건이 너무 엄격하거나, 기준일에
+        데이터가 부족할 수 있습니다. 각 노드를 클릭해 어느 단계에서 0건이
+        되는지 확인해 보세요.
+      </p>
+    );
   }
   const columns = Object.keys(rows[0]).filter(
     (c) => !HIDDEN_TABLE_COLUMNS.has(c),
