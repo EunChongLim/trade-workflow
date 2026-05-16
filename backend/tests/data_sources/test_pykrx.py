@@ -139,6 +139,65 @@ def test_get_ohlcv_multi_ticker_concatenated(monkeypatch):
     assert list(out["ticker"]) == ["005930", "000660", "035420"]
 
 
+def test_get_ohlcv_reports_per_ticker_progress(monkeypatch):
+    """종목 루프가 report_progress(done,total)를 호출해 진행을 알린다."""
+    from pykrx import stock
+
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    monkeypatch.setattr(
+        stock,
+        "get_market_ohlcv_by_date",
+        lambda f, t, tk, **k: _pykrx_ohlcv_frame(
+            ["2026-05-01"], [(100.0, 100.0, 100.0, 100.0, 10, 1000.0, 0.0)]
+        ),
+    )
+
+    events: list[dict] = []
+    prev = set_sink("nX", events.append, min_interval=0.0)  # 매 tick 발행
+    try:
+        PyKrxDataSource().get_ohlcv(
+            ["005930", "000660", "035420"], date(2026, 5, 1), date(2026, 5, 1)
+        )
+    finally:
+        restore_sink(prev)
+
+    np_events = [e for e in events if e["type"] == "node_progress"]
+    assert [e["done"] for e in np_events] == [1, 2, 3]
+    assert all(e["total"] == 3 and e["node_id"] == "nX" for e in np_events)
+
+
+def test_get_investor_net_buy_reports_per_ticker_progress(monkeypatch):
+    import os
+
+    from pykrx import stock
+
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    monkeypatch.setenv("KRX_ID", "x")
+    monkeypatch.setenv("KRX_PW", "y")
+
+    def fake_inv(fromdate, todate, ticker, **k):
+        idx = pd.DatetimeIndex(pd.to_datetime(["2026-05-01"]), name="날짜")
+        return pd.DataFrame(
+            [(100, 200)], index=idx, columns=["외국인합계", "기관합계"]
+        )
+
+    monkeypatch.setattr(stock, "get_market_trading_value_by_date", fake_inv)
+
+    events: list[dict] = []
+    prev = set_sink("inv", events.append, min_interval=0.0)
+    try:
+        PyKrxDataSource().get_investor_net_buy(
+            ["005930", "000660"], date(2026, 5, 1), date(2026, 5, 1)
+        )
+    finally:
+        restore_sink(prev)
+    assert os.environ.get("KRX_ID") == "x"
+    dones = [e["done"] for e in events if e["type"] == "node_progress"]
+    assert dones == [1, 2]
+
+
 def test_get_ohlcv_passes_yyyymmdd_range(monkeypatch):
     from pykrx import stock
 

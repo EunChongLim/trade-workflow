@@ -17,6 +17,7 @@ from .errors import (
     PipelineCancelledError,
     PipelineValidationError,
 )
+from .progress import restore_sink, set_sink
 from .registry import get_node_class
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -218,6 +219,10 @@ class Pipeline:
         ancestor 결과는 이전 레벨에서 완료되어 읽기 안전)."""
         node = self._instances[nid]
         emit({"type": "started", "node_id": nid, "node_type": node.type_name})
+        # 이 워커 스레드에 진행 sink 바인딩 — DataSource 종목 루프가
+        # report_progress로 node_progress 이벤트를 이 노드에 귀속해 발행.
+        # prev 복원으로 메타 노드 sub-pipeline 중첩도 안전.
+        prev_sink = set_sink(nid, emit)
         try:
             if isinstance(node, MetaNode):
                 sub_spec = self._extract_sub_spec(nid)
@@ -242,6 +247,8 @@ class Pipeline:
             )
             emit({"type": "error", "node_id": nid, "message": str(err)})
             raise err from e
+        finally:
+            restore_sink(prev_sink)
 
         results[nid] = df_out
         emit(

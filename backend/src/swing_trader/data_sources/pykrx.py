@@ -83,12 +83,17 @@ class PyKrxDataSource(DataSource):
         todate = _to_yyyymmdd(end)
         query = f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
 
+        # 지연 import — data_sources→nodes 임포트 순환 회피
+        from ..nodes.progress import report_progress
+
+        total = len(tickers)
         frames: list[pd.DataFrame] = []
-        for ticker in tickers:
+        for i, ticker in enumerate(tickers, 1):
             key = (ticker, start, end)
             cached = self._ohlcv_cache.get(key)
             if cached is not None:
                 frames.append(cached)
+                report_progress(i, total, label="OHLCV")
                 continue
             try:
                 normalized = _normalize_ohlcv_frame(
@@ -99,6 +104,7 @@ class PyKrxDataSource(DataSource):
                 raise DataSourceError(source="pykrx", query=query, cause=e) from e
             self._ohlcv_cache[key] = normalized
             frames.append(normalized)
+            report_progress(i, total, label="OHLCV")
         return pd.concat(frames, ignore_index=True)
 
     def get_market_cap(
@@ -199,8 +205,12 @@ class PyKrxDataSource(DataSource):
                 ),
             )
 
+        from ..nodes.progress import report_progress
+
+        total = len(tickers)
         frames: list[pd.DataFrame] = []
-        for ticker in tickers:
+        for i, ticker in enumerate(tickers, 1):
+            report_progress(i, total, label="수급")
             key = (ticker, start, end)
             cached = self._investor_cache.get(key)
             if cached is not None:

@@ -88,6 +88,13 @@ export default function App() {
   );
   const [runError, setRunError] = useState<string | null>(null);
   const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
+  // 노드 내부 종목 단위 진행 (있으면 진행률 바를 종목 기준으로 교체)
+  const [nodeProgress, setNodeProgress] = useState<{
+    node_id: string;
+    done: number;
+    total: number;
+    label?: string | null;
+  } | null>(null);
   // ISO YYYY-MM-DD. 빈 문자열이면 백엔드가 date.today() 사용 (Live 모드).
   const [referenceTime, setReferenceTime] = useState<string>("");
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
@@ -191,6 +198,7 @@ export default function App() {
     // 이번 실행용 빈 결과 — finished 이벤트가 노드별로 채워 실행 중에도
     // 완료 노드를 클릭해 미리볼 수 있다. done에서 최종 결과로 교체.
     setRunResult({ node_results: {}, terminal_node_ids: [] });
+    setNodeProgress(null);
 
     const spec = buildPipelineSpec(nodes, edges);
     if (referenceTime) spec.reference_time = referenceTime;
@@ -199,8 +207,20 @@ export default function App() {
         case "started":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "running" }));
           break;
+        case "node_progress":
+          setNodeProgress({
+            node_id: event.node_id,
+            done: event.done,
+            total: event.total,
+            label: event.label,
+          });
+          break;
         case "finished":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "done" }));
+          // 그 노드의 종목 진행이 끝났으면 종목 바 해제 → 노드 바로 복귀
+          setNodeProgress((cur) =>
+            cur && cur.node_id === event.node_id ? null : cur,
+          );
           // 완료 노드 결과를 부분 누적 — 실행 중 그 노드 클릭 시 미리보기
           setRunResult((prev) => {
             const base = prev ?? { node_results: {}, terminal_node_ids: [] };
@@ -227,11 +247,13 @@ export default function App() {
             return next;
           });
           setRunning(false);
+          setNodeProgress(null);
           runHandleRef.current = null;
           break;
         case "done":
           setRunResult(event.result);
           setRunning(false);
+          setNodeProgress(null);
           runHandleRef.current = null;
           break;
         case "fatal":
@@ -241,6 +263,7 @@ export default function App() {
             focusAndSelect(event.node_id);
           }
           setRunning(false);
+          setNodeProgress(null);
           runHandleRef.current = null;
           break;
       }
@@ -366,7 +389,31 @@ export default function App() {
         </div>
         <div className={styles.sidebarSection}>
           <h2 className={styles.sidebarHeading}>결과</h2>
-          {runProgress && (
+          {running && nodeProgress && nodeProgress.total > 0 ? (
+            // 종목 단위 진행이 들어오면 노드 바를 종목 기준으로 교체
+            <div className={styles.progress}>
+              <div className={styles.progressLabel}>
+                {(() => {
+                  const n = nodes.find((x) => x.id === nodeProgress.node_id);
+                  const name =
+                    (n?.data as CanvasNodeData | undefined)?.label ??
+                    nodeProgress.node_id;
+                  const what = nodeProgress.label ? ` ${nodeProgress.label}` : "";
+                  return `${name}:${what} ${nodeProgress.done}/${nodeProgress.total} 종목`;
+                })()}
+              </div>
+              <div className={styles.progressTrack}>
+                <div
+                  className={styles.progressBar}
+                  style={{
+                    width: `${
+                      (nodeProgress.done / nodeProgress.total) * 100
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : runProgress ? (
             <div className={styles.progress}>
               <div className={styles.progressLabel}>
                 실행 중… {runProgress.done}/{runProgress.total} 노드 완료
@@ -381,7 +428,7 @@ export default function App() {
                 />
               </div>
             </div>
-          )}
+          ) : null}
           {runError && (
             <div className={styles.errorBanner} role="alert">
               <pre className={styles.errorBannerText}>{runError}</pre>

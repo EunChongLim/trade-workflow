@@ -56,6 +56,14 @@ export type PipelineRunEvent =
       /** 실행 중에도 미리볼 수 있도록 그 노드의 결과 rows 동봉. */
       rows: Record<string, unknown>[];
     }
+  | {
+      /** 노드 내부 종목 단위 진행 (DataSource 종목 루프). 스로틀됨. */
+      type: "node_progress";
+      node_id: string;
+      done: number;
+      total: number;
+      label?: string | null;
+    }
   | { type: "error"; node_id: string; message: string }
   | { type: "cancelled"; node_id?: string; message?: string }
   | { type: "done"; result: PipelineResult }

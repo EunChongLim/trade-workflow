@@ -534,6 +534,44 @@ def test_chained_nodes_stay_serial():
     assert _ConcurrencyProbe.max_concurrent == 1
 
 
+class ProgressEmitScore(ScoreNode):
+    """run 중 report_progress를 호출하는 프로브 (DataSource가 하는 일을 모사)."""
+
+    type_name = "progress_emit_score"
+    display_name = "ProgressEmit"
+    Params = ParamsBase
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        from swing_trader.nodes.progress import report_progress
+
+        for i in range(1, 4):
+            report_progress(i, 3, label="종목")
+        return df.copy()
+
+
+def test_pipeline_emits_node_progress_tagged_with_node():
+    """노드 실행 중 report_progress → node_progress 이벤트(node_id 태깅, 처음+끝)."""
+    _register_basic_dummies()
+    register_node(ProgressEmitScore)
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="p", type="progress_emit_score"),
+        ],
+        edges=[EdgeSpec(source="src", target="p")],
+    )
+    events: list[dict] = []
+    Pipeline(spec).run_with_progress(progress_callback=events.append)
+
+    np_events = [e for e in events if e["type"] == "node_progress"]
+    assert np_events, "node_progress 이벤트 없음"
+    assert all(e["node_id"] == "p" for e in np_events)  # 올바른 노드로 귀속
+    dones = [e["done"] for e in np_events]
+    assert 1 in dones  # 처음(first) 항상
+    assert 3 in dones  # 끝(done==total) 항상
+    assert all(e["total"] == 3 for e in np_events)
+
+
 def test_concurrent_level_propagates_sibling_failure():
     """동시 실행 레벨에서 형제 하나가 실패하면 run 전체가 에러로 끝나고
     그 노드의 error 이벤트가 발행돼야 한다."""
