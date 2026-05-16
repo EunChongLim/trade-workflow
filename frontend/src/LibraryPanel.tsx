@@ -2,6 +2,7 @@ import { useEffect, useState, type DragEvent } from "react";
 
 import styles from "./LibraryPanel.module.css";
 import { getNodes } from "./api";
+import { NodeInfoModal } from "./NodeInfoModal";
 import type { NodeMeta } from "./types";
 
 export const NODE_MIME = "application/x-swing-trader-node-type";
@@ -20,6 +21,7 @@ const CATEGORY_ORDER = ["source", "filter", "score", "combine", "output", "meta"
 export function LibraryPanel() {
   const [nodes, setNodes] = useState<NodeMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [infoNode, setInfoNode] = useState<NodeMeta | null>(null);
 
   useEffect(() => {
     getNodes()
@@ -44,33 +46,56 @@ export function LibraryPanel() {
               {CATEGORY_LABEL[category] ?? category}
             </h3>
             {items.map((node) => (
-              <NodeCard key={node.type} node={node} />
+              <NodeCard
+                key={node.type}
+                node={node}
+                onOpenInfo={() => setInfoNode(node)}
+              />
             ))}
           </section>
         );
       })}
+      <NodeInfoModal node={infoNode} onClose={() => setInfoNode(null)} />
     </div>
   );
 }
 
-function NodeCard({ node }: { node: NodeMeta }) {
+function NodeCard({
+  node,
+  onOpenInfo,
+}: {
+  node: NodeMeta;
+  onOpenInfo: () => void;
+}) {
   const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
     event.dataTransfer.setData(NODE_MIME, node.type);
     event.dataTransfer.effectAllowed = "copy";
   };
-
-  const summary = node.description.split("\n")[0];
 
   return (
     <div
       className={`${styles.card} ${styles[`category-${node.category}`]}`}
       draggable
       onDragStart={handleDragStart}
-      title={node.description ? `${node.type}\n\n${node.description}` : node.type}
+      title={node.type}
     >
+      <button
+        type="button"
+        className={styles.infoButton}
+        draggable={false}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenInfo();
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onDragStart={(e) => e.preventDefault()}
+        aria-label={`${node.display_name} 설명 보기`}
+        title="설명·파라미터 보기"
+      >
+        ?
+      </button>
       <div className={styles.cardName}>{node.display_name}</div>
       <div className={styles.cardType}>{node.type}</div>
-      {summary && <div className={styles.cardSummary}>{summary}</div>}
     </div>
   );
 }
