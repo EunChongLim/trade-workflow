@@ -71,6 +71,9 @@
 .category-output {
   border-left: 3px solid #ff3b30;
 }
+.category-meta {
+  border-left: 3px solid #5856d6;
+}
 
 .error {
   color: #ff3b30;

@@ -12,9 +12,10 @@ const CATEGORY_LABEL: Record<string, string> = {
   score: "Score",
   combine: "Combine",
   output: "Output",
+  meta: "Meta",
 };
 
-const CATEGORY_ORDER = ["source", "filter", "score", "combine", "output"];
+const CATEGORY_ORDER = ["source", "filter", "score", "combine", "output", "meta"];
 
 export function LibraryPanel() {
   const [nodes, setNodes] = useState<NodeMeta[]>([]);
