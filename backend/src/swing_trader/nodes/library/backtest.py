@@ -400,13 +400,20 @@ def _compute_equity_curve(
     curve: list[dict[str, Any]] = []
     cum = 0.0
     peak = 0.0
-    for t in sorted_t:
-        cum += float(t["return_pct"]) / max_positions
-        peak = max(peak, cum)
+    i = 0
+    n = len(sorted_t)
+    # 같은 청산일 거래가 여러 개면 그 날짜에 포인트 1개만 — 날짜당 누적값이
+    # equity curve의 옳은 의미이고, 시계열 소비자(lightweight-charts 등)는
+    # time 오름차순·유니크를 강제하므로 중복 date를 내면 안 된다.
+    while i < n:
+        exit_date = sorted_t[i]["exit_date"]
+        while i < n and sorted_t[i]["exit_date"] == exit_date:
+            cum += float(sorted_t[i]["return_pct"]) / max_positions
+            peak = max(peak, cum)
+            i += 1
         v = 1.0 + cum
         v_peak = 1.0 + peak
         drawdown = (v - v_peak) / v_peak if v_peak > 0 else 0.0
-        exit_date = t["exit_date"]
         date_str = (
             exit_date.isoformat()
             if hasattr(exit_date, "isoformat")

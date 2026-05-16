@@ -17,6 +17,7 @@ import type { CanvasNodeData } from "./CanvasNode";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
+import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
 import type {
@@ -237,6 +238,16 @@ export default function App() {
     runHandleRef.current?.cancel();
   }, []);
 
+  // 결과 렌더가 throw하면 손상 가능한 결과를 캐시·상태에서 비워 새로고침마다
+  // 재크래시하는 루프를 끊는다. 사용자에겐 배너로 안내.
+  const onResultError = useCallback(() => {
+    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    setRunResult(null);
+    setRunError(
+      "결과를 표시하는 중 오류가 발생해 캐시를 비웠습니다. 다시 실행해 주세요.",
+    );
+  }, []);
+
   // 언마운트 시 진행 중 WebSocket 정리
   useEffect(() => {
     return () => {
@@ -371,11 +382,16 @@ export default function App() {
               </button>
             </div>
           )}
-          <ResultPanel
-            result={runResult}
-            running={running}
-            selectedNodeId={selectedId}
-          />
+          <ResultErrorBoundary
+            resetKeys={[runResult, selectedId]}
+            onError={onResultError}
+          >
+            <ResultPanel
+              result={runResult}
+              running={running}
+              selectedNodeId={selectedId}
+            />
+          </ResultErrorBoundary>
         </div>
       </aside>
     </div>

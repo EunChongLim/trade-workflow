@@ -683,6 +683,57 @@ def test_equity_curve_records_each_trade_exit_in_order():
     assert metrics["max_drawdown"] == pytest.approx(expected_dd)
 
 
+def test_equity_curve_aggregates_trades_with_same_exit_date():
+    """같은 청산일 거래가 여러 개면 equity_curve는 그 날짜에 1포인트만.
+
+    거래당 1포인트면 동일 date가 중복되어 lightweight-charts(시간 오름차순·
+    유니크 강제)가 throw → 프론트 전체 백지. 날짜당 누적값 1개가 옳다.
+    """
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)
+    ]
+    # A·B 둘 다 1/5 발굴 → 1/6 시가 매수 → hold_days=2 → 1/8 종가 청산 (동일 exit_date)
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv(
+                "A", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+                [100.0, 102.0, 104.0], [103.0, 105.0, 107.0],
+                [99.0, 101.0, 103.0], [101.0, 103.0, 110.0],
+            ),
+            _make_ohlcv(
+                "B", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+                [200.0, 202.0, 204.0], [203.0, 205.0, 207.0],
+                [199.0, 201.0, 203.0], [201.0, 203.0, 190.0],
+            ),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=business_days, names={"A": "A", "B": "B"}
+    )
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}]}
+    )
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    equity_curve = out.iloc[0]["equity_curve"]
+    dates = [p["date"] for p in equity_curve]
+    # 두 거래 모두 1/8 청산 → 날짜 1개, 중복 없음
+    assert dates == ["2025-01-08"], dates
+    assert len(dates) == len(set(dates))  # 유니크
+    # A: (110-100)/100=+0.10, B: (190-200)/200=-0.05 → 각 /max_positions(2) 누적
+    assert equity_curve[-1]["cumulative_return"] == pytest.approx(
+        (0.10 - 0.05) / 2
+    )
+
+
 def test_empty_trades_does_not_attach_metrics():
     """거래 0건이면 빈 DataFrame 그대로 (기존 작업 단위 3b 호환)."""
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]

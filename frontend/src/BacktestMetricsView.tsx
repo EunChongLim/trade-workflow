@@ -112,6 +112,26 @@ function dateToTime(d: string): UTCTimestamp {
   return (new Date(d + "T00:00:00Z").getTime() / 1000) as UTCTimestamp;
 }
 
+/**
+ * lightweight-charts는 time 오름차순·유니크를 강제하며 위반 시 동기 throw한다.
+ * 백엔드가 날짜당 1포인트를 보장하지만, 잘못된 날짜(NaN time)나 비정렬·중복이
+ * 들어와도 차트가(나아가 앱 전체가) 죽지 않도록 방어한다.
+ */
+function toChartSeries(
+  points: EquityPoint[],
+  value: (p: EquityPoint) => number,
+): { time: UTCTimestamp; value: number }[] {
+  const byTime = new Map<number, number>();
+  for (const p of points) {
+    const t = dateToTime(p.date);
+    if (!Number.isFinite(t)) continue;
+    byTime.set(t as number, value(p)); // 같은 time이면 마지막 값 유지
+  }
+  return [...byTime.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([t, v]) => ({ time: t as UTCTimestamp, value: v }));
+}
+
 function EquityCurveChart({ points }: { points: EquityPoint[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -140,12 +160,7 @@ function EquityCurveChart({ points }: { points: EquityPoint[] }) {
       title: "누적 수익률",
       priceFormat: { type: "percent" },
     });
-    cumLine.setData(
-      points.map((p) => ({
-        time: dateToTime(p.date),
-        value: p.cumulative_return * 100,
-      })),
-    );
+    cumLine.setData(toChartSeries(points, (p) => p.cumulative_return * 100));
 
     const ddArea = chart.addSeries(
       AreaSeries,
@@ -159,12 +174,7 @@ function EquityCurveChart({ points }: { points: EquityPoint[] }) {
       },
       1,
     );
-    ddArea.setData(
-      points.map((p) => ({
-        time: dateToTime(p.date),
-        value: p.drawdown * 100,
-      })),
-    );
+    ddArea.setData(toChartSeries(points, (p) => p.drawdown * 100));
 
     chart.timeScale().fitContent();
 
