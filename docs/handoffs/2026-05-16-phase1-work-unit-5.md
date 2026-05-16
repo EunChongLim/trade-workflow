@@ -24,12 +24,16 @@ node-catalog의 "텔레그램 알림 | `bot_token`, `chat_id`, `template`" 행 �
 
 ## 어디까지 됐나
 
-- 작업 단위 4 코드 완성, **미커밋** (이 핸드오프 + 메모리 변경 전 상태)
-- master 브랜치
-- 백엔드 **322 테스트 통과**, ruff OK, **tsc `-b --force` exit 0**, 변경 프론트
-  파일 eslint 클린
+- 작업 단위 4 **커밋 완료** (`5bce6b4`). 이후 분리 작업/병합까지 master 반영:
+  - `97c7d09` fix(deps): pnpm-lock.yaml ↔ lightweight-charts 선언 동기화
+  - `4d57be7` fix(ui): meta 카테고리 노드 라이브러리 패널 렌더 (아래 "분리
+    이슈"에 있던 BacktestNode 미표시 버그 — **해결됨**)
+  - `ae373f4` Merge (claude/tender-meitner-8ea56e → master, clean)
+- master 브랜치, 작업 트리 clean (미추적 `.claude/`만 — 로컬, 커밋 안 함)
+- 병합 후 재검증: 백엔드 **322 통과**, ruff OK, 프론트 **tsc `-b --force`
+  exit 0**, LibraryPanel/App/ResultPanel eslint 클린
 - 진행 상태: [docs/implementation-plan.md](../implementation-plan.md)
-  - MVP 0/1/2 완료, Phase 1 완성 작업 단위 1·2·3·**4 ✅**
+  - MVP 0/1/2 완료, Phase 1 완성 작업 단위 1·2·3·**4 ✅** (+ meta UI 버그 픽스)
   - 남음: **알림 노드(텔레그램)** = 작업 단위 5 (Phase 1 완성 마지막)
 
 ## 이번 세션(작업 단위 4) 핵심 결정
@@ -65,11 +69,12 @@ node-catalog의 "텔레그램 알림 | `bot_token`, `chat_id`, `template`" 행 �
 
 ## 알려진/분리 이슈 (작업 단위 5와 별개)
 
-- **LibraryPanel이 `meta` 카테고리를 안 보여줌** — `CATEGORY_ORDER`/
-  `CATEGORY_LABEL`에 `meta` 누락 → BacktestNode를 라이브러리 패널에서 드래그
-  불가(다른 경로로만 추가 가능). 기존 버그, UX 갭. 작업 단위 4 합의 스코프
-  밖이라 미수정. 작업 단위 5나 별도 단위에서 한 줄 추가로 해결 가능.
-- eslint 부채(위 참조).
+- ~~LibraryPanel이 `meta` 카테고리를 안 보여줌 (BacktestNode 드래그 불가)~~ →
+  **해결** (`4d57be7`, master 병합됨). `CATEGORY_LABEL`/`CATEGORY_ORDER`에
+  `meta` 추가 + `.category-meta` 스타일.
+- eslint 부채(위 참조) — 미해결, 별도 정리 권장.
+- 미추적 `.claude/` — 로컬 도구 디렉토리. `.gitignore` 추가 여부 검토 가능
+  (현재는 의도적으로 커밋 제외 중).
 
 ## 신규/변경 파일 (작업 단위 4)
 
