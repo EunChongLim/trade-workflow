@@ -113,6 +113,14 @@ def _make_ohlcv(
     )
 
 
+# 그릴링 합의 net 수익률 스펙 — 구현(_net_return)과 독립 정의(스펙 검증용).
+# 기본 비용: commission 0.00015(매수·매도), tax 0.0020(매도만).
+def _net(entry: float, exit_: float, c: float = 0.00015, t: float = 0.0020) -> float:
+    buy = entry * (1.0 + c)
+    sell = exit_ * (1.0 - c - t)
+    return (sell - buy) / buy
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 메타데이터 (기존)
 # ─────────────────────────────────────────────────────────────────────
@@ -147,6 +155,50 @@ def test_date_params_emit_date_format_for_frontend_picker():
 # ─────────────────────────────────────────────────────────────────────
 # BacktestParams 검증 — model_validator
 # ─────────────────────────────────────────────────────────────────────
+
+
+def test_capital_params_defaults_and_validation():
+    # 미설정 기본: 자본금 None, 복리 True, 비용은 2026 시장 평균 기본값
+    p = BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=3,
+        hold_days=5,
+    )
+    assert p.initial_capital is None
+    assert p.compounding is True
+    assert p.commission_pct == pytest.approx(0.00015)
+    assert p.tax_pct == pytest.approx(0.0020)
+
+    # 설정 시 양수만 허용
+    ok = BacktestParams(
+        start_date=date(2025, 1, 1),
+        end_date=date(2025, 1, 31),
+        max_positions=2,
+        hold_days=5,
+        initial_capital=10_000_000,
+        compounding=False,
+        commission_pct=0.0,
+        tax_pct=0.0,
+    )
+    assert ok.initial_capital == 10_000_000
+    assert ok.compounding is False
+    with pytest.raises(Exception):
+        BacktestParams(
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 1, 31),
+            max_positions=2,
+            hold_days=5,
+            initial_capital=0,
+        )
+    with pytest.raises(Exception):
+        BacktestParams(
+            start_date=date(2025, 1, 1),
+            end_date=date(2025, 1, 31),
+            max_positions=2,
+            hold_days=5,
+            commission_pct=-0.1,
+        )
 
 
 def test_params_requires_at_least_one_exit_rule():
@@ -206,6 +258,38 @@ def test_params_defaults():
     assert p.sort_by_column is None
 
 
+def test_return_pct_is_net_of_default_costs():
+    """기본 비용(commission 0.00015 / tax 0.0020)이 거래 return_pct에 반영.
+
+    1/5 발굴 → 1/6 시가 100 매수 → 1/8 종가 106 시간청산. gross=0.06이지만
+    return_pct는 net = (106·(1−c−t) − 100·(1+c)) / (100·(1+c)).
+    """
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    c, t = 0.00015, 0.0020
+    expected = (106.0 * (1 - c - t) - 100.0 * (1 + c)) / (100.0 * (1 + c))
+    assert out.iloc[0]["return_pct"] == pytest.approx(expected)
+    assert out.iloc[0]["return_pct"] != pytest.approx(0.06)  # gross 아님
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 시뮬레이션 — 청산 규칙별
 # ─────────────────────────────────────────────────────────────────────
@@ -245,8 +329,8 @@ def test_hold_days_exit_at_close():
     assert row["exit_price"] == 106.0  # 1월 8일 종가
     assert row["exit_reason"] == "time"
     assert row["hold_days"] == 2
-    # return_pct = (106 - 100) / 100 = 0.06
-    assert row["return_pct"] == pytest.approx(0.06)
+    # return_pct는 기본 비용 차감 net (gross 0.06 아님)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 106.0))
 
 
 def test_stop_loss_exit_when_low_breaches():
@@ -277,7 +361,7 @@ def test_stop_loss_exit_when_low_breaches():
     assert row["exit_reason"] == "stop_loss"
     assert row["exit_date"] == date(2025, 1, 7)
     assert row["exit_price"] == 95.0  # 정확히 stop 가격에 체결
-    assert row["return_pct"] == pytest.approx(-0.05)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 95.0))
 
 
 def test_take_profit_exit_when_high_breaches():
@@ -308,7 +392,7 @@ def test_take_profit_exit_when_high_breaches():
     assert row["exit_reason"] == "take_profit"
     assert row["exit_date"] == date(2025, 1, 8)
     assert row["exit_price"] == pytest.approx(110.0)
-    assert row["return_pct"] == pytest.approx(0.10)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 110.0))
 
 
 def test_first_trigger_priority_stop_then_take_then_time():
@@ -649,11 +733,11 @@ def test_metrics_attached_to_each_trade_row():
         "trade_count", "avg_return", "avg_hold_days",
     }
     assert metrics["trade_count"] == 1
-    # return = (110 - 100) / 100 = 0.10, win → win_rate = 1.0
+    # net(+10% gross) > 0 → win_rate 1.0 유지
     assert metrics["win_rate"] == pytest.approx(1.0)
-    assert metrics["avg_return"] == pytest.approx(0.10)
-    # total_return = 0.10 / max_positions(2) = 0.05 (균등 분할 가정)
-    assert metrics["total_return"] == pytest.approx(0.05)
+    assert metrics["avg_return"] == pytest.approx(_net(100.0, 110.0))
+    # total_return = net / max_positions(2) (균등 분할 가정)
+    assert metrics["total_return"] == pytest.approx(_net(100.0, 110.0) / 2)
 
 
 def test_equity_curve_records_each_trade_exit_in_order():
@@ -692,10 +776,14 @@ def test_equity_curve_records_each_trade_exit_in_order():
     # 청산일 오름차순 (1/7 < 1/8) — A take_profit 먼저, B stop_loss 나중
     assert equity_curve[0]["date"] == "2025-01-07"
     assert equity_curve[1]["date"] == "2025-01-08"
-    # cumulative: A의 +10%/2 = +0.05 → B의 -15%/2 = -0.075 → 누적 -0.025
-    assert equity_curve[0]["cumulative_return"] == pytest.approx(0.05)
-    assert equity_curve[1]["cumulative_return"] == pytest.approx(-0.025)
-    expected_dd = (1.0 + -0.025 - (1.0 + 0.05)) / (1.0 + 0.05)
+    # net 기준: A=take_profit(100→110), B=stop_loss(100→85), 각 /max_positions(2)
+    r_a = _net(100.0, 110.0) / 2
+    r_b = _net(100.0, 85.0) / 2
+    cum0, cum1 = r_a, r_a + r_b
+    assert equity_curve[0]["cumulative_return"] == pytest.approx(cum0)
+    assert equity_curve[1]["cumulative_return"] == pytest.approx(cum1)
+    peak = cum0  # A가 양수라 1번째가 고점
+    expected_dd = (1.0 + cum1 - (1.0 + peak)) / (1.0 + peak)
     assert equity_curve[1]["drawdown"] == pytest.approx(expected_dd)
     assert equity_curve[0]["drawdown"] == pytest.approx(0.0)
 
@@ -749,9 +837,9 @@ def test_equity_curve_aggregates_trades_with_same_exit_date():
     # 두 거래 모두 1/8 청산 → 날짜 1개, 중복 없음
     assert dates == ["2025-01-08"], dates
     assert len(dates) == len(set(dates))  # 유니크
-    # A: (110-100)/100=+0.10, B: (190-200)/200=-0.05 → 각 /max_positions(2) 누적
+    # net 기준 누적: A(100→110), B(200→190), 각 /max_positions(2)
     assert equity_curve[-1]["cumulative_return"] == pytest.approx(
-        (0.10 - 0.05) / 2
+        (_net(100.0, 110.0) + _net(200.0, 190.0)) / 2
     )
 
 
@@ -864,3 +952,213 @@ def test_pipeline_runs_backtest_meta_node_replaying_sub_pipeline():
     bt_rows = result.node_results["bt"]
     assert {row["ticker"] for row in bt_rows} == {"005930", "000660", "035420"}
     assert result.terminal_node_ids == ["bt"]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 자본금 레이어 — initial_capital 설정 시만
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_capital_layer_attaches_won_fields_and_curve():
+    """initial_capital 설정 시: 거래행 shares/invested/pnl + ₩ metrics + capital_curve."""
+    import math
+
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+        initial_capital=1_000_000,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    c, t = 0.00015, 0.0020
+    buy_unit = 100.0 * (1 + c)
+    shares = math.floor(1_000_000 / buy_unit)  # 보유 0 → equity=cash=initial
+    cash_after_buy = 1_000_000 - shares * buy_unit
+    proceeds = shares * 106.0 * (1 - c - t)
+    expected_final = cash_after_buy + proceeds
+    expected_pnl = proceeds - shares * 100.0 * (1 + c)
+
+    row = out.iloc[0]
+    assert row["shares"] == shares
+    assert row["invested"] == pytest.approx(shares * 100.0)
+    assert row["pnl"] == pytest.approx(expected_pnl)
+
+    m = out.iloc[0]["metrics"]
+    assert m["initial_capital"] == pytest.approx(1_000_000)
+    assert m["final_capital"] == pytest.approx(expected_final)
+    assert m["total_pnl"] == pytest.approx(expected_final - 1_000_000)
+    assert m["capital_return"] == pytest.approx(expected_final / 1_000_000 - 1)
+    assert "capital_max_drawdown" in m
+
+    curve = out.iloc[0]["capital_curve"]
+    assert isinstance(curve, list) and len(curve) > 0
+    assert curve[-1]["equity"] == pytest.approx(expected_final)
+    assert set(curve[0].keys()) == {"date", "equity", "drawdown"}
+
+
+def _two_trade_setup():
+    """A를 1/5 발굴→1/6 진입→1/7 큰 이익 청산, 1/7 재발굴→1/8 진입→1/9 청산."""
+    business_days = [date(2025, 1, d) for d in range(5, 11)]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 150.0, 100.0, 100.0],
+        highs=[105.0, 205.0, 105.0, 105.0],
+        lows=[99.0, 149.0, 99.0, 99.0],
+        closes=[110.0, 200.0, 100.0, 100.0],  # 1/7 종가 200 → trade1 큰 이익
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A"}], date(2025, 1, 7): [{"ticker": "A"}]}
+    )
+    return ds, sub_runner
+
+
+def test_compounding_true_grows_next_position():
+    ds, sub_runner = _two_trade_setup()
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
+        max_positions=1,
+        hold_days=1,
+        initial_capital=1_000_000,
+        compounding=True,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
+
+    assert len(out) == 2
+    s1, s2 = int(out.iloc[0]["shares"]), int(out.iloc[1]["shares"])
+    # trade1 큰 이익 → 현금 증가 → 복리면 trade2가 더 많은 주식
+    assert s2 > s1
+
+
+def test_compounding_false_keeps_fixed_size():
+    import math
+
+    ds, sub_runner = _two_trade_setup()
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
+        max_positions=1,
+        hold_days=1,
+        initial_capital=1_000_000,
+        compounding=False,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
+
+    assert len(out) == 2
+    fixed = math.floor((1_000_000 / 1) / (100.0 * (1 + 0.00015)))
+    assert int(out.iloc[0]["shares"]) == fixed
+    assert int(out.iloc[1]["shares"]) == fixed  # 고정 — 이익과 무관
+
+
+def test_skip_entry_when_cannot_afford_one_share():
+    """예산이 1주 값에 못 미치면 그 진입은 skip → 거래 0건."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100_000.0, 102_000.0, 104_000.0],
+        highs=[103_000.0, 105_000.0, 107_000.0],
+        lows=[99_000.0, 101_000.0, 103_000.0],
+        closes=[101_000.0, 103_000.0, 106_000.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+        initial_capital=50_000,  # 1주(=10만+) 보다 적음
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    assert len(out) == 0  # 진입 자체가 skip되어 거래 없음
+
+
+def test_capital_mdd_reflects_unrealized_holding_loss():
+    """보유 중 평가손실이 일별 MTM에 잡혀 capital_max_drawdown<0 (실현은 +)."""
+    business_days = [date(2025, 1, d) for d in range(5, 11)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 70.0, 90.0, 115.0],
+        highs=[101.0, 72.0, 92.0, 121.0],
+        lows=[99.0, 69.0, 89.0, 114.0],
+        closes=[100.0, 70.0, 90.0, 120.0],  # 1/7 평가 -30%, 1/9 +20% 청산
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=3,  # 1/6 진입 → 1/9 청산
+        initial_capital=1_000_000,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    m = out.iloc[0]["metrics"]
+    # 실현은 이익(120 청산)인데 보유 중 1/7 -30% 평가손 → MTM MDD는 크게 음수
+    assert m["capital_return"] > 0
+    assert m["capital_max_drawdown"] < -0.2
+    curve = out.iloc[0]["capital_curve"]
+    dips = [p["drawdown"] for p in curve]
+    assert min(dips) < -0.2  # 일별 곡선에 평가손실 반영
+
+
+def test_no_initial_capital_means_zero_capital_fields():
+    """initial_capital 미설정이면 자본금 필드 전무 (비파괴 — 오늘과 동일)."""
+    business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )  # initial_capital 미설정
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = BacktestNode(params).run_meta(sub_runner, ctx)
+
+    assert "capital_curve" not in out.columns
+    for col in ("shares", "invested", "pnl"):
+        assert col not in out.columns
+    m = out.iloc[0]["metrics"]
+    for k in (
+        "initial_capital", "final_capital", "total_pnl",
+        "capital_return", "capital_max_drawdown",
+    ):
+        assert k not in m
+    # % metrics는 그대로 (net 기준 7키만)
+    assert set(m.keys()) == {
+        "total_return", "max_drawdown", "win_rate", "sharpe_ratio",
+        "trade_count", "avg_return", "avg_hold_days",
+    }

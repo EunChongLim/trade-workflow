@@ -96,6 +96,37 @@ class BacktestParams(ParamsBase):
             "max_positions를 넘으면 이 기준 상위만 진입 (예: score_volume)."
         ),
     )
+    initial_capital: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "초기 자본금(원). 설정하면 원화 손익·잔고·기말자산과 일별 자산곡선을 "
+            "추가로 계산. 미설정이면 퍼센트 결과만 (오늘과 동일)."
+        ),
+    )
+    compounding: bool = Field(
+        default=True,
+        description=(
+            "복리 여부. True면 청산 손익이 자본에 재투자되어 다음 매수 규모가 "
+            "커지거나 줄어듦. False면 매 진입을 initial_capital/max_positions로 고정."
+        ),
+    )
+    commission_pct: float = Field(
+        default=0.00015,
+        ge=0,
+        description=(
+            "위탁수수료율(분수). 매수·매도 체결금액 양방향에 적용. "
+            "기본 0.00015 = 0.015% (2026 온라인 매매 평균)."
+        ),
+    )
+    tax_pct: float = Field(
+        default=0.0020,
+        ge=0,
+        description=(
+            "증권거래세율(분수). 매도 시에만 적용. "
+            "기본 0.0020 = 0.20% (2026 코스피·코스닥 기준)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "BacktestParams":
@@ -124,6 +155,79 @@ class _Position:
     entry_date: date
     entry_price: float
     score_cols: dict[str, Any] = field(default_factory=dict)
+    # 자본금 레이어 활성 시에만 채워짐 (initial_capital 설정)
+    shares: int = 0
+    invested: float = 0.0
+
+
+def _day_close(ds, ticker: str, d: date) -> float | None:
+    """해당 영업일 종가 (MTM·강제청산용). 데이터 없으면 None."""
+    ohlcv = ds.get_ohlcv([ticker], d, d)
+    if len(ohlcv) == 0:
+        return None
+    return float(ohlcv.iloc[0]["close"])
+
+
+@dataclass
+class _CapitalBook:
+    """initial_capital 설정 시 현금계좌·일별 MTM 자산곡선 추적.
+
+    None이면(미설정) 호출부에서 자본금 로직 전체를 건너뛰어 % 모델이 오늘과
+    바이트 동일하게 동작한다.
+    """
+
+    initial: float
+    compounding: bool
+    commission: float
+    tax: float
+    cash: float
+    peak: float
+    curve: list[dict[str, Any]] = field(default_factory=list)
+
+    def _equity(self, open_positions: list[_Position], ds, d: date) -> float:
+        total = self.cash
+        for p in open_positions:
+            close = _day_close(ds, p.ticker, d)
+            total += p.shares * (close if close is not None else p.entry_price)
+        return total
+
+    def size_and_buy(
+        self,
+        entry_price: float,
+        open_positions: list[_Position],
+        ds,
+        d: date,
+        max_positions: int,
+    ) -> tuple[int, float]:
+        """진입 1건 사이징 + 매수(현금 차감). (shares, invested) 반환, 0이면 skip."""
+        base = (
+            self._equity(open_positions, ds, d)
+            if self.compounding
+            else self.initial
+        )
+        target = base / max_positions
+        unit = entry_price * (1.0 + self.commission)
+        budget = min(target, self.cash)
+        shares = int(budget // unit) if unit > 0 else 0
+        if shares < 1:
+            return 0, 0.0
+        self.cash -= shares * unit
+        return shares, shares * entry_price
+
+    def sell(self, pos: _Position, exit_price: float) -> float:
+        proceeds = pos.shares * exit_price * (1.0 - self.commission - self.tax)
+        self.cash += proceeds
+        return proceeds - pos.shares * pos.entry_price * (1.0 + self.commission)
+
+    def record_day(
+        self, d: date, open_positions: list[_Position], ds
+    ) -> None:
+        equity = self._equity(open_positions, ds, d)
+        self.peak = max(self.peak, equity)
+        drawdown = (equity - self.peak) / self.peak if self.peak > 0 else 0.0
+        self.curve.append(
+            {"date": d.isoformat(), "equity": equity, "drawdown": drawdown}
+        )
 
 
 @dataclass
@@ -173,6 +277,17 @@ class BacktestNode(MetaNode):
         pending: list[_PendingEntry] = []
         trades: list[dict[str, Any]] = []
 
+        book: _CapitalBook | None = None
+        if params.initial_capital is not None:
+            book = _CapitalBook(
+                initial=params.initial_capital,
+                compounding=params.compounding,
+                commission=params.commission_pct,
+                tax=params.tax_pct,
+                cash=params.initial_capital,
+                peak=params.initial_capital,
+            )
+
         for d in business_days:
             # 협력적 중단 체크 — 매 영업일마다
             context.check_cancelled(where=f"backtest day={d.isoformat()}")
@@ -183,7 +298,9 @@ class BacktestNode(MetaNode):
                 if entry.entry_day != d:
                     remaining_pending.append(entry)
                     continue
-                pos = self._open_position(entry, d, ds, params)
+                pos = self._open_position(
+                    entry, d, ds, params, book, positions
+                )
                 if pos is not None:
                     positions.append(pos)
             pending = remaining_pending
@@ -194,12 +311,16 @@ class BacktestNode(MetaNode):
                 if d <= pos.entry_date:
                     survivors.append(pos)
                     continue
-                trade = self._check_exit(pos, d, ds, params, bday_index)
+                trade = self._check_exit(pos, d, ds, params, bday_index, book)
                 if trade is None:
                     survivors.append(pos)
                 else:
                     trades.append(trade)
             positions = survivors
+
+            # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
+            if book is not None:
+                book.record_day(d, positions, ds)
 
             # (C) 발굴 — visit_day이면 sub-pipeline 실행 후 후보 큐잉
             if d in visit_set:
@@ -218,12 +339,12 @@ class BacktestNode(MetaNode):
             last_day = business_days[-1]
             for pos in positions:
                 trade = self._force_exit_end_of_data(
-                    pos, last_day, ds, bday_index
+                    pos, last_day, ds, bday_index, params, book
                 )
                 if trade is not None:
                     trades.append(trade)
 
-        return _build_trades_df(trades, params.max_positions)
+        return _build_trades_df(trades, params.max_positions, book)
 
     # ------------------------------------------------------------------
     # 단계별 헬퍼
@@ -291,6 +412,8 @@ class BacktestNode(MetaNode):
         d: date,
         ds,
         params: BacktestParams,
+        book: _CapitalBook | None,
+        open_positions: list[_Position],
     ) -> _Position | None:
         ohlcv = ds.get_ohlcv([entry.ticker], d, d)
         if len(ohlcv) == 0:
@@ -311,13 +434,22 @@ class BacktestNode(MetaNode):
             entry_price = limit
 
         name = _lookup_name(ds, entry.ticker)
-        return _Position(
+        pos = _Position(
             ticker=entry.ticker,
             name=name,
             entry_date=d,
             entry_price=entry_price,
             score_cols=entry.score_cols,
         )
+        if book is not None:
+            shares, invested = book.size_and_buy(
+                entry_price, open_positions, ds, d, params.max_positions
+            )
+            if shares < 1:
+                return None  # 현금 부족 — 그 슬롯 진입 skip
+            pos.shares = shares
+            pos.invested = invested
+        return pos
 
     def _check_exit(
         self,
@@ -326,6 +458,7 @@ class BacktestNode(MetaNode):
         ds,
         params: BacktestParams,
         bday_index: dict[date, int],
+        book: _CapitalBook | None,
     ) -> dict[str, Any] | None:
         ohlcv = ds.get_ohlcv([pos.ticker], d, d)
         if len(ohlcv) == 0:
@@ -335,20 +468,30 @@ class BacktestNode(MetaNode):
         low = float(row["low"])
         close = float(row["close"])
 
+        c, t = params.commission_pct, params.tax_pct
         if params.stop_loss_pct is not None:
             stop_price = pos.entry_price * (1.0 - params.stop_loss_pct)
             if low <= stop_price:
-                return _trade_dict(pos, d, stop_price, "stop_loss", bday_index)
+                return _finalize_trade(
+                    _trade_dict(pos, d, stop_price, "stop_loss", bday_index, c, t),
+                    pos, stop_price, book,
+                )
 
         if params.take_profit_pct is not None:
             take_price = pos.entry_price * (1.0 + params.take_profit_pct)
             if high >= take_price:
-                return _trade_dict(pos, d, take_price, "take_profit", bday_index)
+                return _finalize_trade(
+                    _trade_dict(pos, d, take_price, "take_profit", bday_index, c, t),
+                    pos, take_price, book,
+                )
 
         if params.hold_days is not None:
             days_held = bday_index[d] - bday_index[pos.entry_date]
             if days_held >= params.hold_days:
-                return _trade_dict(pos, d, close, "time", bday_index)
+                return _finalize_trade(
+                    _trade_dict(pos, d, close, "time", bday_index, c, t),
+                    pos, close, book,
+                )
 
         return None
 
@@ -358,6 +501,8 @@ class BacktestNode(MetaNode):
         last_day: date,
         ds,
         bday_index: dict[date, int],
+        params: BacktestParams,
+        book: _CapitalBook | None,
     ) -> dict[str, Any] | None:
         ohlcv = ds.get_ohlcv([pos.ticker], pos.entry_date, last_day)
         if len(ohlcv) == 0:
@@ -366,8 +511,20 @@ class BacktestNode(MetaNode):
         ohlcv = ohlcv.sort_values("date")
         last_row = ohlcv.iloc[-1]
         exit_date = pd.Timestamp(last_row["date"]).date()
-        return _trade_dict(
-            pos, exit_date, float(last_row["close"]), "end_of_data", bday_index
+        exit_price = float(last_row["close"])
+        return _finalize_trade(
+            _trade_dict(
+                pos,
+                exit_date,
+                exit_price,
+                "end_of_data",
+                bday_index,
+                params.commission_pct,
+                params.tax_pct,
+            ),
+            pos,
+            exit_price,
+            book,
         )
 
 
@@ -390,15 +547,48 @@ def _lookup_name(ds, ticker: str) -> str | None:
     return str(names.iloc[0]["name"])
 
 
+def _net_return(
+    entry_price: float, exit_price: float, commission_pct: float, tax_pct: float
+) -> float:
+    """주수 무관 순(net) 수익률.
+
+    매수 1주 실비용 = entry·(1+commission), 매도 1주 실수령 = exit·(1−commission−tax).
+    퍼센트 모델이 share-free를 유지하도록 1주 기준으로 정의한다.
+    """
+    buy = entry_price * (1.0 + commission_pct)
+    sell = exit_price * (1.0 - commission_pct - tax_pct)
+    return (sell - buy) / buy
+
+
+def _finalize_trade(
+    trade: dict[str, Any],
+    pos: _Position,
+    exit_price: float,
+    book: _CapitalBook | None,
+) -> dict[str, Any]:
+    """자본금 레이어 활성 시 거래에 ₩ 필드(shares/invested/pnl) + 매도 현금 반영."""
+    if book is None:
+        return trade
+    pnl = book.sell(pos, exit_price)
+    trade["shares"] = pos.shares
+    trade["invested"] = pos.invested
+    trade["pnl"] = pnl
+    return trade
+
+
 def _trade_dict(
     pos: _Position,
     exit_date: date,
     exit_price: float,
     exit_reason: ExitReason,
     bday_index: dict[date, int],
+    commission_pct: float,
+    tax_pct: float,
 ) -> dict[str, Any]:
     days_held = bday_index[exit_date] - bday_index[pos.entry_date]
-    return_pct = (exit_price - pos.entry_price) / pos.entry_price
+    return_pct = _net_return(
+        pos.entry_price, exit_price, commission_pct, tax_pct
+    )
     return {
         "ticker": pos.ticker,
         "name": pos.name,
@@ -418,7 +608,9 @@ def _empty_trades_df() -> pd.DataFrame:
 
 
 def _build_trades_df(
-    trades: list[dict[str, Any]], max_positions: int
+    trades: list[dict[str, Any]],
+    max_positions: int,
+    book: _CapitalBook | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -429,6 +621,24 @@ def _build_trades_df(
 
     equity_curve = _compute_equity_curve(trades, max_positions)
     metrics = _compute_metrics(trades, max_positions, equity_curve)
+
+    if book is not None:
+        final_capital = book.cash
+        capital_mdd = min(
+            (p["drawdown"] for p in book.curve), default=0.0
+        )
+        metrics = {
+            **metrics,
+            "initial_capital": book.initial,
+            "final_capital": final_capital,
+            "total_pnl": final_capital - book.initial,
+            "capital_return": (
+                final_capital / book.initial - 1.0 if book.initial > 0 else 0.0
+            ),
+            "capital_max_drawdown": capital_mdd,
+        }
+        df["capital_curve"] = [list(book.curve) for _ in range(len(df))]
+
     df["metrics"] = [dict(metrics) for _ in range(len(df))]
     df["equity_curve"] = [list(equity_curve) for _ in range(len(df))]
     return df

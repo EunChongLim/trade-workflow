@@ -39,6 +39,43 @@ function asEquityCurve(row: Record<string, unknown>): EquityPoint[] | null {
   return null;
 }
 
+interface CapitalMetrics {
+  initial_capital: number;
+  final_capital: number;
+  total_pnl: number;
+  capital_return: number;
+  capital_max_drawdown: number;
+}
+
+interface CapitalPoint {
+  date: string;
+  equity: number;
+  drawdown: number;
+}
+
+// metrics dict는 initial_capital 설정 시에만 자본금 키를 가진다.
+function asCapital(row: Record<string, unknown>): CapitalMetrics | null {
+  const m = row.metrics;
+  if (
+    m &&
+    typeof m === "object" &&
+    typeof (m as Record<string, unknown>).initial_capital === "number"
+  ) {
+    return m as unknown as CapitalMetrics;
+  }
+  return null;
+}
+
+function asCapitalCurve(row: Record<string, unknown>): CapitalPoint[] | null {
+  const c = row.capital_curve;
+  if (Array.isArray(c)) return c as CapitalPoint[];
+  return null;
+}
+
+function formatWon(v: number): string {
+  return `${Math.round(v).toLocaleString()}원`;
+}
+
 function formatPct(v: number): string {
   return `${(v * 100).toFixed(2)}%`;
 }
@@ -54,6 +91,8 @@ export function hasBacktestMetrics(rows: Record<string, unknown>[]): boolean {
 export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] }) {
   const metrics = rows.length > 0 ? asMetrics(rows[0]) : null;
   const equityCurve = rows.length > 0 ? asEquityCurve(rows[0]) : null;
+  const capital = rows.length > 0 ? asCapital(rows[0]) : null;
+  const capitalCurve = rows.length > 0 ? asCapitalCurve(rows[0]) : null;
   if (!metrics) return null;
 
   const totalReturnClass =
@@ -84,8 +123,46 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
           value={formatNumber(metrics.avg_hold_days, 1)}
         />
       </div>
+      {capital ? (
+        <div className={styles.cardGrid}>
+          <MetricCard
+            label="초기 자본금"
+            value={formatWon(capital.initial_capital)}
+          />
+          <MetricCard
+            label="기말 자산"
+            value={formatWon(capital.final_capital)}
+          />
+          <MetricCard
+            label="총 손익"
+            value={formatWon(capital.total_pnl)}
+            valueClass={
+              capital.total_pnl >= 0
+                ? styles.cardValuePositive
+                : styles.cardValueNegative
+            }
+          />
+          <MetricCard
+            label="자본 수익률"
+            value={formatPct(capital.capital_return)}
+            valueClass={
+              capital.capital_return >= 0
+                ? styles.cardValuePositive
+                : styles.cardValueNegative
+            }
+          />
+          <MetricCard
+            label="자산 MDD"
+            value={formatPct(capital.capital_max_drawdown)}
+            valueClass={styles.cardValueNegative}
+          />
+        </div>
+      ) : null}
       {equityCurve && equityCurve.length > 0 ? (
         <EquityCurveChart points={equityCurve} />
+      ) : null}
+      {capitalCurve && capitalCurve.length > 0 ? (
+        <CapitalCurveChart points={capitalCurve} />
       ) : null}
     </div>
   );
@@ -117,9 +194,9 @@ function dateToTime(d: string): UTCTimestamp {
  * 백엔드가 날짜당 1포인트를 보장하지만, 잘못된 날짜(NaN time)나 비정렬·중복이
  * 들어와도 차트가(나아가 앱 전체가) 죽지 않도록 방어한다.
  */
-function toChartSeries(
-  points: EquityPoint[],
-  value: (p: EquityPoint) => number,
+function toChartSeries<T extends { date: string }>(
+  points: T[],
+  value: (p: T) => number,
 ): { time: UTCTimestamp; value: number }[] {
   const byTime = new Map<number, number>();
   for (const p of points) {
@@ -187,6 +264,61 @@ function EquityCurveChart({ points }: { points: EquityPoint[] }) {
   return (
     <div className={styles.chartWrap}>
       <div className={styles.chartTitle}>Equity Curve</div>
+      <div ref={containerRef} className={styles.chart} />
+    </div>
+  );
+}
+
+function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const chart = createChart(container, {
+      autoSize: true,
+      layout: { background: { color: "#ffffff" }, textColor: "#1a1a1a" },
+      grid: {
+        vertLines: { color: "#f0f0f2" },
+        horzLines: { color: "#f0f0f2" },
+      },
+      rightPriceScale: { borderColor: "#e5e5e7" },
+      timeScale: { borderColor: "#e5e5e7", timeVisible: false },
+    });
+    chartRef.current = chart;
+
+    const equityLine = chart.addSeries(LineSeries, {
+      color: "#2e7d32",
+      lineWidth: 2,
+      title: "자산(₩)",
+    });
+    equityLine.setData(toChartSeries(points, (p) => p.equity));
+
+    const ddArea = chart.addSeries(
+      AreaSeries,
+      {
+        topColor: "rgba(211, 47, 47, 0.3)",
+        bottomColor: "rgba(211, 47, 47, 0.05)",
+        lineColor: "#d32f2f",
+        lineWidth: 1,
+        title: "Drawdown",
+        priceFormat: { type: "percent" },
+      },
+      1,
+    );
+    ddArea.setData(toChartSeries(points, (p) => p.drawdown * 100));
+
+    chart.timeScale().fitContent();
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, [points]);
+
+  return (
+    <div className={styles.chartWrap}>
+      <div className={styles.chartTitle}>자산 곡선 (₩, 일별 평가)</div>
       <div ref={containerRef} className={styles.chart} />
     </div>
   );

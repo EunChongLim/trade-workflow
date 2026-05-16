@@ -7,6 +7,7 @@ import type { PipelineResult } from "./types";
 const HIDDEN_TABLE_COLUMNS = new Set([
   "metrics",
   "equity_curve",
+  "capital_curve",
   "ohlcv",
   "card",
 ]);
