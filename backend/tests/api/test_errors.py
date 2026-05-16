@@ -50,7 +50,7 @@ class _NoOpDataSource(DataSource):
 
 class _FailingDataSource(DataSource):
     def get_kospi200(self, reference_date: date | None = None) -> pd.DataFrame:
-        raise DataSourceError(source="pykrx", query="get_kospi200")
+        raise DataSourceError(source="kis", query="get_kospi200")
 
     def get_ohlcv(
         self, tickers: list[str], start: date, end: date
@@ -108,7 +108,7 @@ def test_data_source_error_returns_502(client):
     }
     response = client.post("/pipeline/run", json=payload)
     assert response.status_code == 502
-    assert "pykrx" in response.json()["detail"]
+    assert "kis" in response.json()["detail"]
 
 
 def test_node_execution_error_returns_500(client):

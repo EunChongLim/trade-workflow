@@ -233,3 +233,46 @@ def test_node_is_registered_in_library():
     from swing_trader.nodes.library import ALL_LIBRARY_NODES
 
     assert CandleChartOutputNode in ALL_LIBRARY_NODES
+
+
+def test_cancels_mid_ticker_loop_via_unified_sink_channel():
+    """ticker 루프가 sink의 cancel_event로 중단된다 (context.cancel_event
+    미설정 — 단일 채널 통일 검증). 부분 fetch 후 즉시 중단."""
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cancel = threading.Event()
+    dates = ["2025-01-02", "2025-01-03", "2025-01-06"]
+    bdays = [pd.Timestamp(d).date() for d in dates]
+    ohlcv = pd.concat(
+        [
+            _ohlcv_rows("005930", dates, [100, 101, 102]),
+            _ohlcv_rows("000660", dates, [200, 201, 202]),
+        ],
+        ignore_index=True,
+    )
+
+    class _CancellingDS(_FakeDataSource):
+        def get_ohlcv(self, tickers, start, end):
+            cancel.set()  # 첫 ticker fetch 후 중단 신호
+            return super().get_ohlcv(tickers, start, end)
+
+    ds = _CancellingDS(ohlcv=ohlcv, business_days=bdays)
+    df_in = pd.DataFrame(
+        [{"ticker": "005930", "name": "삼성"}, {"ticker": "000660", "name": "하이닉스"}]
+    )
+    node = CandleChartOutputNode(CandleChartParams(period_days=3, ma_periods=[]))
+    # context.cancel_event는 None — 통일된 sink 채널만으로 중단돼야 함
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 6))
+
+    prev = set_sink("cc", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(PipelineCancelledError, match="candle_chart ticker="):
+            node.run([df_in], ctx)
+    finally:
+        restore_sink(prev)
+
+    # 첫 ticker만 fetch (두 번째 루프 상단에서 중단)
+    assert len(ds.ohlcv_calls) == 1

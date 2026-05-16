@@ -620,6 +620,64 @@ def test_run_with_progress_emits_error_event_on_node_failure():
     assert "boom" in last.get("message", "")
 
 
+class CancelMidLoopScore(ScoreNode):
+    """run 중 report_progress 루프를 도는 노드 — DataSource 종목 루프를 모사.
+
+    _execute_node가 sink에 context.cancel_event를 묶으면, report_progress가
+    이미 있는 이 루프는 호출부 추가 없이 PipelineCancelledError로 중단된다.
+    """
+
+    type_name = "cancel_mid_loop_score"
+    display_name = "CancelMidLoop"
+    Params = ParamsBase
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        from swing_trader.nodes.progress import report_progress
+
+        for i in range(1, 1001):
+            report_progress(i, 1000, label="종목")
+        return df.copy()
+
+
+def test_node_loop_cancelled_via_sink_bound_cancel_event():
+    """노드 ds 루프(report_progress)가 context.cancel_event로 즉시 중단되고
+    그 노드의 cancelled 이벤트가 발행된다 — 노드 간 게이트가 아닌 루프 내부."""
+    _register_basic_dummies()
+    register_node(CancelMidLoopScore)
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="loop", type="cancel_mid_loop_score"),
+        ],
+        edges=[EdgeSpec(source="src", target="loop")],
+    )
+    cancel_event = threading.Event()
+    events: list[dict] = []
+
+    def cb(e: dict) -> None:
+        events.append(e)
+        # loop 노드의 첫 node_progress가 보이면 즉시 cancel
+        if e["type"] == "node_progress" and e["node_id"] == "loop":
+            cancel_event.set()
+
+    with pytest.raises(PipelineCancelledError):
+        Pipeline(spec).run_with_progress(
+            progress_callback=cb, cancel_event=cancel_event
+        )
+
+    # loop 노드는 started 후 cancelled (finished 아님)
+    loop_types = [e["type"] for e in events if e.get("node_id") == "loop"]
+    assert "started" in loop_types
+    assert "cancelled" in loop_types
+    assert "finished" not in loop_types
+    # 루프가 1000회 다 돌기 전에 중단 — node_progress가 일부만
+    np_done = [
+        e["done"] for e in events
+        if e["type"] == "node_progress" and e["node_id"] == "loop"
+    ]
+    assert np_done and max(np_done) < 1000
+
+
 def test_run_with_progress_respects_cancel_event_between_nodes():
     """cancel_event가 set되면 다음 노드 실행 전 멈추고 PipelineCancelledError 발생."""
     _register_basic_dummies()

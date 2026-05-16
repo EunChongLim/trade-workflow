@@ -15,6 +15,7 @@ from pydantic import Field, field_validator
 
 from ..base import ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
+from ..progress import raise_if_cancelled
 
 _ALLOWED_GROUPS = ("price", "fundamental", "indicators", "demand")
 # 52주 ≈ 252 영업일. high/low 윈도우.
@@ -134,7 +135,7 @@ class StockDetailCardOutputNode(OutputNode):
 
         card_by_ticker: dict[str, dict] = {}
         for ticker in tickers:
-            context.check_cancelled(where=f"stock_detail_card ticker={ticker}")
+            raise_if_cancelled(where=f"stock_detail_card ticker={ticker}")
             series = ds.get_ohlcv([ticker], ohlcv_start, ref)
             if len(series) > 0:
                 series = series.copy()

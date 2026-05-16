@@ -221,8 +221,10 @@ class Pipeline:
         emit({"type": "started", "node_id": nid, "node_type": node.type_name})
         # 이 워커 스레드에 진행 sink 바인딩 — DataSource 종목 루프가
         # report_progress로 node_progress 이벤트를 이 노드에 귀속해 발행.
+        # cancel_event를 함께 실어 깊은 호출부(report_progress /
+        # raise_if_cancelled)가 단일 채널로 협력적 중단된다.
         # prev 복원으로 메타 노드 sub-pipeline 중첩도 안전.
-        prev_sink = set_sink(nid, emit)
+        prev_sink = set_sink(nid, emit, cancel_event=context.cancel_event)
         try:
             if isinstance(node, MetaNode):
                 sub_spec = self._extract_sub_spec(nid)

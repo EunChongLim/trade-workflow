@@ -263,6 +263,57 @@ def test_registered_in_library():
     assert StockDetailCardOutputNode in ALL_LIBRARY_NODES
 
 
+def test_cancels_mid_ticker_loop_via_unified_sink_channel():
+    """ticker 루프가 sink의 cancel_event로 중단된다 (context.cancel_event
+    미설정 — 단일 채널 통일 검증)."""
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cancel = threading.Event()
+    dates = ["2026-05-12", "2026-05-13", "2026-05-14", "2026-05-15", "2026-05-16"]
+    bdays = [date.fromisoformat(d) for d in dates]
+    ohlcv = pd.concat(
+        [
+            _ohlcv("005930", dates, [100, 110, 120, 130, 140]),
+            _ohlcv("000660", dates, [200, 190, 180, 170, 160]),
+        ],
+        ignore_index=True,
+    )
+
+    class _CancellingDS(_FakeDataSource):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.ohlcv_calls = 0
+
+        def get_ohlcv(self, tickers, start, end):
+            self.ohlcv_calls += 1
+            cancel.set()
+            return super().get_ohlcv(tickers, start, end)
+
+    ds = _CancellingDS(ohlcv=ohlcv, business_days=bdays)
+    df_in = pd.DataFrame(
+        [
+            {"ticker": "005930", "name": "삼성"},
+            {"ticker": "000660", "name": "하이닉스"},
+        ]
+    )
+    node = StockDetailCardOutputNode(StockDetailCardParams(metrics=["price"]))
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2026, 5, 16))
+
+    prev = set_sink("sd", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(
+            PipelineCancelledError, match="stock_detail_card ticker="
+        ):
+            node.run([df_in], ctx)
+    finally:
+        restore_sink(prev)
+
+    assert ds.ohlcv_calls == 1  # 첫 ticker만 fetch 후 중단
+
+
 def test_metadata():
     assert StockDetailCardOutputNode.type_name == "stock_detail_card"
     assert StockDetailCardOutputNode.category == NodeCategory.OUTPUT

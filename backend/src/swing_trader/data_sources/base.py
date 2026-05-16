@@ -11,9 +11,9 @@ _LISTING_LOOKBACK_START = date(1990, 1, 1)
 class DataSource(ABC):
     """노드가 한국 주식 데이터를 가져올 때 통과하는 추상 seam.
 
-    Phase 1 구현체는 ``PyKrxDataSource`` (pykrx + 메모리 캐시). Phase 2 실거래
-    는 KIS Developers 기반 구현체로 교체된다. 모든 메서드는 노드 데이터 모델과
-    호환되는 DataFrame을 반환한다.
+    구현체는 ``KisDataSource`` (KIS Open API, ADR 0004) 하나이며
+    ``CachedDataSource``가 디스크 캐시로 감싼다. 모든 메서드는 노드 데이터
+    모델과 호환되는 DataFrame을 반환한다.
 
     ``reference_date``는 "기준 시점" — Live 모드는 ``None``(최신), Backtest 모드
     는 과거 시점을 명시한다. MVP 0에서는 ``None`` 경로만 사용한다.
@@ -79,7 +79,7 @@ class DataSource(ABC):
     ) -> pd.DataFrame:
         """N개 종목의 상장일(IPO) 근사를 반환. 컬럼: ``ticker``, ``listing_date``.
 
-        구현체별 정식 상장일 endpoint가 없으므로(예: pykrx) **기본 구현은
+        정식 상장일 전용 조회가 없을 수 있으므로 **기본 구현은
         ``get_ohlcv``로 위임** — 충분히 이른 시점부터의 첫 거래일을 상장일로
         근사한다. 모든 어댑터가 ``get_ohlcv``만 구현하면 자동 동작하는 deep
         module이며, 정식 endpoint가 있는 어댑터는 이 메서드를 override한다.

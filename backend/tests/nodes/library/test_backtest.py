@@ -1162,3 +1162,56 @@ def test_no_initial_capital_means_zero_capital_fields():
         "total_return", "max_drawdown", "win_rate", "sharpe_ratio",
         "trade_count", "avg_return", "avg_hold_days",
     }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 협력적 중단 — 단일 채널(스레드-로컬 sink). context.check_cancelled가
+# 아니라 _execute_node가 묶는 sink의 cancel_event로 중단된다.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_backtest_cancels_mid_loop_via_unified_sink_channel():
+    """시점 순회 루프가 sink의 cancel_event로 중단된다 (context.cancel_event
+    미설정 — 새 단일 채널 통일 검증). sub_runner 1회 호출 후 부분 중단."""
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cancel = threading.Event()
+
+    class _CancellingSubRunner:
+        def __init__(self) -> None:
+            self.calls: list[date] = []
+
+        def run_at(self, reference_time):
+            from swing_trader.nodes import PipelineResult
+
+            self.calls.append(reference_time)
+            cancel.set()  # 첫 발굴 후 중단 신호
+            return PipelineResult(node_results={"t": []}, terminal_node_ids=["t"])
+
+    business_days = [
+        date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6),
+        date(2025, 1, 7), date(2025, 1, 8),
+    ]
+    ds = _FakeDataSource(business_days=business_days)
+    sub_runner = _CancellingSubRunner()
+    params = BacktestParams(
+        start_date=date(2025, 1, 2),
+        end_date=date(2025, 1, 8),
+        max_positions=1,
+        hold_days=2,
+    )
+    # context.cancel_event는 일부러 None — 통일된 sink 채널만으로 중단돼야 함
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+
+    prev = set_sink("bt", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(PipelineCancelledError, match="backtest day="):
+            BacktestNode(params).run_meta(sub_runner, ctx)
+    finally:
+        restore_sink(prev)
+
+    # 첫 visit day에서 run_at 1회 → 다음 영업일 루프 상단에서 중단 (부분 진행)
+    assert len(sub_runner.calls) == 1

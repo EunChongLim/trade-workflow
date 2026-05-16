@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.data_sources.cached import CachedDataSource
@@ -279,3 +280,138 @@ def test_concurrent_same_ticker_fetch_is_thread_safe(tmp_path: Path):
     # 캐시 파일 자체도 유효 (재구성 가능)
     again = cached.get_ohlcv(["005930"], start, end)
     assert len(again) == 3
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 협력적 취소 — 실제 운영 래퍼 CachedDataSource(KisDataSource()) (ADR 0004)
+# (보고된 버그: 전체→거래량급증 OHLCV …에서 멈춤 + 중지 무반응)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _kis_ohlcv_body():
+    return {
+        "rt_cd": "0",
+        "output1": {},
+        "output2": [
+            {
+                "stck_bsop_date": "20260501",
+                "stck_oprc": "1", "stck_hgpr": "1",
+                "stck_lwpr": "1", "stck_clpr": "1", "acml_vol": "1",
+            }
+        ],
+    }
+
+
+class _FakeKisClient:
+    """KIS REST .get를 흉내. ticker별 호출 기록 + 훅(중지/에러 주입)."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+        self.hook = None
+
+    def get(self, path, tr_id, params):
+        tk = params["FID_INPUT_ISCD"]
+        self.calls.append(tk)
+        if self.hook is not None:
+            self.hook(tk, len(self.calls))
+        return _kis_ohlcv_body()
+
+
+def _kis(client, cache_dir):
+    from swing_trader.data_sources.kis.source import KisDataSource
+
+    return CachedDataSource(KisDataSource(client, cache_dir=None), cache_dir)
+
+
+def test_cancel_propagates_through_cached_kis_mid_loop(tmp_path):
+    """운영 경로(CachedDataSource→KisDataSource) 종목 루프 도중 cancel →
+    즉시 PipelineCancelledError, 부분 fetch."""
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cancel = threading.Event()
+    cl = _FakeKisClient()
+
+    def hook(tk, n):
+        if n == 5:
+            cancel.set()
+
+    cl.hook = hook
+    ds = _kis(cl, tmp_path)
+    tickers = [f"{i:06d}" for i in range(50)]
+
+    prev = set_sink("vs", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(PipelineCancelledError):
+            ds.get_ohlcv(tickers, date(2026, 5, 1), date(2026, 5, 1))
+    finally:
+        restore_sink(prev)
+    assert len(cl.calls) < 50  # 전체 다 돌기 전 중단
+
+
+def test_fetch_error_during_active_cancel_is_cancelled_not_error(tmp_path):
+    """중지 누른 상태에서 종목 fetch가 (타임아웃 등으로) 에러나면 fatal
+    DataSourceError가 아니라 PipelineCancelledError로 — 사용자 의도(중지)
+    가 우선. 보고된 '느린/행 fetch 중 중지' 시나리오의 핵심."""
+    import threading
+
+    from swing_trader.data_sources.errors import DataSourceError
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cancel = threading.Event()
+    cl = _FakeKisClient()
+
+    def hook(tk, n):
+        if tk == "000003":
+            cancel.set()  # 사용자가 이 시점에 중지 누름
+            raise RuntimeError("KIS read timeout")  # 10s 타임아웃 모사
+
+    cl.hook = hook
+    ds = _kis(cl, tmp_path)
+    tickers = [f"{i:06d}" for i in range(10)]
+
+    prev = set_sink("vs", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(PipelineCancelledError):
+            ds.get_ohlcv(tickers, date(2026, 5, 1), date(2026, 5, 1))
+        # cancel 미설정 상태의 일반 fetch 에러는 여전히 DataSourceError
+        cancel.clear()
+        cl2 = _FakeKisClient()
+
+        def boom(tk, n):
+            raise RuntimeError("KIS down")
+
+        cl2.hook = boom
+        with pytest.raises(DataSourceError):
+            _kis(cl2, tmp_path / "b").get_ohlcv(
+                ["000099"], date(2026, 5, 1), date(2026, 5, 1)
+            )
+    finally:
+        restore_sink(prev)
+
+
+def test_cached_io_lock_loops_honor_cancel(tmp_path):
+    """CachedDataSource의 _io_lock 캐시-read 루프도 취소를 존중 — 캐시가
+    웜이라 base fetch가 없어도 중지가 먹어야 한다."""
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    cl = _FakeKisClient()
+    ds = _kis(cl, tmp_path)
+    tickers = [f"{i:06d}" for i in range(40)]
+    start = end = date(2026, 5, 1)
+    ds.get_ohlcv(tickers, start, end)  # 캐시 워밍 (parquet 기록)
+
+    cancel = threading.Event()
+    cancel.set()  # 재호출 전 이미 중지 상태
+    prev = set_sink("vs", lambda e: None, cancel_event=cancel, min_interval=0.0)
+    try:
+        with pytest.raises(PipelineCancelledError):
+            ds.get_ohlcv(tickers, start, end)  # 전부 캐시 hit → read 루프만
+    finally:
+        restore_sink(prev)

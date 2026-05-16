@@ -24,6 +24,7 @@ from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
+from ..progress import raise_if_cancelled
 
 EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
 ExitReason = Literal["time", "stop_loss", "take_profit", "end_of_data"]
@@ -289,8 +290,8 @@ class BacktestNode(MetaNode):
             )
 
         for d in business_days:
-            # 협력적 중단 체크 — 매 영업일마다
-            context.check_cancelled(where=f"backtest day={d.isoformat()}")
+            # 협력적 중단 체크 — 매 영업일마다 (단일 sink 채널)
+            raise_if_cancelled(where=f"backtest day={d.isoformat()}")
 
             # (A) 진입 처리 — 어제 발굴된 후보 중 entry_day == 오늘인 것 진입
             remaining_pending: list[_PendingEntry] = []

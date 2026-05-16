@@ -140,7 +140,7 @@ Backtest 노드와 Trade 노드는 동일한 매매 규칙 파라미터 구조(�
 
 - ~~**노드 결과 관찰 모델**~~: ✅ 모든 노드에 중간 결과 미리보기 (n8n/AlphaForge 스타일). 노드 클릭 시 그 시점 DataFrame을 표/카드로 즉시 표시. **메타 노드(Backtest) 예외**: 명시적 "실행" 버튼으로만 동작, 결과는 캐시.
 - ~~**AND/OR 표현 방식**~~: ✅ 단일 Combine 노드 + `mode` 파라미터. 미래 확장성 고려 (DIFFERENCE/XOR 등 추가 가능).
-- ~~**데이터 소스**~~: ✅ Phase 1은 pykrx + FinanceDataReader (무료, 전날 마감 기준). Phase 2 실거래는 KIS Developers(한국투자증권) — 사용자가 모의투자 계좌 보유. 데이터 소스 추상화 레이어로 환경별 구현체 교체 가능하게 설계.
+- ~~**데이터 소스**~~: ✅ **KIS Open API(한국투자증권) 단독.** pykrx/FinanceDataReader 폐기 — 미공식 공개 엔드포인트 스크래핑이라 전체시장 스캔 시 rate-limit에 차단됨(근본 원인 확정). `DataSource` 추상화 레이어로 KIS 어댑터 1개로 교체. **자격증명 분리(안전 원칙)**: Phase 1 데이터/조회는 **실전(live) 데이터 키 전용** — 주문 API를 일절 호출하지 않으므로 금전 리스크 0. **모의(mock) 키는 Phase 1 어디에도 쓰지 않는다 — 그 보존 가치는 오직 Phase 2 실거래 검증(미검증 전략이 실전 키로 오발주되는 사고 방지)**. Phase 2 Trade 노드는 모의/실전 키를 명시적·가드된 선택으로만 사용. (상세·트레이드오프는 ADR 0004)
 - ~~**기술 스택**~~: ✅ 로컬 웹 앱. 백엔드 Python + FastAPI, 프론트엔드 React + TypeScript + React Flow, 캐시 SQLite + Parquet, 백테스트 엔진 자체 구현(pandas 기반). 사용자가 `python main.py`로 실행 후 브라우저로 localhost 접속.
 
 ### 구현 직전 결정으로 미루는 항목
@@ -148,7 +148,6 @@ Backtest 노드와 Trade 노드는 동일한 매매 규칙 파라미터 구조(�
 - **백테스트 출력 상세 스펙**: 결과 메트릭 컬럼 정의, 거래내역 형식, UI 카드 디자인 등 — 도메인 모델은 결정됨, 세부 스펙은 구현 단계.
 - **AND/OR 표현 방식**: Combine 카테고리 디자인 (별도 병합 노드 vs 입력 포트 옵션) — 추후 결정
 - **백테스트 출력 상세 스펙**: 결과 메트릭 컬럼 정의, 거래내역 형식 등 — 구현 직전 스펙 정의 단계
-- **데이터 소스**: pykrx / FinanceDataReader / KIS API / 키움 API 등 선택 — 도메인 그릴링 마무리 후
 - **기술 스택**: 백엔드 언어, 프론트 노드 UI 라이브러리 등 — 가장 마지막 결정
 
 ## Example dialogue

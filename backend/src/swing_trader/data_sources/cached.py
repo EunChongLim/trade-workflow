@@ -100,12 +100,18 @@ class CachedDataSource(DataSource):
         sidecar JSON의 ``fetched_start``/``fetched_end`` 메타 사용 — 영업일 데이터에 빈
         날이 있어도 정확한 범위 커버 검증 가능.
         """
+        # 지연 import — data_sources→nodes 임포트 순환 회피
+        from ..nodes.progress import raise_if_cancelled
+
         frames: list[pd.DataFrame] = []
         missing: list[str] = []
 
-        # 캐시 슬라이스 읽기 — 파일/메타 IO라 잠금 (write와 상호배제)
+        # 캐시 슬라이스 읽기 — 파일/메타 IO라 잠금 (write와 상호배제).
+        # ~950종목 read가 느릴 때 진행/취소 없는 비취소 구간이 되지 않도록
+        # 매 종목 취소 체크 (is_set()은 극히 저렴; raise 시 with가 잠금 해제).
         with self._io_lock:
             for ticker in tickers:
+                raise_if_cancelled()
                 path = dir_ / f"{ticker}.parquet"
                 cached = self._read_cache_slice(path, start, end)
                 if cached is not None:
@@ -123,6 +129,7 @@ class CachedDataSource(DataSource):
             # 중복 fetch가 나도 _merge_into_cache의 drop_duplicates로 멱등.
             with self._io_lock:
                 for ticker in missing:
+                    raise_if_cancelled()
                     ticker_data = (
                         new_data[new_data["ticker"] == ticker]
                         if len(new_data) > 0

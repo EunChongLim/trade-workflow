@@ -15,6 +15,7 @@ from pydantic import Field, field_validator
 
 from ..base import ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
+from ..progress import raise_if_cancelled
 
 
 class CandleChartParams(ParamsBase):
@@ -94,7 +95,7 @@ class CandleChartOutputNode(OutputNode):
         # 캐시 hit을 보장하므로 묶음 호출 대비 추가 비용은 거의 없음.
         series_by_ticker: dict[str, list[dict]] = {}
         for ticker in tickers:
-            context.check_cancelled(where=f"candle_chart ticker={ticker}")
+            raise_if_cancelled(where=f"candle_chart ticker={ticker}")
             ohlcv = ds.get_ohlcv([ticker], fetch_actual_start, ref)
             if len(ohlcv) > 0:
                 ohlcv = ohlcv.copy()
