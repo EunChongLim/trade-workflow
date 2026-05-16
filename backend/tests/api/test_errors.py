@@ -41,6 +41,11 @@ class _NoOpDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
         raise NotImplementedError
 
@@ -67,6 +72,11 @@ class _FailingDataSource(DataSource):
         raise NotImplementedError
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover

@@ -52,6 +52,9 @@ class _FakeOhlcvDataSource(DataSource):
     def get_ticker_names(self, tickers):  # pragma: no cover
         raise NotImplementedError
 
+    def get_market_cap_size(self, tickers):  # pragma: no cover
+        raise NotImplementedError
+
     def get_all_tickers(self, include_kosdaq, reference_date=None):  # pragma: no cover
         raise NotImplementedError
 

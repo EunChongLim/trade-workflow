@@ -53,6 +53,15 @@ class DataSource(ABC):
         """
 
     @abstractmethod
+    def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
+        """N개 ticker의 KRX 시가총액 규모를 반환. 컬럼: ``ticker``, ``cap_size``.
+
+        ``cap_size`` ∈ {``"large"``, ``"mid"``, ``"small"``, ``""``(미분류)}.
+        분류는 종목 마스터에 내장돼 시점 비의존(외부 시세 호출 없음). 마스터에
+        없는 ticker는 결과에서 제외 (``get_ticker_names`` 누락 규약과 동일).
+        """
+
+    @abstractmethod
     def get_all_tickers(
         self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:

@@ -50,6 +50,11 @@ class _FakeDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_all_tickers(
         self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:  # pragma: no cover

@@ -53,6 +53,9 @@ class _OhlcvOnlyDataSource(DataSource):
     def get_ticker_names(self, tickers):
         raise NotImplementedError
 
+    def get_market_cap_size(self, tickers):
+        raise NotImplementedError
+
     def get_all_tickers(self, include_kosdaq, reference_date=None):
         raise NotImplementedError
 

@@ -76,6 +76,13 @@ class _FakeDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
+        sizes = {"005930": "large", "000660": "small"}
+        rows = [
+            {"ticker": t, "cap_size": sizes[t]} for t in tickers if t in sizes
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "cap_size"])
+
     def get_business_days(self, start: date, end: date) -> list[date]:
         all_days = sorted({pd.Timestamp(d).date() for d in self.OHLCV["date"]})
         return [d for d in all_days if start <= d <= end]
@@ -106,6 +113,36 @@ def test_mvp0_three_node_pipeline_returns_breakout_only():
 
     tickers = [row["ticker"] for row in result.node_results["out"]]
     assert tickers == ["005930"]
+    assert result.terminal_node_ids == ["out"]
+
+
+def test_all_market_to_size_filter_recipe_keeps_large_only():
+    """KOSPI200 대체 레시피 E2E: 전체시장 → 시가총액 규모(large) → 결과.
+    (ADR 0004 2026-05-17 재개정 — KIS 벌크 top-N 불가, .mst 규모 분류 사용)"""
+    register_all_nodes()
+
+    spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="all_market_source"),
+            NodeSpec(
+                id="flt",
+                type="market_cap_size_filter",
+                params={"sizes": ["large"]},
+            ),
+            NodeSpec(id="out", type="result_list"),
+        ],
+        edges=[
+            EdgeSpec(source="src", target="flt"),
+            EdgeSpec(source="flt", target="out"),
+        ],
+    )
+    context = ExecutionContext(
+        data_source=_FakeDataSource(), reference_time=date(2026, 5, 14)
+    )
+    result = Pipeline(spec).run(context)
+
+    # 005930=large 통과, 000660=small 탈락
+    assert [r["ticker"] for r in result.node_results["out"]] == ["005930"]
     assert result.terminal_node_ids == ["out"]
 
 
@@ -153,6 +190,11 @@ class _BacktestFakeDataSource(DataSource):
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
         return self.LISTING[self.LISTING["ticker"].isin(tickers)].copy()
+
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
 
     def get_business_days(self, start: date, end: date) -> list[date]:
         days = [pd.Timestamp(d).date() for d in self.DATES]

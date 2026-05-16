@@ -37,6 +37,11 @@ class _FakeDataSource(DataSource):
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
         raise NotImplementedError
 
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_business_days(self, start: date, end: date) -> list[date]:  # pragma: no cover
         raise NotImplementedError
 
@@ -166,6 +171,9 @@ class _BacktestWsDataSource(DataSource):
             [{"ticker": t, "name": "삼성전자"} for t in tickers if t == "005930"],
             columns=["ticker", "name"],
         )
+
+    def get_market_cap_size(self, tickers):  # pragma: no cover
+        raise NotImplementedError
 
     def get_all_tickers(self, include_kosdaq, reference_date=None):  # pragma: no cover
         raise NotImplementedError

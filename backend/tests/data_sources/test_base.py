@@ -52,6 +52,11 @@ def test_complete_subclass_can_be_instantiated_and_called():
         def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:  # pragma: no cover
             raise NotImplementedError
 
+        def get_market_cap_size(
+            self, tickers: list[str]
+        ) -> pd.DataFrame:  # pragma: no cover
+            raise NotImplementedError
+
         def get_all_tickers(
             self, include_kosdaq: bool, reference_date: date | None = None
         ) -> pd.DataFrame:  # pragma: no cover
@@ -85,6 +90,9 @@ def test_incomplete_subclass_without_business_days_cannot_be_instantiated():
             return pd.DataFrame()
 
         def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
+            return pd.DataFrame()
+
+        def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
             return pd.DataFrame()
 
         def get_all_tickers(

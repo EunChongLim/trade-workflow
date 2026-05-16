@@ -45,9 +45,36 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 **새 결정**:
 
 1. **`get_kospi200`(DataSource ABC/KIS/Cached) · `KOSPI200SourceNode` · pykrx 의존성을 코드베이스에서 완전 제거**한다. 본 ADR 본문 결정 1의 "pykrx 완전 폐기"가 *예외 없이* 문자 그대로 달성된다 — 스크래핑 취약성 클래스가 코드베이스에서 0이 된다.
-2. **KOSPI200은 도구의 primitive가 아니라 노드 레시피**다: `전체 시장`(`AllMarketSourceNode`, KOSPI = .mst group `S` ≈924) Source → 새 **`시가총액 상위 N` Filter**(`top_n` 기본 200). 백엔드 로직 없이 사용자가 노드 2개로 조합. 결과 컬럼(ticker/name)은 옛 `get_kospi200`과 동형.
+2. **KOSPI200은 도구의 primitive가 아니라 노드 레시피**다: `전체 시장`(`AllMarketSourceNode`, KOSPI = .mst group `S` ≈924) Source → 새 **`시가총액 상위 N` Filter**(`top_n` 기본 200). 백엔드 로직 없이 사용자가 노드 2개로 조합. 결과 컬럼(ticker/name)은 옛 `get_kospi200`과 동형. ⚠️ **아래 결정 2~4(`시가총액 상위 N` via `get_market_cap`)는 동일자 "재개정" 절로 다시 대체됨 — 그 절이 권위 출처. 이 문단은 이력 보존용.**
 3. **새 `시가총액 상위 N` Filter 계약**: 입력 종목의 `get_market_cap`을 조회해 시총 내림차순 정렬 후 상위 `top_n` 통과. 기존 `시가총액 범위` 필터와 동일 패턴 — **컬럼 미추가**(Filter invariant 준수), 시총 없는 종목 skip, 동점은 ticker 오름차순으로 결정적 절단.
 4. **Look-ahead 캐비엇 (수용·문서화)**: KIS `get_market_cap`은 현재 스냅샷만 제공(과거 시총 없음 — 본 ADR 본문 함의에서 이미 확정). 따라서 Backtest 모드에서 `시가총액 상위 N`을 KOSPI200 대용으로 쓰면 과거 시점도 *오늘 시총*으로 순위를 매겨 look-ahead·생존편향이 발생한다. 이는 **노드가 look-ahead를 위반하도록 설계된 것이 아니라 데이터소스 능력 갭**이며, 본 ADR이 이미 수용한 `get_market_cap`/`시가총액 범위` 필터의 동일 한계와 일관된다(거부·경고 없이 수용). **Live 발굴은 정확**. 이 캐비엇은 노드 docstring과 본 절에 명시한다 — CONTEXT.md "Look-ahead 절대 원칙"은 노드 구현 규율을 말하며, 데이터소스가 과거 시총을 못 주는 것은 그 규율 위반이 아니라 명시된 한계로 처리한다.
 5. **죽은 `is_kospi200` .mst 필드 제거**: 본 ADR이 "부정확(KOSPI 'S' 924 중 ~785에 값)"으로 문서화한 `MasterRow.is_kospi200`은 어떤 노드도 쓰지 않는다(옛 `get_kospi200`은 pykrx 사용). 알려진-오류 필드를 남기지 않도록 dataclass·파싱·`.mst` 캐시 JSON 스키마에서 제거한다(.mst 캐시 schema 1회 변경 → 다음 실행 시 재다운로드).
 
 **거부한 대안**: ① pykrx 재시도/대기 — 동일 취약성 클래스라 근본 미해결(사용자도 거부). ② `KOSPI200SourceNode`를 내부적으로 전체시장+시총상위200으로 재구현한 deprecated 별칭 — "백엔드 로직 없이 노드로" 원칙과 배치되고 근사를 정확 KOSPI200처럼 숨겨 사용자 오해 유발. ③ 백테스트 모드에서 `시가총액 상위 N` 실행 거부 — 동일 한계의 기존 `시가총액 범위` 필터(거부 안 함)와 비일관이고 KOSPI200 백테스트 자체가 불가능해짐.
+
+## 재개정 — 2026-05-17 (동일자): `시가총액 상위 N`(get_market_cap) 폐기, `.mst` 시총규모 필터로 대체
+
+**상태**: 바로 위 "개정" 절의 **결정 2·3·4를 대체(supersede)**한다(결정 1=pykrx 완전 제거, 5=is_kospi200 제거는 유효). KIS 단독·자격증명 분리 등 본 ADR 본문도 그대로 유효.
+
+**철회 근거 — 라이브에서 실현 불가 판명**: `시가총액 상위 N`은 입력 종목 전체의 `get_market_cap`(KIS `inquire-price`, **종목당 1콜**)을 호출한다. `전체 시장`(KOSPI ≈924)과 조합한 KOSPI200 근사 레시피를 실행하자 ~274번째 호출에서 KIS가 **`EGW00201`(초당 거래건수 초과, HTTP 500)** 반환, 클라이언트 무재시도로 노드 abort. KIS 스펙 확인 결과 시총 벌크는 `ranking/market-cap`(FHPST01740000) 하나뿐인데 **최대 30건·페이징 불가**(순위 API 전부 동일). 즉 KIS로 top-200 시총을 효율적으로 얻을 방법이 **근본적으로 없다**. 그릴링이 이를 못 잡은 이유: 단위 테스트가 fake DataSource를 써서 `get_market_cap`×924의 **실현 가능성/비용**이 아니라 look-ahead만 검증했다(교훈: 데이터소스 호출량이 큰 노드는 라이브 비용을 설계 시 반드시 검증).
+
+**새 결정**:
+
+1. **`시가총액 상위 N`(`MarketCapTopNFilterNode`)·`top_n`·per-ticker `get_market_cap` 경로를 폐기.** KOSPI200/대형주 유니버스는 **KIS `.mst` 마스터에 내장된 KRX 시가총액 규모 분류**로 대체한다(API 호출 0, 레이트 한도 없음, pykrx 없음, 본 ADR anti-scraping 철학과 일관).
+2. **`.mst` part2[3] 시총규모 코드 파싱**: `1`→`large`(KOSPI 실측 99) / `2`→`mid`(194) / `3`→`small`(513) / `0`·공백→`""`(미분류 112). `MasterRow.cap_size` 추가(.mst 캐시 스키마 v2→v3, 파일명 bump로 재다운로드). KOSDAQ도 동일 오프셋 가정.
+3. **`DataSource.get_market_cap_size(tickers)→[ticker, cap_size]`** 추상 메서드 추가. KIS는 마스터에서 매핑(외부 호출 0), Cached는 passthrough. 마스터에 없는 ticker는 결과 제외(`get_ticker_names` 누락 규약과 동일).
+4. **새 `시가총액 규모` Filter(`MarketCapSizeFilterNode`, `market_cap_size_filter`)**: `sizes: list[Literal["large","mid","small"]]`(기본 `["large","mid"]`≈293≈KOSPI200 근사). cap_size ∈ sizes만 통과, 미분류/마스터 부재는 탈락, 컬럼 보존(Filter invariant). KOSPI200 근사 = `전체 시장` + 이 필터.
+5. **Look-ahead 캐비엇**: 규모 분류는 현재 KRX 기준(과거 시점 분류 아님)이나, 정밀 순위가 아닌 **안정적 구간 분류**라 백테스트 드리프트·영향이 정밀 시총 순위보다 작다. Live 정확. 노드 docstring·본 절 명시.
+
+**거부한 대안**: ① `ranking/market-cap`(30 하드캡) — KOSPI200(200) 불가, 초대형 30종목 한정이라 목표 미달. ② pykrx 벌크 시총 재도입 — 동일자 "pykrx 완전 폐기"를 또 역전 + 동일 스크래핑 취약성(get_kospi200처럼 throttle 가능). ③ per-ticker + 디스크캐시 + EGW00201 백오프 재시도 — 하루 첫 콜드 스캔이 수분·취약, 사용자가 레이트 한도 싸움을 명시 거부. (①~③은 사용자와 묶음 질문으로 합의해 ".mst 시총규모" 채택.)
+
+## 추가 — 2026-05-17: KIS 클라이언트 EGW00201 지수 backoff 재시도
+
+**맥락**: `시가총액 규모`(.mst)는 시총만 우회한다. **외국인/기관 순매수·거래대금 등 다른 per-ticker 노드**(`get_investor_net_buy` 등)는 전체시장(~924) 스캔 시 동일 `EGW00201`(초당 한도, HTTP 500)에 걸렸고, 클라이언트가 첫 비-200에서 즉시 abort했다(외국인/기관은 같은 `inquire-investor` 1콜이라 차이 없음 — 한쪽만 실패한 건 캐시/투입종목수 차이).
+
+**결정**: `KisClient.get`에 **지수 backoff 재시도**(기본 base 0.5s, ×2, cap 8s, 최대 5회) 추가. 이는 위 "거부한 대안 ③"과 모순이 아니다 — ③은 *market_cap*(parquet 캐시 없음 → 매 프로세스 콜드, 항상 느림) 해법으로서 거부한 것이고, 본 결정은 **parquet 캐시되는 per-ticker 메서드(investor/OHLCV)의 일반 회복력**이다(콜드 1회만 느리고 이후 웜). 재시도 대상 외 5xx·`rt_cd!=0`은 종전대로 즉시 `DataSourceError`(실에러 은폐 금지). backoff 직전 `raise_if_cancelled`로 협력적 중지 단일 채널 유지(긴 대기 중 중지 반응). 라이브 검증: 400종목 `get_investor_net_buy`가 EGW00201을 타고 넘어 32s 완주(이전엔 ~274콜에서 abort). market_cap은 여전히 `.mst` 규모 분류로 우회(per-ticker 미사용)가 원칙.
+
+**개정 (2026-05-17, 동일자 — 병렬 부하 검증으로 확장)**: 사용자 지시로 *전체시장 + 필터 병렬* 직접 검증하자, EGW00201만 잡는 재시도로는 부족함이 드러났다. **병렬(ThreadPool 4워커)에서는 `EGW00316`("조회 처리 중 오류 … 재 조회 수행 부탁드립니다" — KIS가 명시적으로 재시도 요청)와 `OPSQ1002`("SESSION FULL" — 동시 세션풀 초과)가 지배적**(13필터 병렬 시 5통과/9실패, 전부 이 둘). 따라서:
+- 재시도 대상을 transient 패밀리 `_RETRYABLE_MSG_CDS = {EGW00201, EGW00316, OPSQ1002}`로 확장(전부 HTTP 500 + JSON `msg_cd`).
+- backoff에 **jitter 가산**(기본 `[0, base)` 균등난수) — 병렬 워커가 동시 재시도해 다시 충돌(thundering herd)하는 것 방지.
+- **검증**: 사용자 지시대로 *1~2개씩만* 병렬 재검증(13 전체 병렬은 KIS 한도 초과 — 현실 사용 범위 아님). `box_breakout+n_day_high`, `market_cap_range+rsi_range` 등 2병렬 전체시장(924)이 이전 EGW00316/OPSQ1002 실패 경로를 타고 넘어 **완주**(market_cap_range 무캐시 924콜 74.7s 포함). **함의: 다수 per-ticker 필터를 13개씩 한꺼번에 전체시장 병렬하는 것은 지원 범위 밖**(KIS 동시성 한도) — 현실 워크플로는 소수 필터 조합. `_MAX_WORKERS`·동시성 캡 도입은 보류(검증 범위에서 retry+jitter로 충분).

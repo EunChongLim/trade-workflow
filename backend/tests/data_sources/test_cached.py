@@ -68,6 +68,11 @@ class _CountingDataSource(DataSource):
             raise NotImplementedError
         return self._ticker_names[self._ticker_names["ticker"].isin(tickers)].copy()
 
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_all_tickers(
         self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:

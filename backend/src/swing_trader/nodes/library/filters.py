@@ -368,30 +368,33 @@ class MarketCapRangeFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
-class MarketCapTopNFilterParams(ParamsBase):
-    top_n: int = Field(
-        default=200,
-        ge=1,
-        description="시가총액 상위 몇 종목을 통과시킬지 (기본 200 = KOSPI200 근사)",
+class MarketCapSizeFilterParams(ParamsBase):
+    sizes: list[Literal["large", "mid", "small"]] = Field(
+        default=["large", "mid"],
+        min_length=1,
+        description=(
+            "통과시킬 시가총액 규모 (large=대형/mid=중형/small=소형). "
+            "기본 [large, mid] ≈ KOSPI200 근사"
+        ),
     )
 
 
-class MarketCapTopNFilterNode(FilterNode):
-    """입력 종목을 시가총액 내림차순으로 정렬해 상위 ``top_n`` 종목만 통과시킨다.
+class MarketCapSizeFilterNode(FilterNode):
+    """입력 종목 중 KRX 시가총액 규모가 ``sizes``에 속한 종목만 통과시킨다.
 
-    '전체 시장' Source와 조합하면 KOSPI200을 노드 레시피로 근사한다(top_n=200).
-    시총은 ``DataSource.get_market_cap``으로 조회하며, 시총 데이터가 없는 종목은
-    제외한다. 동점이면 ticker 오름차순으로 결정적으로 절단한다.
+    규모 분류(대형/중형/소형)는 KIS 종목 마스터(.mst)에 내장돼 있어
+    ``DataSource.get_market_cap_size``로 **API 호출 없이** 조회한다. '전체 시장'
+    Source와 조합하면 KOSPI200을 노드 레시피로 근사한다(sizes=[large, mid]).
+    규모 미분류(우선주/신규 등)·마스터에 없는 종목은 제외한다.
 
-    주의(백테스트): KIS 시가총액은 현재 스냅샷만 제공한다(과거 시총 없음).
-    Backtest 모드에서는 과거 시점도 '오늘 시총' 기준으로 순위를 매기므로 결과는
-    근사이며 look-ahead·생존편향이 있다. Live 발굴은 정확하다 (ADR 0004
-    2026-05-17 개정).
+    주의(백테스트): 규모 분류는 현재 시점 KRX 기준이다(과거 시점 분류 아님).
+    단 정밀 순위가 아닌 안정적 구간 분류라 look-ahead 영향은 작다. KIS는
+    과거 시총·정확 KOSPI200 구성을 주지 못한다 (ADR 0004 2026-05-17 재개정).
     """
 
-    type_name = "market_cap_top_n_filter"
-    display_name = "시가총액 상위"
-    Params = MarketCapTopNFilterParams
+    type_name = "market_cap_size_filter"
+    display_name = "시가총액 규모"
+    Params = MarketCapSizeFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -403,15 +406,11 @@ class MarketCapTopNFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
 
-        today = context.now()
-        market_cap = context.data_source.get_market_cap(tickers, reference_date=today)
-        cap_lookup = dict(zip(market_cap["ticker"], market_cap["market_cap"]))
-
-        ranked = sorted(
-            (t for t in tickers if t in cap_lookup),
-            key=lambda t: (-cap_lookup[t], t),
+        cap_size = context.data_source.get_market_cap_size(tickers)
+        allowed = set(self.params.sizes)
+        keep = set(
+            cap_size.loc[cap_size["cap_size"].isin(allowed), "ticker"]
         )
-        keep = set(ranked[: self.params.top_n])
         return df[df["ticker"].isin(keep)].copy()
 
 

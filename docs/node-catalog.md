@@ -28,7 +28,7 @@ swing-trader의 노드 라이브러리 초기 세트. 그릴링과 [ADR](adr/) �
 | 섹터별 | 후반 | 섹터 분류 기준 종목 | `sector: str` |
 | 테마별 | 완성 | 테마주 그룹 (별도 데이터 소스 필요) | `theme: str` |
 
-> **KOSPI200은 primitive Source가 아니다** — `전체 시장`(KOSPI) Source + `시가총액 상위`(`top_n=200`) Filter **레시피**로 근사한다. KIS는 과거 시총을 주지 않아 정확 멤버십·point-in-time 구성을 제공할 수 없고, pykrx 지수 deposit 경로는 anti-scraping throttle로 신뢰 불가했다 ([ADR 0004](adr/0004-kis-sole-data-source.md) 2026-05-17 개정). 백테스트 시 이 레시피는 근사(오늘 시총 기준)임에 주의.
+> **KOSPI200은 primitive Source가 아니다** — `전체 시장`(KOSPI) Source + `시가총액 규모`(`sizes=[large,mid]`) Filter **레시피**로 근사한다. KIS는 과거·벌크 top-N 시총을 제공 못 하고(초당 한도 EGW00201, 순위 API 30캡), pykrx 지수 deposit은 anti-scraping throttle로 신뢰 불가했다. 대신 `.mst` 내장 KRX 시총규모 분류(대형/중형/소형)를 쓴다 — API 호출 0 ([ADR 0004](adr/0004-kis-sole-data-source.md) 2026-05-17 재개정). 규모는 현재 KRX 기준이라 백테스트 시 근사.
 
 ---
 
@@ -59,7 +59,7 @@ swing-trader의 노드 라이브러리 초기 세트. 그릴링과 [ADR](adr/) �
 | 노드 | MVP | 설명 | 주요 파라미터 |
 |---|---|---|---|
 | **시가총액 범위** | 1 | 시총 최소/최대 범위 (소형주/대형주 필터링) | `min_marketcap`, `max_marketcap` |
-| **시가총액 상위** | 1 | 시총 상위 N 종목만 통과 (전체시장과 조합해 KOSPI200 근사) | `top_n` |
+| **시가총액 규모** | 1 | KRX 시총규모(대형/중형/소형) 분류로 필터 (전체시장과 조합해 KOSPI200 근사, .mst 내장·API 0콜) | `sizes` |
 | 상장기간 | 후반 | 신규 상장 종목 제외 등 | `min_days_since_ipo` |
 
 ### 기술적 지표

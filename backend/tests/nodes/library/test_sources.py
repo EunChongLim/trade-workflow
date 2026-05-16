@@ -45,6 +45,11 @@ class _FakeDataSource(DataSource):
             raise NotImplementedError
         return self.ticker_names_df[self.ticker_names_df["ticker"].isin(tickers)].copy()
 
+    def get_market_cap_size(
+        self, tickers: list[str]
+    ) -> pd.DataFrame:  # pragma: no cover
+        raise NotImplementedError
+
     def get_all_tickers(
         self, include_kosdaq: bool, reference_date: date | None = None
     ) -> pd.DataFrame:

@@ -371,6 +371,19 @@ class KisDataSource(DataSource):
         ]
         return pd.DataFrame(rows, columns=["ticker", "name"])
 
+    def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
+        # KRX 시총규모(.mst 내장) — API 호출 없음 (ADR 0004 2026-05-17 재개정).
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "cap_size"])
+        by_code = {r.ticker: r.cap_size for r in self._master()}
+        rows = [
+            {"ticker": t, "cap_size": by_code[t]}
+            for t in tickers
+            if t in by_code  # 마스터에 없는 ticker는 결과에서 제외
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "cap_size"])
+
+
 def _normalize_ohlcv(
     acc: dict[str, tuple[float, float, float, float, int]], ticker: str
 ) -> pd.DataFrame:

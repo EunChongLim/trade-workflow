@@ -7,11 +7,12 @@ def test_get_nodes_lists_library(client):
     types = {e["type"] for e in entries}
     assert {
         "all_market_source",
-        "market_cap_top_n_filter",
+        "market_cap_size_filter",
         "box_breakout_filter",
         "result_list",
     } <= types
     assert "kospi200_source" not in types
+    assert "market_cap_top_n_filter" not in types
 
     # 각 엔트리에 메타 정보
     for e in entries:

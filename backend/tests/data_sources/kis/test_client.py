@@ -74,6 +74,102 @@ def test_rt_cd_failure_raises_datasource_error():
     assert "초과" in str(e.value.cause)
 
 
+class _SeqGet:
+    """순차 응답 — (status, body) 리스트를 차례로 반환. 마지막은 반복."""
+
+    def __init__(self, seq: list[tuple[int, dict]]):
+        self._seq = seq
+        self.calls = 0
+
+    def __call__(self, url, headers=None, params=None, **kw):
+        self.calls += 1
+        status, body = self._seq[min(self.calls - 1, len(self._seq) - 1)]
+
+        class _R:
+            status_code = status
+
+            def json(_s):
+                return body
+
+        return _R()
+
+
+_EGW = (500, {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과하였습니다."})
+# 병렬 부하서 관측된 transient 패밀리 (KIS가 명시적으로 재시도 요청 / 세션풀)
+_E316 = (500, {"rt_cd": "1", "msg_cd": "EGW00316", "msg1": "조회 처리 중 오류 발생하였습니다. 재 조회 수행 부탁드립니다."})
+_SESS = (500, {"rt_cd": "1", "msg_cd": "OPSQ1002", "msg1": "SESSION FULL"})
+_OK = (200, {"rt_cd": "0", "output": [{"x": 1}]})
+
+
+def test_retries_on_egw00201_then_succeeds():
+    slept: list[float] = []
+    g = _SeqGet([_EGW, _EGW, _OK])
+    # max_per_sec=0 → 페이싱 sleep 제거; jitter=0 → backoff 결정적
+    c = _client(
+        g, sleep=slept.append, backoff_base=0.01, max_per_sec=0,
+        jitter=lambda: 0.0,
+    )
+    out = c.get("/uapi/x", "T", {})
+    assert out["output"] == [{"x": 1}]
+    assert g.calls == 3  # 2회 재시도 후 성공
+    assert slept == [0.01, 0.02]  # 지수 backoff
+
+
+def test_egw00201_exhausts_retries_then_raises_informative_error():
+    slept: list[float] = []
+    g = _SeqGet([_EGW])  # 계속 rate limit
+    c = _client(
+        g, sleep=slept.append, backoff_base=0.01, max_retries=4, max_per_sec=0,
+        jitter=lambda: 0.0,
+    )
+    with pytest.raises(DataSourceError) as e:
+        c.get("/uapi/x", "T", {})
+    assert g.calls == 5  # 1 + 4 재시도 (무한 아님, 경계)
+    assert slept == [0.01, 0.02, 0.04, 0.08]  # 지수 backoff, 경계
+    assert "EGW00201" in str(e.value.cause)  # bare HTTP 500 아닌 정보성 원인
+
+
+def test_non_rate_limit_500_is_not_retried():
+    slept: list[float] = []
+    g = _SeqGet([(500, {"rt_cd": "1", "msg_cd": "EGW9999", "msg1": "다른오류"})])
+    c = _client(g, sleep=slept.append, backoff_base=0.01)
+    with pytest.raises(DataSourceError):
+        c.get("/uapi/x", "T", {})
+    assert g.calls == 1  # 재시도 안 함
+    assert slept == []  # backoff 없음
+
+
+def test_retries_on_egw00316_then_succeeds():
+    # KIS "조회 처리 중 오류 ... 재 조회 수행 부탁드립니다" — 명시적 재시도 요청
+    g = _SeqGet([_E316, _E316, _OK])
+    c = _client(g, sleep=lambda s: None, backoff_base=0.01, max_per_sec=0)
+    out = c.get("/uapi/x", "T", {})
+    assert out["output"] == [{"x": 1}]
+    assert g.calls == 3
+
+
+def test_retries_on_opsq1002_session_full_then_succeeds():
+    # 병렬 부하 특유 — 세션풀 초과, 시간 지나면 해소(재시도 가능)
+    g = _SeqGet([_SESS, _OK])
+    c = _client(g, sleep=lambda s: None, backoff_base=0.01, max_per_sec=0)
+    out = c.get("/uapi/x", "T", {})
+    assert out["output"] == [{"x": 1}]
+    assert g.calls == 2
+
+
+def test_backoff_includes_jitter_to_desync_parallel_retries():
+    # 병렬 워커가 동시에 재시도하지 않도록 backoff에 jitter 가산.
+    # jitter 주입 → 결정적 검증(prod 기본은 random).
+    slept: list[float] = []
+    g = _SeqGet([_EGW, _EGW, _OK])
+    c = _client(
+        g, sleep=slept.append, backoff_base=0.01, max_per_sec=0,
+        jitter=lambda: 0.1,
+    )
+    c.get("/uapi/x", "T", {})
+    assert slept == pytest.approx([0.11, 0.12])  # backoff(0.01,0.02)+jitter(0.1)
+
+
 def test_rate_limit_paces_calls():
     """min-interval 페이싱 — 결정적 검증(주입 clock/sleep)."""
     fake = _FakeGet()

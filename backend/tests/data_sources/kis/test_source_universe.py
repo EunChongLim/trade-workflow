@@ -1,4 +1,4 @@
-"""KisDataSource get_all_tickers / get_ticker_names — 마스터 기반."""
+"""KisDataSource get_all_tickers / get_ticker_names / get_market_cap_size — 마스터 기반."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ from swing_trader.data_sources.kis._master import MasterRow
 from swing_trader.data_sources.kis.source import KisDataSource
 
 _IDX = [
-    MasterRow("005930", "삼성전자", "KOSPI", "S"),
-    MasterRow("000660", "SK하이닉스", "KOSPI", "S"),
-    MasterRow("123450", "코스피기타", "KOSPI", "S"),
-    MasterRow("069500", "KODEX200", "KOSPI", "E"),  # ETF — 유니버스 제외
-    MasterRow("035720", "카카오", "KOSDAQ", "S"),
+    MasterRow("005930", "삼성전자", "KOSPI", "S", "large"),
+    MasterRow("000660", "SK하이닉스", "KOSPI", "S", "large"),
+    MasterRow("123450", "코스피기타", "KOSPI", "S", "small"),
+    MasterRow("069500", "KODEX200", "KOSPI", "E", ""),  # ETF — 유니버스 제외
+    MasterRow("035720", "카카오", "KOSDAQ", "S", "mid"),
 ]
 
 
@@ -43,6 +43,17 @@ def test_ticker_names_filters_and_excludes_unknown():
         "035720": "카카오",
     }
     assert len(ds.get_ticker_names([])) == 0
+
+
+def test_market_cap_size_from_master_excludes_unknown():
+    ds, _ = _ds()
+    out = ds.get_market_cap_size(["005930", "123450", "ZZZZZZ"])
+    assert dict(zip(out["ticker"], out["cap_size"])) == {
+        "005930": "large",
+        "123450": "small",
+    }
+    assert list(out.columns) == ["ticker", "cap_size"]
+    assert len(ds.get_market_cap_size([])) == 0
 
 
 def test_master_loaded_once_per_instance():

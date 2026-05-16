@@ -140,7 +140,7 @@ Backtest 노드와 Trade 노드는 동일한 매매 규칙 파라미터 구조(�
 
 - ~~**노드 결과 관찰 모델**~~: ✅ 모든 노드에 중간 결과 미리보기 (n8n/AlphaForge 스타일). 노드 클릭 시 그 시점 DataFrame을 표/카드로 즉시 표시. **메타 노드(Backtest) 예외**: 명시적 "실행" 버튼으로만 동작, 결과는 캐시.
 - ~~**AND/OR 표현 방식**~~: ✅ 단일 Combine 노드 + `mode` 파라미터. 미래 확장성 고려 (DIFFERENCE/XOR 등 추가 가능).
-- ~~**데이터 소스**~~: ✅ **KIS Open API(한국투자증권) 단독.** pykrx/FinanceDataReader 폐기 — 미공식 공개 엔드포인트 스크래핑이라 전체시장 스캔 시 rate-limit에 차단됨(근본 원인 확정). `DataSource` 추상화 레이어로 KIS 어댑터 1개로 교체. **자격증명 분리(안전 원칙)**: Phase 1 데이터/조회는 **실전(live) 데이터 키 전용** — 주문 API를 일절 호출하지 않으므로 금전 리스크 0. **모의(mock) 키는 Phase 1 어디에도 쓰지 않는다 — 그 보존 가치는 오직 Phase 2 실거래 검증(미검증 전략이 실전 키로 오발주되는 사고 방지)**. Phase 2 Trade 노드는 모의/실전 키를 명시적·가드된 선택으로만 사용. **KOSPI200 정확 멤버십은 도구가 제공하는 primitive가 아니다** — `전체 시장` Source + `시가총액 상위 N` Filter 노드 레시피로 근사(KIS는 과거 시총 미제공이라 Backtest 시 근사임; ADR 0004 2026-05-17 개정). (상세·트레이드오프는 ADR 0004)
+- ~~**데이터 소스**~~: ✅ **KIS Open API(한국투자증권) 단독.** pykrx/FinanceDataReader 폐기 — 미공식 공개 엔드포인트 스크래핑이라 전체시장 스캔 시 rate-limit에 차단됨(근본 원인 확정). `DataSource` 추상화 레이어로 KIS 어댑터 1개로 교체. **자격증명 분리(안전 원칙)**: Phase 1 데이터/조회는 **실전(live) 데이터 키 전용** — 주문 API를 일절 호출하지 않으므로 금전 리스크 0. **모의(mock) 키는 Phase 1 어디에도 쓰지 않는다 — 그 보존 가치는 오직 Phase 2 실거래 검증(미검증 전략이 실전 키로 오발주되는 사고 방지)**. Phase 2 Trade 노드는 모의/실전 키를 명시적·가드된 선택으로만 사용. **KOSPI200 정확 멤버십은 도구가 제공하는 primitive가 아니다** — `전체 시장` Source + `시가총액 규모` Filter(대형/중형) 노드 레시피로 근사. KIS는 과거·벌크 top-N 시총을 못 줘(초당 한도, 순위 API 30캡) `.mst` 내장 KRX 규모 분류를 쓴다 (ADR 0004 2026-05-17 재개정). (상세·트레이드오프는 ADR 0004)
 - ~~**기술 스택**~~: ✅ 로컬 웹 앱. 백엔드 Python + FastAPI, 프론트엔드 React + TypeScript + React Flow, 캐시 SQLite + Parquet, 백테스트 엔진 자체 구현(pandas 기반). 사용자가 `python main.py`로 실행 후 브라우저로 localhost 접속.
 
 ### 구현 직전 결정으로 미루는 항목
