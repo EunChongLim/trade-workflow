@@ -1,0 +1,136 @@
+import { useEffect, useState } from "react";
+
+import { ApiCallError, getSettings, putSettings } from "./api";
+import styles from "./SettingsModal.module.css";
+
+export interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function SettingsModal({ open, onClose }: SettingsModalProps) {
+  const [value, setValue] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getSettings()
+      .then((s) => {
+        if (!cancelled) {
+          setValue(String(s.max_inflight));
+          setLoaded(true);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setError((e as Error).message);
+      });
+    // cleanup: 다음 open을 위해 초기화 (effect 본문 동기 setState 회피).
+    return () => {
+      cancelled = true;
+      setLoaded(false);
+      setError(null);
+      setValue("");
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const loading = !loaded && !error;
+
+  const onSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const n = Number(value);
+      const saved = await putSettings(n);
+      setValue(String(saved.max_inflight));
+      onClose();
+    } catch (e) {
+      if (e instanceof ApiCallError && e.status === 422) {
+        setError("1 이상의 정수만 입력할 수 있습니다.");
+      } else {
+        setError((e as Error).message);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className={styles.backdrop} onClick={onClose} role="presentation">
+      <div
+        className={styles.modal}
+        role="dialog"
+        aria-modal="true"
+        aria-label="설정"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className={styles.header}>
+          <span className={styles.title}>설정</span>
+          <button
+            type="button"
+            className={styles.close}
+            onClick={onClose}
+            aria-label="닫기"
+            title="닫기 (Esc)"
+          >
+            ✕
+          </button>
+        </header>
+
+        <div className={styles.body}>
+          <h4 className={styles.sectionTitle}>동시 요청 한도</h4>
+          <p className={styles.hint}>
+            전체시장 스캔 필터를 병렬 실행할 때 동시에 KIS로 보낼 수 있는
+            요청 수의 상한입니다. 클수록 빠르지만 KIS 동시 세션 한도에
+            걸릴 수 있습니다.
+          </p>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="max-inflight">
+              동시 in-flight 요청 (K)
+            </label>
+            <input
+              id="max-inflight"
+              className={styles.input}
+              type="number"
+              min={1}
+              step={1}
+              value={value}
+              disabled={loading || saving}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </div>
+          <p className={styles.warning}>
+            병렬을 많이 요청해도 KIS API가 동시 세션 한도로 막을 수
+            있습니다. 이 값은 안전 상한일 뿐 별도 제약은 없습니다 —
+            무리하게 올리면 일부 조회가 실패할 수 있습니다.
+          </p>
+          {error && <p className={styles.error}>{error}</p>}
+        </div>
+
+        <footer className={styles.footer}>
+          <button
+            type="button"
+            className={styles.saveButton}
+            onClick={onSave}
+            disabled={loading || saving}
+          >
+            {saving ? "저장 중…" : "저장"}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}

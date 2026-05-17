@@ -25,6 +25,29 @@ export async function getNodes(): Promise<NodeMeta[]> {
   return res.json();
 }
 
+/** 동시 in-flight KIS 요청 캡 (ADR 0004 "추가"). */
+export interface AppSettings {
+  max_inflight: number;
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  const res = await fetch(`${API_BASE}/settings`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function putSettings(
+  maxInflight: number,
+): Promise<AppSettings> {
+  const res = await fetch(`${API_BASE}/settings`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ max_inflight: maxInflight }),
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
 async function readError(res: Response): Promise<ApiCallError> {
   let payload: ApiError = { detail: `HTTP ${res.status}` };
   try {

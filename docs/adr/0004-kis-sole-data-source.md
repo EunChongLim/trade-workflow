@@ -78,3 +78,25 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 - 재시도 대상을 transient 패밀리 `_RETRYABLE_MSG_CDS = {EGW00201, EGW00316, OPSQ1002}`로 확장(전부 HTTP 500 + JSON `msg_cd`).
 - backoff에 **jitter 가산**(기본 `[0, base)` 균등난수) — 병렬 워커가 동시 재시도해 다시 충돌(thundering herd)하는 것 방지.
 - **검증**: 사용자 지시대로 *1~2개씩만* 병렬 재검증(13 전체 병렬은 KIS 한도 초과 — 현실 사용 범위 아님). `box_breakout+n_day_high`, `market_cap_range+rsi_range` 등 2병렬 전체시장(924)이 이전 EGW00316/OPSQ1002 실패 경로를 타고 넘어 **완주**(market_cap_range 무캐시 924콜 74.7s 포함). **함의: 다수 per-ticker 필터를 13개씩 한꺼번에 전체시장 병렬하는 것은 지원 범위 밖**(KIS 동시성 한도) — 현실 워크플로는 소수 필터 조합. `_MAX_WORKERS`·동시성 캡 도입은 보류(검증 범위에서 retry+jitter로 충분).
+
+## 추가 — 2026-05-17: 동시 in-flight 캡(KisClient gate) + UI 설정 모달 — 병렬 "보류" 해제
+
+**상태**: 바로 위 "개정(병렬 부하 검증)" 절 마지막 문장 *"`_MAX_WORKERS`·동시성 캡 도입은 보류"* 를 **해제(supersede)**한다. 사용자 요청("다 필터 병렬처리 최대 개수 사정필요")으로 동시성 정책을 확정. ADR 0004 본문·기타 동일자 절은 그대로 유효. (이슈: `.scratch/kis-parallel-concurrency/issues/01-multi-filter-fullmarket-concurrency-cap.md`.)
+
+**근거 — 제약의 실재 위치 확정**: ① 실패(`OPSQ1002` SESSION FULL)는 초당 요청률이 아니라 **동시 in-flight 세션 수** 초과다. ② `KisClient._pace()`의 락은 요청 *시작 간격*만 직렬화하고 실제 HTTP는 락 밖 → 파이프라인 워커 N개면 in-flight N개. ③ `app.state.data_source`는 lifespan에서 1회 생성되는 **단일 공유 KisClient** → 클라이언트 내부 캡이 곧 진짜 프로세스-글로벌 캡. 따라서 캡은 제약이 물리적으로 존재하는 KIS 클라이언트에 둔다(스케줄러 `_MAX_WORKERS`가 아니라).
+
+**언어 정밀화**: "최대 병렬 필터 개수"의 정밀한 레버는 **"동시 in-flight KIS 요청 상한 K"**다. 캡을 클라이언트에 두면 **병렬 필터 개수는 무제한**(초과분은 gate에서 대기)이 되고 답해야 할 수치는 K 하나로 수렴 — 필터를 많이 쌓아도 *느려질 뿐 깨지지 않는* 우아한 저하. (도메인 용어 아님 — 구현/운영 설정이라 CONTEXT.md 글로서리엔 넣지 않음. 본 절이 권위 출처.)
+
+**새 결정**:
+
+1. **KisClient 가변 in-flight gate**: 클라이언트 내부에 크기 가변 동시성 gate(lock+condition+mutable limit) 추가. `get()`의 페이스+HTTP 구간을 gate로 감싸 동시 in-flight를 최대 K로 제한, 응답(성공/에러) 시 해제. `set_limit(k)`로 라이브 변경 가능(이후 획득부터 적용, 진행 중 요청은 자연 배수). **K≥1 항상 강제 — 무제한/비활성 모드 없음(gate 항상 활성)**, 잘못된 값(≤0·비정수)은 silent clamp 없이 명시적 거부(기존 클라이언트 정보성 에러 원칙과 정합). 기본 K=2 잠금, 안정 최대 K는 라이브 사정(후속·비차단).
+2. **취소-aware 획득 + 단일 채널 불변식**: gate 획득은 bounded-wait 루프 + `raise_if_cancelled()` — 협력적 중지 단일 채널을 유지(긴 대기 중에도 중지 반응). 핸드오프가 회귀 위험으로 명시한 그 불변식. 캡+재시도 후에도 실패 시 **최종 동작은 종전 그대로 `DataSourceError`**(새 auto-block 없음, 실에러 은폐 금지).
+3. **기본값 K=2, 값은 라이브로 사정**: ADR이 검증한 유일한 안정점이 1~2병렬. 기본 2. **메커니즘은 TDD로 고정**하고, 안정 최대 K는 정착된 검증 패턴(throwaway 하니스로 전체시장 다필터 라이브)으로 별도 사정해 기본값 조정.
+4. **설정은 UI 모달**(env 아님 — env var 대안을 사용자가 명시 기각): 화면 헤더 `headerActions`에 설정 버튼 → 별도 모달(기존 `NodeInfoModal` 패턴 준용). K 수치 필드(기본 2) + **정적 경고 문구**("병렬을 많이 요청해도 API에서 막힐 수 있음") — **하드 실행-전 제약 없음**. FE↔BE는 기존 `/api/*`.
+5. **런타임 적용**: 설정 PUT → 공유 KisClient `set_limit(k)` 즉시 반영(재기동·per-run 배관 불필요).
+6. **영속**: 작은 단일 JSON(예: `.cache/settings.json`)에 저장, 시작 시 로드(없으면 기본 2), 모달 저장 시 기록. 최소 settings 모듈 신규.
+7. **설정 시스템 범위 = 최소 범용**: key→value 설정 저장소 + GET/PUT, 지금은 필드 1개(동시 in-flight K)만. 필드 추가가 사소하도록 형태만 일반화(프레임워크 아님). 차기 후보: 본 핸드오프 잔여 한계 #2/#3(market_cap 캐시 정책 등).
+
+**거부한 대안**: ① `_MAX_WORKERS` 하향 — 저렴하나 비-KIS 저렴 sibling 노드(순수계산 Filter/Score)까지 직렬화하고 KIS 제약을 파이프라인 스케줄러에 결합. ② env var(`KIS_DATA_MAX_INFLIGHT`) — 기존 `KIS_DATA_*`/`max_per_sec` 패턴과 동형이라 최저 마찰이나, 1인 시각 도구라 헤더 모달이 명시적 사용자 제어에 더 맞다고 사용자가 판단(명시 기각). ③ ExecutionContext per-run seam — KIS 한도는 계정-글로벌이라 런별 변동 유스케이스 부재 → 투기적 과설계(일반 seam 선호에도 불구, why=미래 변경비용 분산인데 분산할 미래 없음). ④ 적응형 백프레셔(OPSQ1002 시 동적 축소) — 1인 도구엔 과잉, retry+jitter가 이미 소프트 형태. ⑤ 메모리만(영속 없음) — 재기동마다 리셋, 모달 설정 UX 빈약. ⑥ 단일목적 엔드포인트만 — #2/#3가 차기 설정 후보라 최소 범용이 차후 churn↓. ⑦ 일반 설정 프레임워크(스키마·검증·그룹·마이그레이션) — 현 단계 과설계, CLAUDE.md 범위 규율 위배.
+
+**교훈**: "재개정" 절 교훈(데이터소스 호출량 큰 노드는 라이브 비용을 설계 시 검증)의 동시성 판(版) — 데이터소스 *동시성*이 큰 노드 조합도 라이브 부하를 설계 시 검증한다. 단위 테스트는 fake DataSource라 in-flight 경합을 못 잡음 → 메커니즘은 TDD, 수치는 라이브 사정으로 분리.

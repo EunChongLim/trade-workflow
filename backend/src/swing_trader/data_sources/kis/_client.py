@@ -40,6 +40,54 @@ def _safe_json(resp: Any) -> dict[str, Any] | None:
         return None
 
 
+class _InFlightGate:
+    """동시 in-flight KIS 요청을 최대 ``limit``개로 제한 (ADR 0004).
+
+    OPSQ1002(SESSION FULL)는 동시 세션 초과 — 페이스 락이 아니라 동시
+    진입 수를 막아야 한다. 단일 공유 KisClient에 1개라 프로세스-글로벌 캡.
+    """
+
+    @staticmethod
+    def _validate(limit: int) -> int:
+        # K≥1 항상 강제 — 무제한/비활성 모드 없음. ≤0·비정수·bool은
+        # silent clamp 없이 명시적 거부 (ADR 0004, 기존 정보성 에러 원칙).
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError(
+                f"max_inflight must be an int >= 1, got {limit!r}"
+            )
+        return limit
+
+    def __init__(self, limit: int) -> None:
+        self._cond = threading.Condition()
+        self._limit = self._validate(limit)
+        self._active = 0
+
+    def acquire(self) -> None:
+        # bounded-wait 루프 + raise_if_cancelled() — 슬롯 대기 중에도 협력적
+        # 중지 단일 채널 유지(긴 대기 중 무한 블록 금지, ADR 0004). sink
+        # 없으면 raise_if_cancelled는 no-op(비-파이프라인 호출자 영향 없음).
+        from ...nodes.progress import raise_if_cancelled
+
+        with self._cond:
+            while self._active >= self._limit:
+                raise_if_cancelled()
+                self._cond.wait(timeout=0.1)
+            self._active += 1
+
+    def release(self) -> None:
+        with self._cond:
+            self._active -= 1
+            self._cond.notify()
+
+    def set_limit(self, limit: int) -> None:
+        # 라이브 변경 — 상향 시 대기 워커를 모두 깨워 늘어난 용량 즉시 사용.
+        # 검증은 락 밖에서(거부 시 이전 한도 무손상 유지).
+        validated = self._validate(limit)
+        with self._cond:
+            self._limit = validated
+            self._cond.notify_all()
+
+
 class KisClient:
     def __init__(
         self,
@@ -56,6 +104,7 @@ class KisClient:
         backoff_base: float = 0.5,
         backoff_cap: float = 8.0,
         jitter: Callable[[], float] | None = None,
+        max_inflight: int = 2,
     ) -> None:
         install_default_timeout()  # KIS도 requests — 행 시 10s 타임아웃
         self._tm = token_manager
@@ -77,6 +126,7 @@ class KisClient:
         )
         self._lock = threading.Lock()
         self._last_at: float | None = None
+        self._gate = _InFlightGate(max_inflight)
 
     def _backoff(self, attempt: int) -> float:
         capped = min(self._backoff_base * (2 ** (attempt - 1)), self._backoff_cap)
@@ -90,6 +140,10 @@ class KisClient:
                     self._sleep(wait)
             self._last_at = self._clock()
 
+    def set_limit(self, limit: int) -> None:
+        """동시 in-flight 캡을 라이브 변경 (설정 PUT이 공유 클라이언트에 적용)."""
+        self._gate.set_limit(limit)
+
     def get(
         self, path: str, tr_id: str, params: dict[str, Any]
     ) -> dict[str, Any]:
@@ -102,6 +156,21 @@ class KisClient:
             "tr_id": tr_id,
             "custtype": "P",
         }
+        # 동시 in-flight 캡 — pace+HTTP(재시도 포함) 전체를 gate로 감싸고
+        # get() 종료(성공/예외) 시 해제 (ADR 0004 "추가 — 동시 in-flight 캡").
+        self._gate.acquire()
+        try:
+            return self._request_with_retry(query, headers, path, params)
+        finally:
+            self._gate.release()
+
+    def _request_with_retry(
+        self,
+        query: str,
+        headers: dict[str, str],
+        path: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
         attempt = 0
         while True:
             self._pace()

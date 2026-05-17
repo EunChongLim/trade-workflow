@@ -72,6 +72,12 @@ class KisDataSource(DataSource):
         self._master_loader = master_loader
         self._master_cache: list[MasterRow] | None = None
 
+    @property
+    def client(self) -> _Client:
+        # 설정 PUT이 동시 in-flight 캡을 라이브 적용할 공유 클라이언트 노출
+        # (ADR 0004 "추가"). 데이터 연산이 아니라 DataSource ABC엔 안 올림.
+        return self._c
+
     @classmethod
     def from_env(cls, cache_dir: Path) -> KisDataSource:
         """``.env``의 KIS 자격증명으로 토큰매니저+클라이언트를 조립.

@@ -1,0 +1,55 @@
+"""설정 API — GET 현재 K / PUT 검증+저장+공유 클라이언트 적용 (ADR 0004).
+
+라우터를 fake 경계(SettingsStore tmp + set_limit 기록 클라이언트)로 격리
+검증 — lifespan 배선(슬라이스 8)과 독립.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from swing_trader.api.settings import router as settings_router
+from swing_trader.settings import SettingsStore
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    def set_limit(self, k: int) -> None:
+        self.calls.append(k)
+
+
+def _app(tmp_path):
+    app = FastAPI()
+    app.include_router(settings_router)
+    app.state.settings = SettingsStore(tmp_path / "settings.json")
+    app.state.kis_client = _FakeClient()
+    return app
+
+
+def test_get_returns_default_then_persisted(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    # 저장소 비어 있음 → 기본 2
+    assert c.get("/settings").json() == {"max_inflight": 2}
+    # PUT → 저장 + 공유 클라이언트 적용 + 응답에 새 값
+    r = c.put("/settings", json={"max_inflight": 4})
+    assert r.status_code == 200
+    assert r.json() == {"max_inflight": 4}
+    assert app.state.kis_client.calls == [4]
+    assert c.get("/settings").json() == {"max_inflight": 4}
+    # 디스크 영속 — 새 인스턴스가 재로드
+    assert SettingsStore(tmp_path / "settings.json").get("max_inflight", 2) == 4
+
+
+def test_put_invalid_is_rejected_and_does_not_apply_or_persist(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    for bad in (0, -1, 2.5, "3", True):
+        r = c.put("/settings", json={"max_inflight": bad})
+        assert r.status_code == 422, f"{bad!r} should be rejected"
+    # 저장·적용 모두 일어나지 않음 — 여전히 기본 2
+    assert c.get("/settings").json() == {"max_inflight": 2}
+    assert app.state.kis_client.calls == []
