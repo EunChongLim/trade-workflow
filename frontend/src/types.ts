@@ -46,7 +46,13 @@ export interface ApiError {
   node_type?: string;
 }
 
-export type NodeRunStatus = "pending" | "running" | "done" | "error" | "cancelled";
+export type NodeRunStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "error"
+  | "cancelled"
+  | "skipped";
 
 export type PipelineRunEvent =
   | { type: "started"; node_id: string; node_type: string }
@@ -63,8 +69,12 @@ export type PipelineRunEvent =
       done: number;
       total: number;
       label?: string | null;
+      /** 진행 단위 — 기본 "종목", 백테스트 일자 루프는 "일" (ADR 0001). */
+      unit?: string;
     }
   | { type: "error"; node_id: string; message: string }
+  /** 메타-전용 상류 — top-level 실행 생략 (ADR 0001 2026-05-17 추가). */
+  | { type: "skipped"; node_id: string }
   | { type: "cancelled"; node_id?: string; message?: string }
   | { type: "done"; result: PipelineResult }
   | { type: "fatal"; message: string; node_id?: string; node_type?: string };

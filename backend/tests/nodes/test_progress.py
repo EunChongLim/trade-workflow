@@ -41,6 +41,23 @@ def test_first_and_last_always_emit_middle_is_time_throttled():
     assert all(e["type"] == "node_progress" and e["node_id"] == "n" for e in events)
 
 
+def test_unit_defaults_to_jongmok_and_is_carried_through():
+    """node_progress에 unit 동봉 — 기본 '종목'(기존 per-ticker 호출부 불변),
+    명시 시 그대로(백테스트 '일'). FE가 done/total {unit} 렌더."""
+    from swing_trader.nodes.progress import report_progress, restore_sink, set_sink
+
+    events: list[dict] = []
+    prev = set_sink("n", events.append, min_interval=0.0)
+    try:
+        report_progress(1, 10)  # unit 생략 → 기본
+        report_progress(2, 10, label="2025-01-08", unit="일")
+    finally:
+        restore_sink(prev)
+
+    assert events[0]["unit"] == "종목"  # 백워드-호환
+    assert events[1]["unit"] == "일" and events[1]["label"] == "2025-01-08"
+
+
 def test_min_interval_zero_emits_every_tick():
     events: list[dict] = []
     sink = _ProgressSink("n", events.append, min_interval=0.0)

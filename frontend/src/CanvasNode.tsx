@@ -50,6 +50,8 @@ function StatusGlyph({ status }: { status: NodeRunStatus }) {
       return <span>✗</span>;
     case "cancelled":
       return <span>—</span>;
+    case "skipped":
+      return <span title="백테스트 전용 입력 — top-level 실행 생략">⤼</span>;
     default:
       return null;
   }

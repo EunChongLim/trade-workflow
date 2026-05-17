@@ -103,6 +103,7 @@ class Pipeline:
 
         self._topological_order = self._topological_sort(node_ids)
         self._levels = self._topological_levels(node_ids)
+        self._skip_at_toplevel = self._compute_skip_set(node_ids)
 
     def _topological_levels(self, node_ids: set[str]) -> list[list[str]]:
         """위상 레벨로 묶음 — 같은 레벨 노드는 상호 의존이 없어 동시 실행 가능.
@@ -138,6 +139,41 @@ class Pipeline:
         if len(order) != len(node_ids):
             raise PipelineValidationError("Cycle detected in pipeline graph")
         return order
+
+    def _compute_skip_set(self, node_ids: set[str]) -> set[str]:
+        """top-level 실행을 건너뛸 노드 = 메타-전용 상류 (ADR 0001 2026-05-17 추가).
+
+        메타 노드는 ``_extract_sub_spec``+``run_at``로 조상을 시점마다 재실행하며
+        부모 ``results[]``를 읽지 않는다 → 메타는 liveness의 'cut'. 비-메타
+        종착점에서 비-메타 노드만 역방향으로 타 LIVE를 구하고(메타에서 멈춤),
+        LIVE 아닌 비-메타 노드를 skip. 메타·비-메타 종착점은 항상 실행.
+        """
+        meta = {
+            nid
+            for nid in node_ids
+            if isinstance(self._instances[nid], MetaNode)
+        }
+        live: set[str] = set()
+        queue: deque[str] = deque()
+        # seed: 비-메타 종착점 (그 결과가 곧 파이프라인 출력)
+        for nid in node_ids:
+            if nid not in meta and not self._adjacency[nid]:
+                live.add(nid)
+                queue.append(nid)
+        # 역전파 — 비-메타 LIVE 노드는 입력을 top-level에서 읽으므로 그
+        # 선행 노드도 LIVE. 메타에 도달하면 멈춤(cut): 메타는 부모 결과를
+        # 안 읽고 sub-run으로 재실행하므로 liveness를 위로 전파하지 않는다.
+        while queue:
+            cur = queue.popleft()
+            for pred in self._reverse_adjacency[cur]:
+                if pred in live:
+                    continue
+                live.add(pred)
+                if pred not in meta:
+                    queue.append(pred)
+        return {
+            nid for nid in node_ids if nid not in meta and nid not in live
+        }
 
     def run(self, context: ExecutionContext | None = None) -> PipelineResult:
         return self.run_with_progress(context=context)
@@ -175,6 +211,15 @@ class Pipeline:
                 raise PipelineCancelledError(
                     f"Pipeline cancelled before level {level}"
                 )
+            # 메타-전용 상류는 top-level 실행 skip (ADR 0001 2026-05-17 추가).
+            # FE가 미리보기에 "백테스트 전용 입력" 안내를 띄우도록 skipped
+            # 이벤트 발행(started/finished 패턴과 동형 단일 노드 이벤트).
+            for n in level:
+                if n in self._skip_at_toplevel:
+                    emit({"type": "skipped", "node_id": n})
+            level = [n for n in level if n not in self._skip_at_toplevel]
+            if not level:
+                continue
             if len(level) == 1:
                 # 단일 노드 레벨(선형 파이프라인)은 인라인 — 기존 동작 보존
                 self._execute_node(level[0], results, context, emit)

@@ -30,12 +30,15 @@ export interface ResultPanelProps {
   running: boolean;
   /** 선택된 노드 — 있으면 그 시점 DataFrame을 미리보기. 없으면 terminal 결과. */
   selectedNodeId: string | null;
+  /** 선택 노드가 메타-전용 상류라 top-level 실행이 생략됨 (ADR 0001). */
+  selectedNodeSkipped?: boolean;
 }
 
 export function ResultPanel({
   result,
   running,
   selectedNodeId,
+  selectedNodeSkipped = false,
 }: ResultPanelProps) {
   // 진행률은 App의 별도 영역이 소유. 여기서는 실행 중에도 완료 노드 결과를
   // 보여준다 (finished 이벤트가 node_results를 부분 누적).
@@ -52,6 +55,15 @@ export function ResultPanel({
   if (selectedNodeId !== null) {
     const rows = result.node_results[selectedNodeId];
     if (rows === undefined) {
+      if (selectedNodeSkipped) {
+        return (
+          <p className={styles.message}>
+            이 노드는 백테스트 전용 입력입니다 — 백테스트 노드가 시점마다
+            다시 실행하므로 단독 미리보기는 생략됩니다. 결과는 백테스트
+            노드를 클릭해 확인하세요. (ADR 0001)
+          </p>
+        );
+      }
       return (
         <p className={styles.message}>
           {running

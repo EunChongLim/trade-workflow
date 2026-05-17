@@ -9,6 +9,7 @@ from swing_trader.nodes.base import (
     CombineNode,
     ExecutionContext,
     FilterNode,
+    MetaNode,
     Node,
     OutputNode,
     ParamsBase,
@@ -89,6 +90,26 @@ class DummyFailing(FilterNode):
         raise RuntimeError("boom")
 
 
+class DummyMeta(MetaNode):
+    """시점 재실행기 스텁 — sub-pipeline을 1회 재실행하고 그 terminal 결과에
+    ``via_meta`` 마커를 붙여 반환. (메타가 상류를 재실행함을 공개 결과로 증명)"""
+
+    type_name = "dummy_meta"
+    display_name = "Dummy Meta"
+    Params = ParamsBase
+
+    def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:
+        r = sub_runner.run_at(context.now())
+        rows = (
+            r.node_results.get(r.terminal_node_ids[0], [])
+            if r.terminal_node_ids
+            else []
+        )
+        out = pd.DataFrame(rows)
+        out["via_meta"] = True
+        return out
+
+
 ALL_DUMMIES: list[type[Node]] = [
     DummySource,
     DummyAddColumn,
@@ -96,4 +117,5 @@ ALL_DUMMIES: list[type[Node]] = [
     DummyOutput,
     DummyCombine,
     DummyFailing,
+    DummyMeta,
 ]

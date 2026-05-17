@@ -260,6 +260,57 @@ def test_params_defaults():
     assert p.sort_by_column is None
 
 
+def test_run_meta_emits_node_progress_per_business_day():
+    """백테스트가 business_days 루프마다 node_progress(일자 진행) 발행
+    (ADR 0001 진행 표시 귀결). done=일 인덱스, total=len(business_days),
+    label=현재 일자, unit='일'."""
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    business_days = [
+        date(2025, 1, 5),
+        date(2025, 1, 6),
+        date(2025, 1, 7),
+        date(2025, 1, 8),
+    ]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+
+    events: list[dict] = []
+    prev = set_sink("bt", events.append, min_interval=0.0)
+    try:
+        BacktestNode(params).run_meta(sub_runner, ctx)
+    finally:
+        restore_sink(prev)
+
+    prog = [e for e in events if e["type"] == "node_progress"]
+    assert prog, "백테스트가 일자 진행을 발행해야 함"
+    assert all(e["node_id"] == "bt" for e in prog)
+    assert all(e["total"] == len(business_days) for e in prog)
+    assert all(e.get("unit") == "일" for e in prog)
+    # done은 1..N 증가, 마지막은 전체 일수
+    assert prog[-1]["done"] == len(business_days)
+    assert [e["done"] for e in prog] == sorted(e["done"] for e in prog)
+    # label에 현재 일자(ISO) 포함
+    assert any("2025-01-08" in str(e.get("label", "")) for e in prog)
+
+
 def test_return_pct_is_net_of_default_costs():
     """기본 비용(commission 0.00015 / tax 0.0020)이 거래 return_pct에 반영.
 

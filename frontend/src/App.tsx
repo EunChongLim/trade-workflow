@@ -18,6 +18,7 @@ import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultErrorBoundary } from "./ResultErrorBoundary";
+import { SettingsModal } from "./SettingsModal";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
 import type {
@@ -94,6 +95,7 @@ export default function App() {
     done: number;
     total: number;
     label?: string | null;
+    unit?: string;
   } | null>(null);
   // ISO YYYY-MM-DD. 빈 문자열이면 백엔드가 date.today() 사용 (Live 모드).
   const [referenceTime, setReferenceTime] = useState<string>("");
@@ -213,6 +215,7 @@ export default function App() {
             done: event.done,
             total: event.total,
             label: event.label,
+            unit: event.unit,
           });
           break;
         case "finished":
@@ -232,6 +235,9 @@ export default function App() {
               terminal_node_ids: base.terminal_node_ids,
             };
           });
+          break;
+        case "skipped":
+          setNodeStatus((cur) => ({ ...cur, [event.node_id]: "skipped" }));
           break;
         case "error":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "error" }));
@@ -304,11 +310,84 @@ export default function App() {
     return { done, failed, total: nodes.length };
   }, [running, nodes.length, nodeStatus]);
 
+  // 메타 노드(백테스트)가 있으면 노드-카운트 진행은 무의미 — 메타의 일자
+  // 진행이 곧 전체 진행 (ADR 0001 진행 표시 귀결).
+  const hasMeta = useMemo(
+    () =>
+      nodes.some(
+        (n) => (n.data as CanvasNodeData | undefined)?.category === "meta",
+      ),
+    [nodes],
+  );
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
   return (
     <div className={styles.layout}>
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
+        {running && (
+          <div className={styles.headerProgress}>
+            {hasMeta ? (
+              nodeProgress ? (
+                <>
+                  <div className={styles.progressLabel}>
+                    백테스트 진행
+                    {nodeProgress.label ? ` · ${nodeProgress.label}` : ""} ·{" "}
+                    {nodeProgress.done}/{nodeProgress.total}{" "}
+                    {nodeProgress.unit ?? "일"}
+                  </div>
+                  <div className={styles.progressTrack}>
+                    <div
+                      className={styles.progressBar}
+                      style={{
+                        width: `${
+                          (nodeProgress.done / nodeProgress.total) * 100
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className={styles.progressLabel}>실행 준비 중…</div>
+              )
+            ) : runProgress ? (
+              <>
+                <div className={styles.progressLabel}>
+                  {runProgress.done}/{runProgress.total} 노드 완료
+                  {runProgress.failed > 0 &&
+                    ` · 실패 ${runProgress.failed}`}
+                </div>
+                <div className={styles.progressTrack}>
+                  <div
+                    className={styles.progressBar}
+                    style={{
+                      width: `${
+                        (runProgress.done / runProgress.total) * 100
+                      }%`,
+                    }}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className={styles.progressLabel}>실행 중…</div>
+            )}
+          </div>
+        )}
         <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={() => setSettingsOpen(true)}
+            title="설정"
+            aria-label="설정"
+          >
+            ⚙
+          </button>
           <label className={styles.refTime}>
             <span className={styles.refTimeLabel}>기준일</span>
             <input
@@ -390,7 +469,8 @@ export default function App() {
         <div className={styles.sidebarSection}>
           <h2 className={styles.sidebarHeading}>결과</h2>
           {running && nodeProgress && nodeProgress.total > 0 ? (
-            // 종목 단위 진행이 들어오면 노드 바를 종목 기준으로 교체
+            // 노드별 상세 진행 (전체 요약은 상단 헤더). 단위는 백엔드 unit
+            // (종목/일 등) — 백테스트는 "일", per-ticker 루프는 "종목".
             <div className={styles.progress}>
               <div className={styles.progressLabel}>
                 {(() => {
@@ -399,7 +479,7 @@ export default function App() {
                     (n?.data as CanvasNodeData | undefined)?.label ??
                     nodeProgress.node_id;
                   const what = nodeProgress.label ? ` ${nodeProgress.label}` : "";
-                  return `${name}:${what} ${nodeProgress.done}/${nodeProgress.total} 종목`;
+                  return `${name}:${what} ${nodeProgress.done}/${nodeProgress.total} ${nodeProgress.unit ?? "종목"}`;
                 })()}
               </div>
               <div className={styles.progressTrack}>
@@ -409,21 +489,6 @@ export default function App() {
                     width: `${
                       (nodeProgress.done / nodeProgress.total) * 100
                     }%`,
-                  }}
-                />
-              </div>
-            </div>
-          ) : runProgress ? (
-            <div className={styles.progress}>
-              <div className={styles.progressLabel}>
-                실행 중… {runProgress.done}/{runProgress.total} 노드 완료
-                {runProgress.failed > 0 && ` · 실패 ${runProgress.failed}`}
-              </div>
-              <div className={styles.progressTrack}>
-                <div
-                  className={styles.progressBar}
-                  style={{
-                    width: `${(runProgress.done / runProgress.total) * 100}%`,
                   }}
                 />
               </div>
@@ -451,6 +516,10 @@ export default function App() {
               result={runResult}
               running={running}
               selectedNodeId={selectedId}
+              selectedNodeSkipped={
+                selectedId !== null &&
+                nodeStatus[selectedId] === "skipped"
+              }
             />
           </ResultErrorBoundary>
         </div>

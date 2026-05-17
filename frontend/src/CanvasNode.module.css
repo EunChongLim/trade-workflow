@@ -72,6 +72,10 @@
 .status-cancelled {
   border-color: #8e8e93;
 }
+.status-skipped {
+  border-color: #a0a0c0;
+  border-style: dashed;
+}
 
 .statusBadge {
   position: absolute;
@@ -94,6 +98,7 @@
 .statusBadge.status-done { color: #34c759; }
 .statusBadge.status-error { color: #ff3b30; }
 .statusBadge.status-cancelled { color: #8e8e93; }
+.statusBadge.status-skipped { color: #8e8e93; }
 
 .node {
   position: relative;

@@ -52,7 +52,13 @@ class _ProgressSink:
                 f"Pipeline cancelled{(' at ' + where) if where else ''}"
             )
 
-    def tick(self, done: int, total: int, label: str | None = None) -> None:
+    def tick(
+        self,
+        done: int,
+        total: int,
+        label: str | None = None,
+        unit: str = "종목",
+    ) -> None:
         # cancel은 스로틀보다 위 — 억제될 호출에서도 즉시 중단
         self.raise_if_cancelled()
         is_first = self._last_emit is None
@@ -72,6 +78,7 @@ class _ProgressSink:
                 "done": done,
                 "total": total,
                 "label": label,
+                "unit": unit,
             }
         )
 
@@ -93,14 +100,21 @@ def restore_sink(prev: _ProgressSink | None) -> None:
     _local.sink = prev
 
 
-def report_progress(done: int, total: int, label: str | None = None) -> None:
+def report_progress(
+    done: int,
+    total: int,
+    label: str | None = None,
+    unit: str = "종목",
+) -> None:
     """깊은 호출부(DataSource 종목 루프 등)에서 호출. sink 없으면 no-op.
 
-    cancel_event가 set돼 있으면 (스로틀 무관) PipelineCancelledError를 던진다.
+    ``unit``은 진행 단위(기본 "종목"; 백테스트 일자 루프는 "일"). FE가
+    ``done/total {unit}``으로 렌더. cancel_event가 set돼 있으면 (스로틀
+    무관) PipelineCancelledError를 던진다.
     """
     sink = getattr(_local, "sink", None)
     if sink is not None:
-        sink.tick(done, total, label)
+        sink.tick(done, total, label, unit)
 
 
 def raise_if_cancelled(where: str = "") -> None:
