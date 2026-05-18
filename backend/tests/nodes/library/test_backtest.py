@@ -802,8 +802,12 @@ def test_equity_curve_records_each_trade_exit_in_order():
         [
             _make_ohlcv("A", [date(2025, 1, 6), date(2025, 1, 7)],
                         [100.0, 105.0], [102.0, 115.0], [99.0, 104.0], [101.0, 113.0]),
+            # 1/8 open=86(>stop 85, 갭 아님)·low=79(장중 stop 터치) →
+            # 임계가 85 체결. 본 테스트는 equity curve 순서/누적 검증이지
+            # 갭-체결 모델 검증이 아니라 의도적으로 갭 없는 장중 터치 사용
+            # (갭-체결은 ADR 0001 2026-05-18, 별도 gap 테스트가 담당).
             _make_ohlcv("B", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
-                        [100.0, 90.0, 80.0], [101.0, 91.0, 82.0],
+                        [100.0, 90.0, 86.0], [101.0, 91.0, 87.0],
                         [99.0, 89.0, 79.0], [90.0, 80.0, 80.0]),
         ],
         ignore_index=True,
@@ -1268,3 +1272,80 @@ def test_backtest_cancels_mid_loop_via_unified_sink_channel():
 
     # 첫 visit day에서 run_at 1회 → 다음 영업일 루프 상단에서 중단 (부분 진행)
     assert len(sub_runner.calls) == 1
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 청산 갭-체결 현실화 (ADR 0001 "추가 — 2026-05-18")
+# 임계가를 갭으로 관통하면 그 바의 시가에 체결 — 갭 방향이 선착 결정.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _bt(ohlcv, **params_kw):
+    """진입가 100 고정(1/6 시가) + 1/7 단일 청산 바 시나리오 공통."""
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8),
+    ]
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = BacktestParams(
+        start_date=date(2025, 1, 5), end_date=date(2025, 1, 5),
+        max_positions=1, hold_days=100, **params_kw,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    return BacktestNode(params).run_meta(sub_runner, ctx).iloc[0]
+
+
+def test_gap_down_through_stop_fills_at_open_not_stop_price():
+    # 진입 100, stop=95. 1/7 시가 90이 stop을 갭다운 관통 → 체결 90(시가),
+    # 95 아님. 손실이 -stop_loss_pct에 바닥-고정되던 과대 평가 제거.
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 90.0],   # 1/7 갭다운 (open 90 ≤ stop 95)
+        highs=[101.0, 92.0],
+        lows=[99.0, 88.0],
+        closes=[100.0, 89.0],
+    )
+    row = _bt(ohlcv, stop_loss_pct=0.05)
+    assert row["exit_reason"] == "stop_loss"
+    assert row["exit_date"] == date(2025, 1, 7)
+    assert row["exit_price"] == 90.0                       # 시가 체결(갭)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 90.0))
+
+
+def test_gap_up_through_take_fills_at_open_and_overrides_stop_first():
+    # 진입 100, stop=95, take=110. 1/7 시가 112가 take 갭업 관통 →
+    # 장 시작에 익절 체결(open 112). 같은 바 low=90이 stop도 터치하지만
+    # 갭업이 선착 — 현 stop-우선을 이 경우만 뒤집음(Q1 핵심).
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 112.0],   # 1/7 갭업 (open 112 ≥ take 110)
+        highs=[101.0, 113.0],
+        lows=[99.0, 90.0],      # 같은 바 stop(95)도 장중 터치
+        closes=[100.0, 95.0],
+    )
+    row = _bt(ohlcv, stop_loss_pct=0.05, take_profit_pct=0.10)
+    assert row["exit_reason"] == "take_profit"             # stop 아님
+    assert row["exit_price"] == 112.0                      # 시가 체결(갭업)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 112.0))
+
+
+def test_same_bar_intraday_both_touched_no_gap_keeps_stop_first():
+    # 진입 100, stop=95, take=110. 1/7 시가 100(갭 아님), 장중 low=94(stop
+    # 터치)·high=111(take 터치) 동시 → 장중 경로 불명이라 보수적 stop-우선,
+    # 임계가 95 체결 (기존 보수 동작 보존).
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[100.0, 100.0],
+        highs=[101.0, 111.0],
+        lows=[99.0, 94.0],
+        closes=[100.0, 105.0],
+    )
+    row = _bt(ohlcv, stop_loss_pct=0.05, take_profit_pct=0.10)
+    assert row["exit_reason"] == "stop_loss"
+    assert row["exit_price"] == 95.0                       # 임계가(갭 아님)
+    assert row["return_pct"] == pytest.approx(_net(100.0, 95.0))

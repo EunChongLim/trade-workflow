@@ -471,26 +471,46 @@ class BacktestNode(MetaNode):
         if len(ohlcv) == 0:
             return None  # 데이터 없음 (거래정지 등) — 다음 영업일 재시도
         row = ohlcv.iloc[0]
+        open_ = float(row["open"])
         high = float(row["high"])
         low = float(row["low"])
         close = float(row["close"])
 
         c, t = params.commission_pct, params.tax_pct
-        if params.stop_loss_pct is not None:
-            stop_price = pos.entry_price * (1.0 - params.stop_loss_pct)
-            if low <= stop_price:
-                return _finalize_trade(
-                    _trade_dict(pos, d, stop_price, "stop_loss", bday_index, c, t),
-                    pos, stop_price, book,
-                )
-
-        if params.take_profit_pct is not None:
-            take_price = pos.entry_price * (1.0 + params.take_profit_pct)
-            if high >= take_price:
-                return _finalize_trade(
-                    _trade_dict(pos, d, take_price, "take_profit", bday_index, c, t),
-                    pos, take_price, book,
-                )
+        stop_price = (
+            pos.entry_price * (1.0 - params.stop_loss_pct)
+            if params.stop_loss_pct is not None
+            else None
+        )
+        take_price = (
+            pos.entry_price * (1.0 + params.take_profit_pct)
+            if params.take_profit_pct is not None
+            else None
+        )
+        # 갭 방향이 선착을 결정 (ADR 0001 2026-05-18): 시가가 임계가를
+        # 갭으로 관통하면 그 *시가*에 체결(임계가 아님 — 손실 바닥-고정
+        # 과대평가 제거). 갭 아니고 장중 터치면 임계가. 같은 바 장중
+        # stop&take 동시 충족은 보수적으로 stop-우선(장중 경로 불명).
+        if stop_price is not None and open_ <= stop_price:
+            return _finalize_trade(
+                _trade_dict(pos, d, open_, "stop_loss", bday_index, c, t),
+                pos, open_, book,
+            )
+        if take_price is not None and open_ >= take_price:
+            return _finalize_trade(
+                _trade_dict(pos, d, open_, "take_profit", bday_index, c, t),
+                pos, open_, book,
+            )
+        if stop_price is not None and low <= stop_price:
+            return _finalize_trade(
+                _trade_dict(pos, d, stop_price, "stop_loss", bday_index, c, t),
+                pos, stop_price, book,
+            )
+        if take_price is not None and high >= take_price:
+            return _finalize_trade(
+                _trade_dict(pos, d, take_price, "take_profit", bday_index, c, t),
+                pos, take_price, book,
+            )
 
         if params.hold_days is not None:
             days_held = bday_index[d] - bday_index[pos.entry_date]

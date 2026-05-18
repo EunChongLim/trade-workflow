@@ -39,3 +39,23 @@ skip 결정의 UX 귀결 — 이슈 `.scratch/execution-progress-ux/`. skip 도�
 2. **진행 이벤트 계약**: 백테스트 day 루프가 기존 단일 채널 `report_progress`로 발행(메타 노드 sink 귀속 → 기존 `node_progress`, 신규 이벤트 없음 — sub-run per-ticker는 `progress_callback=None`이라 이미 무음, 충돌 없음). `node_progress`에 optional `unit` 추가(기본 "종목", 백테스트 "일") — FE가 단위를 정확히 렌더.
 3. **표시 위치**: overall 요약은 화면 **상단 헤더**(메타면 일자 진행, 아니면 노드-카운트)에 상시. 노드별/일자 상세는 **결과 영역**. 기존 단일 슬롯 상호배타(node_progress가 전체 바 대체)를 폐기 — 둘은 다른 위치.
 4. **기록 범위**: 진행 이벤트 계약·표시 위치는 ADR-급 아님(되돌리기 어렵지 않은 진행 UX) — 코드+주석. 본 절은 skip 결정과 직결된 "노드-카운트 무의미" 의미론만 명시(맥락 유실 방지).
+
+## 추가 — 2026-05-18: 청산 갭-체결 현실화 (이상화 임계가 → 갭 관통 시 시가)
+
+**상태**: 본 ADR 본문(백테스트=메타) + 모듈 docstring의 청산 first-trigger 모델은 유효. 그 위에 **청산 체결가** 의미론을 보정. 이슈: `.scratch/backtest-gap-fill/issues/01-exit-fills-at-threshold-ignoring-gaps.md`.
+
+**근거**: `_check_exit`가 `low<=stop_price`/`high>=take_price`면 **정확히 임계가**에 체결 → 갭다운으로 손절선을 관통한 바도 손실을 −stop_loss_pct에 **바닥 고정**. 사용자 백테스트 84거래의 `return_pct`가 정확히 두 값(`+0.1474`/`−0.1021`)뿐 — 손실 왼쪽 꼬리(대형 손실) 제거로 성과 체계적 과대(한국 소형·동전주 갭/하한가 빈번). look-ahead는 아님(발굴 ≤ t, t+1 시가 진입, 청산 d>entry_date) — 단독 원인은 체결 이상화.
+
+**결정 — 갭 방향이 선착을 결정하는 청산 체결 트리** (`_check_exit`):
+
+1. `open ≤ stop_price` → 갭다운 관통 → **stop 체결 = `open`**
+2. `elif open ≥ take_price` → 갭업 관통 → **take 체결 = `open`** (이 경우만 기존 stop-우선을 뒤집음 — 장 시작에 익절 체결, 그 바 장중 stop 무의미)
+3. `elif low ≤ stop_price` → 장중 stop 터치 → 체결 `stop_price` (같은 바 `high≥take` 동시면 보수적으로 stop-우선 유지)
+4. `elif high ≥ take_price` → 장중 take 터치 → 체결 `take_price`
+5. `else` → hold_days/continue (불변)
+
+갭 체결가도 기존 `_net_return`/`_finalize_trade`에 그대로 흘린다(별도 경로 신설 금지). look-ahead 무해: 청산일 `d`(>entry_date)의 *시가*는 `d` 처리 시점에 알려진 값.
+
+**범위**: 슬리피지(bps)·거래정지→데이터끊김 종목 손실 인식(상폐)은 본 결정 밖 — 독립 메커니즘이라 별도 후속 이슈.
+
+**거부한 대안**: ① 항상 stop-우선 유지 + 선택된 측만 `open` 보정 — 갭업 후 장중 폭락 바를 손절로 오기록(부정확, Q1에서 기각). ② 임계가 유지(현행) — 사용자 실증된 체계적 과대, CONTEXT.md "Look-ahead/백테스트 정확도" 원칙과 배치. ③ 풀-틱 시뮬레이션 — 일봉 OHLCV 범위·복잡도 과대, 현 데이터 모델 밖. ④ ADR 미작성 — 전 백테스트 수치를 바꾸는 핵심 의미론이라 "왜 갭은 open?" 맥락 유실.
