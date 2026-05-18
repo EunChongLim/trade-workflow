@@ -100,3 +100,18 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 **거부한 대안**: ① `_MAX_WORKERS` 하향 — 저렴하나 비-KIS 저렴 sibling 노드(순수계산 Filter/Score)까지 직렬화하고 KIS 제약을 파이프라인 스케줄러에 결합. ② env var(`KIS_DATA_MAX_INFLIGHT`) — 기존 `KIS_DATA_*`/`max_per_sec` 패턴과 동형이라 최저 마찰이나, 1인 시각 도구라 헤더 모달이 명시적 사용자 제어에 더 맞다고 사용자가 판단(명시 기각). ③ ExecutionContext per-run seam — KIS 한도는 계정-글로벌이라 런별 변동 유스케이스 부재 → 투기적 과설계(일반 seam 선호에도 불구, why=미래 변경비용 분산인데 분산할 미래 없음). ④ 적응형 백프레셔(OPSQ1002 시 동적 축소) — 1인 도구엔 과잉, retry+jitter가 이미 소프트 형태. ⑤ 메모리만(영속 없음) — 재기동마다 리셋, 모달 설정 UX 빈약. ⑥ 단일목적 엔드포인트만 — #2/#3가 차기 설정 후보라 최소 범용이 차후 churn↓. ⑦ 일반 설정 프레임워크(스키마·검증·그룹·마이그레이션) — 현 단계 과설계, CLAUDE.md 범위 규율 위배.
 
 **교훈**: "재개정" 절 교훈(데이터소스 호출량 큰 노드는 라이브 비용을 설계 시 검증)의 동시성 판(版) — 데이터소스 *동시성*이 큰 노드 조합도 라이브 부하를 설계 시 검증한다. 단위 테스트는 fake DataSource라 in-flight 경합을 못 잡음 → 메커니즘은 TDD, 수치는 라이브 사정으로 분리.
+
+## 추가 — 2026-05-18: transport(전송) 계층 transient 재시도 확장
+
+**상태**: 위 "추가 — KIS 클라이언트 EGW00201 지수 backoff 재시도" + "개정(병렬 부하 검증)"의 재시도 대상을 **확장**한다(JSON `_RETRYABLE_MSG_CDS` 패밀리는 그대로 유효). "그 외 5xx·rt_cd!=0은 즉시 raise — 실에러 은폐 금지" 원칙을 *전송 계층*까지 정합되게 정밀화. 이슈: `.scratch/kis-transport-retry/issues/01-network-transient-not-retried.md`.
+
+**근거**: `KisClient._request_with_retry`의 재시도는 KIS가 돌려준 JSON `msg_cd`만 검사 → `requests` 전송 예외(`ConnectTimeout`/`ReadTimeout`/`ConnectionError "Max retries exceeded"`)는 `_safe_json` 도달 전 던져져 `except Exception`에서 **재시도 0회로 즉시 `DataSourceError`**. 장시간 백테스트(수천 per-ticker idempotent GET)에서 단일 일시 네트워크 블립이 전체 백테스트를 abort. `install_default_timeout`(10s)은 정상(행 없음, 빠른 실패) — 빠진 건 그 일시 실패에 대한 재시도. **본 클라이언트 전 콜이 idempotent GET**(OHLCV/투자자/현재가)이라 전송 재시도가 안전(부작용 0) — 핵심 가능 근거.
+
+**결정**:
+
+1. **재시도 대상에 transport transient 추가**: `isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)) and not isinstance(e, requests.exceptions.SSLError)`면 재시도. ConnectTimeout/ReadTimeout/conn reset/"Max retries exceeded"/DNS 일시 커버. `SSLError`(=ConnectionError 서브, 영구 TLS/인증 설정)·그 외 `RequestException`(InvalidURL/MissingSchema 등 영구·설정)은 **종전대로 즉시 `DataSourceError`**(설정·실에러 은폐 금지 원칙 유지).
+2. **예산 통합**: JSON-transient와 동일 단일 예산 — 같은 `attempt`/`max_retries`(기본 5)/`_backoff`(base 0.5 ×2 cap 8 +jitter). 영구 장애는 예산 소진(≈수십 초) 후 abort(백테스트 무한행 금지, 일시 블립은 1~2회로 회복).
+3. **불변식 보존**: 전송 backoff sleep 직전에도 `raise_if_cancelled()`(협력적 중지 단일 채널) — 긴 대기 중 중지 반응. in-flight gate 슬롯은 재시도·backoff 동안 유지(기존 JSON-retry와 동일, "추가 — 동시 in-flight 캡" 선례 수용).
+4. **에러 정보성**: 소진 시 `DataSourceError`의 `cause`로 원 transport 예외 보존.
+
+**거부한 대안**: ① 모든 `RequestException` 재시도 — InvalidURL/SSLError 등 영구 설정오류까지 5회 지연 후 실패, "그 외 즉시 raise" 위배·진짜 버그 은폐. ② `ConnectTimeout/ReadTimeout`만 — 보고된 에러가 generic `ConnectionError`("Max retries exceeded")로도 와 동일 버그 잔존. ③ 전송용 별도 재시도 예산 — 상태·복잡도↑, 현 필요 대비 과설계. ④ ADR 미작성 — ADR 0004가 retryable 패밀리·"그 외 즉시 raise"를 명시 소유 → transport만 코드에 두면 미래 독자 맥락 유실.

@@ -181,6 +181,21 @@ class KisClient:
                 status = resp.status_code
                 body = _safe_json(resp)
             except Exception as e:
+                # transport transient(ConnectTimeout/ReadTimeout/conn reset/
+                # "Max retries exceeded")는 JSON-transient와 동일 단일 예산·
+                # backoff로 재시도 (전 콜 idempotent GET이라 안전, ADR 0004
+                # "추가 — 2026-05-18"). SSLError(영구 TLS)·그 외는 즉시 raise
+                # (설정·실에러 은폐 금지). 소진 시 원 예외를 cause로 보존.
+                is_transport_transient = isinstance(
+                    e, (requests.ConnectionError, requests.Timeout)
+                ) and not isinstance(e, requests.exceptions.SSLError)
+                if is_transport_transient and attempt < self._max_retries:
+                    attempt += 1
+                    from ...nodes.progress import raise_if_cancelled
+
+                    raise_if_cancelled()
+                    self._sleep(self._backoff(attempt))
+                    continue
                 raise DataSourceError(source="kis", query=query, cause=e) from e
 
             retryable = (

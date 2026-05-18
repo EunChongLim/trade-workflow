@@ -7,6 +7,7 @@ KIS는 HTTP 200이라도 body ``rt_cd != "0"`` 이면 실패. 공식 API라 한�
 from __future__ import annotations
 
 import pytest
+import requests
 
 from swing_trader.data_sources.errors import DataSourceError
 from swing_trader.data_sources.kis._client import KisClient
@@ -187,3 +188,105 @@ def test_rate_limit_paces_calls():
     t["v"] = 0.05              # 0.05s 경과
     c.get("/a", "T", {})       # 0.15s 더 기다려야
     assert slept and abs(slept[-1] - 0.15) < 1e-9
+
+
+# ─────────────────────────────────────────────────────────────────────
+# transport(전송) 계층 transient 재시도 (ADR 0004 "추가 — 2026-05-18")
+# 단일 ConnectTimeout 등으로 장시간 백테스트가 abort되던 버그.
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _RaiseThenOk:
+    """1회차에 주입 예외, 2회차부터 정상 OK 응답."""
+
+    def __init__(self, exc: Exception):
+        self._exc = exc
+        self.calls = 0
+
+    def __call__(self, url, headers=None, params=None, **kw):
+        self.calls += 1
+        if self.calls == 1:
+            raise self._exc
+
+        class _R:
+            status_code = 200
+
+            def json(_s):
+                return {"rt_cd": "0", "output": [{"x": 1}]}
+
+        return _R()
+
+
+def test_retries_on_connect_timeout_then_succeeds():
+    slept: list[float] = []
+    g = _RaiseThenOk(requests.exceptions.ConnectTimeout("connect timed out"))
+    c = _client(
+        g, sleep=slept.append, backoff_base=0.01, max_per_sec=0,
+        jitter=lambda: 0.0,
+    )
+    out = c.get("/uapi/x", "T", {})
+    assert out["output"] == [{"x": 1}]
+    assert g.calls == 2          # 1회 재시도 후 성공
+    assert slept == [0.01]       # transport도 JSON-transient와 동일 backoff
+
+
+class _AlwaysRaise:
+    def __init__(self, exc: Exception):
+        self._exc = exc
+        self.calls = 0
+
+    def __call__(self, url, headers=None, params=None, **kw):
+        self.calls += 1
+        raise self._exc
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        requests.exceptions.SSLError("cert verify failed"),  # 영구 TLS
+        requests.exceptions.InvalidURL("bad url"),           # 설정 오류
+        requests.exceptions.MissingSchema("no scheme"),      # 설정 오류
+    ],
+)
+def test_non_transient_transport_is_not_retried(exc):
+    slept: list[float] = []
+    g = _AlwaysRaise(exc)
+    c = _client(g, sleep=slept.append, backoff_base=0.01, max_per_sec=0)
+    with pytest.raises(DataSourceError):
+        c.get("/uapi/x", "T", {})
+    assert g.calls == 1   # 즉시 raise (설정·실에러 은폐 금지)
+    assert slept == []    # backoff 없음
+
+
+def test_transport_transient_exhausts_unified_budget_then_raises_with_cause():
+    slept: list[float] = []
+    err = requests.exceptions.ConnectTimeout("connect timed out")
+    g = _AlwaysRaise(err)
+    c = _client(
+        g, sleep=slept.append, backoff_base=0.01, max_retries=3,
+        max_per_sec=0, jitter=lambda: 0.0,
+    )
+    with pytest.raises(DataSourceError) as e:
+        c.get("/uapi/x", "T", {})
+    assert g.calls == 4                       # 1 + max_retries(3) — 통합 예산
+    assert slept == [0.01, 0.02, 0.04]        # JSON-transient와 동일 backoff
+    assert e.value.cause is err               # 원 transport 예외 보존
+
+
+def test_transport_retry_is_cancel_aware_single_channel():
+    import threading
+
+    from swing_trader.nodes.errors import PipelineCancelledError
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    g = _AlwaysRaise(requests.exceptions.ConnectTimeout("timed out"))
+    c = _client(g, sleep=lambda _s: None, backoff_base=0.01, max_per_sec=0)
+    ev = threading.Event()
+    ev.set()  # 시작부터 취소 — backoff 전 raise_if_cancelled가 즉시 잡아야
+    prev = set_sink("n", lambda _e: None, cancel_event=ev)
+    try:
+        with pytest.raises(PipelineCancelledError):
+            c.get("/uapi/x", "T", {})
+    finally:
+        restore_sink(prev)
+    assert g.calls == 1   # 1회 실패 → backoff 전 취소 → 무한 재시도 안 함
