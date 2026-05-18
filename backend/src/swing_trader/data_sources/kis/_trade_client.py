@@ -1,0 +1,210 @@
+"""KisTradeClient — Phase 2 모의 전용 주문 클라이언트 (ADR 0005/0006).
+
+데이터(KisClient, GET)와 **분리된 별도 주문 클라이언트**. 모의 도메인
+(`openapivts...:29443`)을 코드에 고정하고 생성 시 assert — 환경변수만으로
+실계좌를 가리킬 수 없다(ADR 0006 모의 전용 하드가드). 자격증명은 데이터와
+분리된 `KIS_TRADE_*`. 실 모의주문 검증은 HITL(사용자 본인 모의계좌).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from .._http import install_default_timeout
+from ..errors import DataSourceError
+from ._token import KisTokenManager
+
+# 모의 도메인 — 코드 고정. 실전(:9443)은 본 클라이언트에 존재하지 않는다.
+_MOCK_BASE = "https://openapivts.koreainvestment.com:29443"
+_ORDER_CASH_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
+_CCLD_PATH = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
+_TR_BUY = "VTTC0012U"  # 모의 현금 매수 (실전 TTTC0012U는 본 클라 미보유)
+_TR_CCLD = "VTTC0081R"  # 모의 일별주문체결조회 (3개월이내)
+
+
+def _split_account(account: str) -> tuple[str, str]:
+    """`"CANO-PRDT"` → (CANO 8, ACNT_PRDT_CD 2). KIS 포탈 표기 형식."""
+    parts = account.split("-")
+    if len(parts) != 2 or len(parts[0]) != 8 or len(parts[1]) != 2:
+        raise DataSourceError(
+            source="kis-trade",
+            query="account",
+            cause=ValueError(
+                f"KIS_TRADE_ACCOUNT must be 'CANO(8)-PRDT(2)', got {account!r}"
+            ),
+        )
+    return parts[0], parts[1]
+
+
+class KisTradeClient:
+    def __init__(
+        self,
+        token_manager: KisTokenManager,
+        *,
+        app_key: str,
+        app_secret: str,
+        account: str,
+        base_url: str = _MOCK_BASE,
+        http_post: Callable[..., Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
+    ) -> None:
+        # 하드가드 (ADR 0006): 모의 도메인만 허용 — 실전 주입 즉시 거부.
+        if base_url != _MOCK_BASE:
+            raise DataSourceError(
+                source="kis-trade",
+                query="base_url",
+                cause=RuntimeError(
+                    f"trade client는 모의 도메인 전용 — live 차단 "
+                    f"(ADR 0006). got {base_url!r}"
+                ),
+            )
+        install_default_timeout()
+        self._tm = token_manager
+        self._app_key = app_key
+        self._app_secret = app_secret
+        self._cano, self._prdt = _split_account(account)
+        self._base_url = _MOCK_BASE
+        self._post = http_post if http_post is not None else requests.post
+        self._get = http_get if http_get is not None else requests.get
+
+    @classmethod
+    def from_env(cls, cache_dir: Path) -> "KisTradeClient":
+        """`KIS_TRADE_*` 자격증명으로 조립. 모의 도메인 고정(ADR 0006)."""
+        import os
+
+        key = os.environ.get("KIS_TRADE_APP_KEY", "")
+        secret = os.environ.get("KIS_TRADE_APP_SECRET", "")
+        account = os.environ.get("KIS_TRADE_ACCOUNT", "")
+        if not key or not secret or not account:
+            raise DataSourceError(
+                source="kis-trade",
+                query="from_env",
+                cause=RuntimeError(
+                    "KIS_TRADE_APP_KEY / KIS_TRADE_APP_SECRET / "
+                    "KIS_TRADE_ACCOUNT 미설정 — backend/.env에 모의 키·계좌 "
+                    "(.env.example 참고). 데이터 키(KIS_DATA_*)와 별개."
+                ),
+            )
+        cache_dir = Path(cache_dir)
+        tm = KisTokenManager(
+            key,
+            secret,
+            base_url=_MOCK_BASE,
+            cache_path=cache_dir / "kis_trade_token.json",
+        )
+        return cls(
+            tm, app_key=key, app_secret=secret, account=account,
+            base_url=_MOCK_BASE,
+        )
+
+    def _headers(self, tr_id: str) -> dict[str, str]:
+        return {
+            "content-type": "application/json; charset=utf-8",
+            "authorization": f"Bearer {self._tm.token()}",
+            "appkey": self._app_key,
+            "appsecret": self._app_secret,
+            "tr_id": tr_id,
+            "custtype": "P",
+        }
+
+    def order_cash_buy(self, ticker: str, qty: int) -> dict[str, Any]:
+        """모의계좌 현금 시장가 매수 주문. 체결 조회는 S1 후속(노드)."""
+        query = f"{_ORDER_CASH_PATH} {_TR_BUY}"
+        body = {
+            "CANO": self._cano,
+            "ACNT_PRDT_CD": self._prdt,
+            "PDNO": ticker,
+            "ORD_DVSN": "01",  # 시장가
+            "ORD_QTY": str(qty),
+            "ORD_UNPR": "0",   # 시장가 → 단가 0
+        }
+        try:
+            resp = self._post(
+                f"{self._base_url}{_ORDER_CASH_PATH}",
+                headers=self._headers(_TR_BUY),
+                json=body,
+            )
+            status = resp.status_code
+            data = resp.json()
+        except Exception as e:
+            raise DataSourceError(
+                source="kis-trade", query=query, cause=e
+            ) from e
+        if status != 200 or str(data.get("rt_cd", "")) != "0":
+            raise DataSourceError(
+                source="kis-trade",
+                query=query,
+                cause=RuntimeError(
+                    f"{data.get('msg_cd', '')} {data.get('msg1', '')}".strip()
+                    or f"HTTP {status}"
+                ),
+            )
+        return data
+
+    def inquire_order_fill(self, order_no: str) -> dict[str, Any]:
+        """주문번호의 체결 상태 — 일별주문체결조회(VTTC0081R, 모의).
+
+        반환 {order_no, filled_qty:int, avg_price:float, status}. 매칭
+        주문 없으면 filled_qty=0(미체결로 간주, 가정 체결 금지).
+        """
+        from datetime import date
+
+        today = date.today().strftime("%Y%m%d")
+        query = f"{_CCLD_PATH} {_TR_CCLD}"
+        params = {
+            "CANO": self._cano,
+            "ACNT_PRDT_CD": self._prdt,
+            "INQR_STRT_DT": today,
+            "INQR_END_DT": today,
+            "SLL_BUY_DVSN_CD": "00",
+            "INQR_DVSN": "00",
+            "PDNO": "",
+            "CCLD_DVSN": "00",
+            "ORD_GNO_BRNO": "",
+            "ODNO": "",
+            "INQR_DVSN_3": "00",
+            "INQR_DVSN_1": "",
+            "CTX_AREA_FK100": "",
+            "CTX_AREA_NK100": "",
+        }
+        try:
+            resp = self._get(
+                f"{self._base_url}{_CCLD_PATH}",
+                headers=self._headers(_TR_CCLD),
+                params=params,
+            )
+            status = resp.status_code
+            data = resp.json()
+        except Exception as e:
+            raise DataSourceError(
+                source="kis-trade", query=query, cause=e
+            ) from e
+        if status != 200 or str(data.get("rt_cd", "")) != "0":
+            raise DataSourceError(
+                source="kis-trade",
+                query=query,
+                cause=RuntimeError(
+                    f"{data.get('msg_cd', '')} {data.get('msg1', '')}".strip()
+                    or f"HTTP {status}"
+                ),
+            )
+        for row in data.get("output1", []) or []:
+            if str(row.get("odno", "")) == str(order_no):
+                qty = int(float(row.get("tot_ccld_qty", "0") or "0"))
+                avg = float(row.get("avg_prvs", "0") or "0")
+                return {
+                    "order_no": order_no,
+                    "filled_qty": qty,
+                    "avg_price": avg,
+                    "status": "filled" if qty > 0 else "unfilled",
+                }
+        return {
+            "order_no": order_no,
+            "filled_qty": 0,
+            "avg_price": 0.0,
+            "status": "unfilled",
+        }
