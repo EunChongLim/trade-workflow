@@ -178,13 +178,35 @@ swing-trader의 MVP 단계별 구현 작업 가이드. 다음 세션(다른 AI �
 
 ---
 
-## Phase 2 (참고)
+## Phase 2 — 자동매매 (Trade 노드 3모드 + 무인 데몬)
 
-Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
+권위 출처: **[ADR 0005](adr/0005-trade-node-three-modes-and-autotrade-daemon.md)**(구조·실행모델), **[ADR 0006](adr/0006-paper-only-hard-guard-live-blocked.md)**(모의 전용 하드가드·실운영 차단). CONTEXT.md "Trade 노드(3 실행 모드)".
 
-- Trade 카테고리 (KIS 모의투자 API)
-- 사용자 정의 노드 GUI 빌더
-- 포트폴리오/매매 관리 대시보드
+### 목표
+백테스트로 검증한 매매 규칙을 **그대로 전진(실시간)으로 모의계좌에 무인 자동매매**(실테스트)하여, 백테스트 낙관(상한가/유동성 미체결)을 금전 리스크 0으로 실증한다. 실운영(실계좌)은 안전상 차단(별 go-live ADR 전까지 코드경로 0).
+
+### 완료 기준
+1. 캔버스에서 발굴 파이프라인 + `Trade` 노드(`mode=실테스트`, 진입/청산/max_positions 파라미터) 구성 → "활성화"
+2. 백엔드 일일 EOD 스케줄러가 영업일 장마감 후 자동: 발굴 → 익일 시장가 진입 주문 → 매 영업일 stop/take/time 청산 주문 (KIS 모의계좌)
+3. 재기동/크래시 후 다음 기동이 KIS 잔고 재조회로 자가치유(중복주문 없음), 주문 거부/미체결은 가정 체결 없이 로그
+4. `mode=실운영` 선택 시 즉시 거부(차단 플레이스홀더), 실주문 코드경로 0·모의 도메인 하드가드 검증
+5. 백테스트 모드 결과는 기존과 불변(공유 규칙 엔진 추출 회귀 0)
+
+### 작업 단위 (tracer-bullet 수직 슬라이스, 상세는 `.scratch/`)
+1. **공유 규칙 엔진 추출** — `BacktestNode._discover/_open_position/_check_exit`의 진입/청산/max_positions 결정 로직을 시뮬레이션과 분리, 실행 어댑터 인터페이스화. 기존 백테스트 결과 불변이 회귀 기준.
+2. **Trade 3모드 노드** — `Trade` 메타노드 + `mode` 파라미터, 백테스트 흡수. `mode=실운영`은 즉시 거부 가드([ADR 0006]).
+3. **KIS 모의 trade 클라이언트** — `KIS_TRADE_*` 키, 모의 도메인 고정+assert, 주문(POST)·잔고(`inquire-balance`), 멱등 dedup. 데이터 클라이언트와 분리([ADR 0004]/[ADR 0006]).
+4. **거래일 멱등 원장** — SQLite에 의도·처리한 거래일·주문 dedup. KIS 잔고=진실, 원장=의도.
+5. **EOD 스케줄러** — 백엔드 내 APScheduler, 활성 스펙 1개를 영업일 EOD 트리거 → 기존 엔진으로 Trade(실테스트) 실행. 자가치유·실패 시 중지+표면화.
+6. **활성 스펙 배포 UI** — 파이프라인을 단일 활성 자동매매 스펙으로 명시 활성화/해제, 상태·체결·잔고 표시.
+7. **무인 E2E 실증** — 모의계좌로 수영업일 무인 가동, 상한가/유동성 미체결이 실제로 관측되는지(백테스트 대비) 확인.
+
+### 예상 세션 수
+6~10 (안전-critical · 신규 인프라라 작업 단위당 1~2)
+
+### Phase 2 이후 (참고, 별도 계획)
+- 실운영(go-live) — 별 ADR(추가 가드·한도·수동확인·감사) 전까지 금지
+- 사용자 정의 노드 GUI 빌더 / 포트폴리오·매매 관리 대시보드
 
 ---
 
@@ -232,7 +254,8 @@ Phase 1 완성 후. 본 문서 범위 밖. 별도 계획 작성 예정.
 - [x] KIS 동시 in-flight 캡 + UI 설정 모달 (2026-05-17) — `KisClient` 가변 in-flight gate(취소-aware 획득, K≥1 강제, 기본 2) + `set_limit`, 최소 범용 `SettingsStore`(JSON 영속) + `GET/PUT /settings`(StrictInt≥1), FE 헤더 ⚙→`SettingsModal`. 병렬 필터 무제한(gate 대기)·동시 KIS 요청 K 캡. 이슈 `.scratch/kis-parallel-concurrency/`, 권위=ADR 0004 "추가 — 동시 in-flight 캡" 절. 비차단 후속: 안정 최대 K 라이브 사정.
 - [x] 메타-전용 상류 top-level skip (2026-05-17) — 메타 노드가 시점마다 재실행하는 상류는 top-level 1회 실행이 낭비 → 비-메타 종착점으로 가는 meta-free 경로 없는 노드를 skip(`Pipeline._compute_skip_set`, 메타=cut), `skipped` WS 이벤트 + FE 안내. 이슈 `.scratch/backtest-redundant-upstream/`, 권위=ADR 0001 "추가 — 메타-전용 상류 … skip" 절.
 - [x] 실행 진행 UX 개편 (2026-05-17) — 메타 워크플로는 노드-카운트 진행 무의미 → 백테스트 `business_days` 일자 진행을 단일 채널로 발행(`node_progress`에 `unit` 추가, 기본 "종목"/백테스트 "일"), 전체 요약은 상단 헤더(메타→일자, 비-메타→노드-카운트), skip 집계 회귀 흡수. 이슈 `.scratch/execution-progress-ux/`, 권위=ADR 0001 "진행 표시 귀결" 절.
-- [ ] **다음: Phase 2 진입** — 본 문서 범위 밖, 별도 계획 작성 예정. Trade 카테고리(KIS 모의투자 API — 사용자 계정 보유) / 사용자 정의 노드 GUI 빌더 / 포트폴리오·매매 관리 대시보드. ([CONTEXT.md](../CONTEXT.md) "Phase 2 (미래)" 참조)
+- [x] Phase 2 설계 확정 (2026-05-18) — grill-with-docs 2라운드로 Trade 노드 3모드(백테스트/실테스트/실운영)·공유 규칙 엔진·무인 일일 EOD 데몬·KIS 모의계좌 진실원본·모의 전용 하드가드(실운영 코드경로 0) 확정. **[ADR 0005](adr/0005-trade-node-three-modes-and-autotrade-daemon.md)·[ADR 0006](adr/0006-paper-only-hard-guard-live-blocked.md)** 작성, CONTEXT.md "Trade 노드(3 실행 모드)" 글로서리 갱신, 본 문서 "Phase 2" 절에 작업 단위 7개 분해.
+- [ ] **다음: Phase 2 작업 단위 1 (공유 규칙 엔진 추출)** — 위 "Phase 2" 절 참조. tracer-bullet 수직 슬라이스로 진행, 각 단위 triage→grill→tdd. (이후: 사용자 정의 노드 GUI 빌더 / 포트폴리오·매매 대시보드는 Phase 2 이후 별 계획.)
 - [ ] **비차단 후속(소규모)** — ① 안정 최대 동시 in-flight K 라이브 throwaway-하니스 사정(현 기본 2). ② `market_cap_range_filter` parquet 미캐시 콜드 ~75s — 디스크 캐시/가드/deprecate 중 택1(원칙은 `시가총액 규모`로 대체). ③ 콜드 첫 스캔 일반 지연(parquet 웜 이후 빠름). 모두 ADR 0004 "개정(병렬 부하 검증)" 한계 절 기록.
 
 ---
