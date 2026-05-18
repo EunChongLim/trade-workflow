@@ -22,3 +22,11 @@ def get_kis_client(request: Request):
     설정 PUT이 동시 in-flight 캡을 라이브 적용할 대상 (ADR 0004 "추가").
     """
     return request.app.state.kis_client
+
+
+def get_trade_client(request: Request):
+    """lifespan이 세팅한 모의 주문 클라이언트(또는 None). Phase 2
+    TradeNode 실테스트가 ExecutionContext로 받는다 (ADR 0005/0006).
+    KIS_TRADE_* 미설정이면 None — 실테스트 시 명확한 안내 에러.
+    """
+    return getattr(request.app.state, "trade_client", None)

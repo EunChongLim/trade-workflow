@@ -36,6 +36,9 @@ class ExecutionContext:
     data_source: DataSource | None = None
     reference_time: date | None = None
     cancel_event: threading.Event | None = None
+    # Phase 2 모의 주문 클라이언트 (TradeNode 실테스트, ADR 0005/0006).
+    # 데이터(data_source)와 분리된 별도 클라이언트 — duck-typed(주입/lifespan).
+    trade_client: object | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""

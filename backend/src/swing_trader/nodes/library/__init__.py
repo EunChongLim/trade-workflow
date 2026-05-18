@@ -31,6 +31,7 @@ from .scores import (
     VolumeScoreNode,
 )
 from .sources import AllMarketSourceNode, CustomTickersSourceNode
+from .trade import TradeNode
 
 ALL_LIBRARY_NODES = [
     CustomTickersSourceNode,
@@ -61,6 +62,7 @@ ALL_LIBRARY_NODES = [
     TelegramNotifyOutputNode,
     DiscoveryPersistOutputNode,
     BacktestNode,
+    TradeNode,
 ]
 
 
@@ -78,6 +80,7 @@ __all__ = [
     "ALL_LIBRARY_NODES",
     "AllMarketSourceNode",
     "BacktestNode",
+    "TradeNode",
     "BollingerBreakoutFilterNode",
     "BoxBreakoutFilterNode",
     "CandleChartOutputNode",

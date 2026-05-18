@@ -10,6 +10,7 @@ from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
 from .api.settings import router as settings_router
 from .data_sources import CachedDataSource, KisDataSource
+from .data_sources.errors import DataSourceError
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
@@ -36,6 +37,15 @@ async def lifespan(app: FastAPI):
     base.client.set_limit(
         app.state.settings.get("max_inflight", DEFAULT_MAX_INFLIGHT)
     )
+    # Phase 2 모의 주문 클라이언트 (ADR 0005/0006) — KIS_TRADE_* 있을
+    # 때만 조립(선택적). 미설정이면 None → 앱은 정상 기동하고 TradeNode
+    # 실테스트 실행 시에만 명확한 안내 에러. 모의 도메인은 코드 고정.
+    try:
+        from .data_sources.kis._trade_client import KisTradeClient
+
+        app.state.trade_client = KisTradeClient.from_env(cache_dir)
+    except DataSourceError:
+        app.state.trade_client = None
     yield
     clear_registry()
 
