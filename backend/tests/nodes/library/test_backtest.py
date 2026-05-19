@@ -1,7 +1,11 @@
-"""BacktestNode 단위 테스트.
+"""TradeNode(mode=백테스트) 단위 테스트 — 공유 sim 어댑터 시뮬레이션.
 
-작업 단위 3a (기존): 단일 시점, sub-pipeline 1회 실행.
-작업 단위 3b (현재): 시점 N개 순회 + 진입/청산 규칙 + 거래내역 DataFrame.
+ADR 0005: BacktestNode는 삭제·일원화되어 백테스트 시뮬은 Trade 노드
+``mode=백테스트``가 공유 규칙 엔진(``run_backtest``)을 구동한다. 본 스위트는
+구 BacktestNode 회귀 스위트를 ``TradeNode(TradeParams(mode="백테스트", ..))``로
+충실 이관한 것으로, 결과 기대값(assert)이 추출 전과 비트-동일임을 증명한다.
+
+작업 단위 3a/3b의 시점 순회 + 진입/청산 규칙 + 거래내역 DataFrame 시나리오.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext
-from swing_trader.nodes.library.backtest import BacktestNode, BacktestParams
+from swing_trader.nodes.library.trade import TradeNode, TradeParams
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -124,18 +128,18 @@ def _net(entry: float, exit_: float, c: float = 0.00015, t: float = 0.0020) -> f
 
 
 # ─────────────────────────────────────────────────────────────────────
-# 메타데이터 (기존)
+# 메타데이터 (TradeNode/TradeParams 대상 — ADR 0005 일원화)
 # ─────────────────────────────────────────────────────────────────────
 
 
-def test_backtest_metadata():
-    assert BacktestNode.type_name == "backtest"
-    assert BacktestNode.display_name == "백테스트"
+def test_trade_metadata():
+    assert TradeNode.type_name == "trade"
+    assert TradeNode.display_name == "Trade"
 
 
-def test_all_backtest_params_have_korean_descriptions():
-    """모든 백테스트 파라미터에 한글 설명이 있어야 한다 (ParameterPanel 노출)."""
-    schema = BacktestParams.model_json_schema()
+def test_all_trade_params_have_korean_descriptions():
+    """모든 Trade 파라미터에 한글 설명이 있어야 한다 (ParameterPanel 노출)."""
+    schema = TradeParams.model_json_schema()
     props = schema["properties"]
     for key, prop in props.items():
         # nullable 필드는 anyOf로 감싸여도 description은 바깥에 있다
@@ -146,22 +150,38 @@ def test_all_backtest_params_have_korean_descriptions():
         )
 
 
+def _date_format(prop: dict) -> str | None:
+    """top-level 또는 anyOf 분기(Optional 필드) 어느 쪽이든 format을 찾는다.
+
+    TradeParams의 start_date/end_date는 ``date | None``이라 pydantic v2가
+    ``anyOf: [{format: date}, {null}]``로 감싼다 — 프론트 날짜 picker 근거는
+    그 안에 있다.
+    """
+    if prop.get("format") is not None:
+        return prop["format"]
+    for branch in prop.get("anyOf", []):
+        if branch.get("format") is not None:
+            return branch["format"]
+    return None
+
+
 def test_date_params_emit_date_format_for_frontend_picker():
     """start_date/end_date는 JSON Schema에 format=date — 프론트가 날짜 선택
     입력(<input type=date>)으로 렌더하는 근거."""
-    props = BacktestParams.model_json_schema()["properties"]
-    assert props["start_date"].get("format") == "date"
-    assert props["end_date"].get("format") == "date"
+    props = TradeParams.model_json_schema()["properties"]
+    assert _date_format(props["start_date"]) == "date"
+    assert _date_format(props["end_date"]) == "date"
 
 
 # ─────────────────────────────────────────────────────────────────────
-# BacktestParams 검증 — model_validator
+# TradeParams(mode=백테스트) 검증 — model_validator
 # ─────────────────────────────────────────────────────────────────────
 
 
 def test_capital_params_defaults_and_validation():
     # 미설정 기본: 자본금 None, 복리 True, 비용은 2026 시장 평균 기본값
-    p = BacktestParams(
+    p = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=3,
@@ -173,7 +193,8 @@ def test_capital_params_defaults_and_validation():
     assert p.tax_pct == pytest.approx(0.0020)
 
     # 설정 시 양수만 허용
-    ok = BacktestParams(
+    ok = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=2,
@@ -186,7 +207,8 @@ def test_capital_params_defaults_and_validation():
     assert ok.initial_capital == 10_000_000
     assert ok.compounding is False
     with pytest.raises(Exception):
-        BacktestParams(
+        TradeParams(
+            mode="백테스트",
             start_date=date(2025, 1, 1),
             end_date=date(2025, 1, 31),
             max_positions=2,
@@ -194,7 +216,8 @@ def test_capital_params_defaults_and_validation():
             initial_capital=0,
         )
     with pytest.raises(Exception):
-        BacktestParams(
+        TradeParams(
+            mode="백테스트",
             start_date=date(2025, 1, 1),
             end_date=date(2025, 1, 31),
             max_positions=2,
@@ -204,8 +227,9 @@ def test_capital_params_defaults_and_validation():
 
 
 def test_params_requires_at_least_one_exit_rule():
-    with pytest.raises(Exception, match="at least one"):
-        BacktestParams(
+    with pytest.raises(Exception, match="청산 규칙 최소 1개"):
+        TradeParams(
+            mode="백테스트",
             start_date=date(2025, 1, 1),
             end_date=date(2025, 1, 31),
             max_positions=3,
@@ -214,19 +238,22 @@ def test_params_requires_at_least_one_exit_rule():
 
 def test_params_accepts_single_exit_rule():
     # 셋 중 하나만 있어도 OK
-    BacktestParams(
+    TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=3,
         hold_days=5,
     )
-    BacktestParams(
+    TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=3,
         stop_loss_pct=0.05,
     )
-    BacktestParams(
+    TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=3,
@@ -236,7 +263,8 @@ def test_params_accepts_single_exit_rule():
 
 def test_params_limit_price_requires_entry_limit_pct():
     with pytest.raises(Exception, match="entry_limit_pct"):
-        BacktestParams(
+        TradeParams(
+            mode="백테스트",
             start_date=date(2025, 1, 1),
             end_date=date(2025, 1, 31),
             max_positions=3,
@@ -246,7 +274,8 @@ def test_params_limit_price_requires_entry_limit_pct():
 
 
 def test_params_defaults():
-    p = BacktestParams(
+    p = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 1),
         end_date=date(2025, 1, 31),
         max_positions=3,
@@ -284,7 +313,8 @@ def test_run_meta_emits_node_progress_per_business_day():
         ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
     )
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -295,7 +325,7 @@ def test_run_meta_emits_node_progress_per_business_day():
     events: list[dict] = []
     prev = set_sink("bt", events.append, min_interval=0.0)
     try:
-        BacktestNode(params).run_meta(sub_runner, ctx)
+        TradeNode(params).run_meta(sub_runner, ctx)
     finally:
         restore_sink(prev)
 
@@ -328,14 +358,15 @@ def test_return_pct_is_net_of_default_costs():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
         hold_days=2,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     c, t = 0.00015, 0.0020
     expected = (106.0 * (1 - c - t) - 100.0 * (1 + c)) / (100.0 * (1 + c))
@@ -362,14 +393,15 @@ def test_hold_days_exit_at_close():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
         hold_days=2,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     assert len(out) == 1
     row = out.iloc[0]
@@ -400,7 +432,8 @@ def test_stop_loss_exit_when_low_breaches():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -408,7 +441,7 @@ def test_stop_loss_exit_when_low_breaches():
         stop_loss_pct=0.05,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["exit_reason"] == "stop_loss"
@@ -431,7 +464,8 @@ def test_take_profit_exit_when_high_breaches():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -439,7 +473,7 @@ def test_take_profit_exit_when_high_breaches():
         take_profit_pct=0.10,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["exit_reason"] == "take_profit"
@@ -463,7 +497,8 @@ def test_first_trigger_priority_stop_then_take_then_time():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -472,7 +507,7 @@ def test_first_trigger_priority_stop_then_take_then_time():
         take_profit_pct=0.10,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
     assert out.iloc[0]["exit_reason"] == "stop_loss"
 
 
@@ -494,7 +529,8 @@ def test_entry_rule_next_day_close():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -502,7 +538,7 @@ def test_entry_rule_next_day_close():
         entry_rule="next_day_close",
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["entry_price"] == 102.0  # 1월 6일 종가
@@ -524,7 +560,8 @@ def test_entry_rule_limit_price_fills_when_low_below_limit():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -533,7 +570,7 @@ def test_entry_rule_limit_price_fills_when_low_below_limit():
         entry_limit_pct=-0.01,  # -1%
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["entry_price"] == pytest.approx(99.0)  # 100 * 0.99
@@ -553,7 +590,8 @@ def test_entry_rule_limit_price_skips_when_not_filled():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -562,7 +600,7 @@ def test_entry_rule_limit_price_skips_when_not_filled():
         entry_limit_pct=-0.02,  # 98원 limit
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     assert len(out) == 0  # 거래 없음
 
@@ -598,7 +636,8 @@ def test_sort_by_column_picks_top_n():
         }
     )
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
@@ -606,7 +645,7 @@ def test_sort_by_column_picks_top_n():
         sort_by_column="score_x",
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     # B(90), C(70) 매수. A(50)는 skip.
     assert set(out["ticker"]) == {"B", "C"}
@@ -627,14 +666,15 @@ def test_no_sort_uses_row_order():
     sub_runner = _FakeSubRunner(
         {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}, {"ticker": "C"}]}
     )
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
         hold_days=1,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     # 행 순서 A, B 상위 2개
     assert set(out["ticker"]) == {"A", "B"}
@@ -665,7 +705,8 @@ def test_max_positions_full_skips_new_discoveries():
             date(2025, 1, 8): [{"ticker": "D"}],
         }
     )
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 8),
         max_positions=2,
@@ -673,7 +714,7 @@ def test_max_positions_full_skips_new_discoveries():
         interval=3,  # 1/5, 1/8 두 시점
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     # B, C만 거래됨. D는 skip
     assert set(out["ticker"]) == {"B", "C"}
@@ -686,7 +727,8 @@ def test_interval_visits_every_n_business_days():
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days)
     sub_runner = _FakeSubRunner({})
 
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 9),
         max_positions=1,
@@ -694,7 +736,7 @@ def test_interval_visits_every_n_business_days():
         interval=2,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    BacktestNode(params).run_meta(sub_runner, ctx)
+    TradeNode(params).run_meta(sub_runner, ctx)
 
     # 1/5, 1/7, 1/9 — 3개
     assert sub_runner.calls == [date(2025, 1, 5), date(2025, 1, 7), date(2025, 1, 9)]
@@ -719,14 +761,15 @@ def test_trades_include_entry_score_columns():
     sub_runner = _FakeSubRunner(
         {date(2025, 1, 5): [{"ticker": "A", "score_volume": 87.5, "score_momentum": 65.2}]}
     )
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
         hold_days=1,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["score_volume"] == 87.5
@@ -737,14 +780,15 @@ def test_empty_discovery_at_visit_yields_no_trade():
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
     ds = _FakeDataSource(ohlcv=pd.DataFrame(), business_days=business_days)
     sub_runner = _FakeSubRunner({date(2025, 1, 5): []})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
         hold_days=1,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     # 빈 거래내역 — DataFrame은 비어있고 기본 컬럼만 갖춤
     assert len(out) == 0
@@ -769,14 +813,15 @@ def test_metrics_attached_to_each_trade_row():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
         hold_days=1,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     assert "metrics" in out.columns
     assert "equity_curve" in out.columns
@@ -816,7 +861,8 @@ def test_equity_curve_records_each_trade_exit_in_order():
     sub_runner = _FakeSubRunner(
         {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}]}
     )
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
@@ -825,7 +871,7 @@ def test_equity_curve_records_each_trade_exit_in_order():
         take_profit_pct=0.10,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     equity_curve = out.iloc[0]["equity_curve"]
     assert isinstance(equity_curve, list)
@@ -880,14 +926,15 @@ def test_equity_curve_aggregates_trades_with_same_exit_date():
     sub_runner = _FakeSubRunner(
         {date(2025, 1, 5): [{"ticker": "A"}, {"ticker": "B"}]}
     )
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
         hold_days=2,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     equity_curve = out.iloc[0]["equity_curve"]
     dates = [p["date"] for p in equity_curve]
@@ -905,14 +952,15 @@ def test_empty_trades_does_not_attach_metrics():
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7)]
     ds = _FakeDataSource(ohlcv=pd.DataFrame(), business_days=business_days)
     sub_runner = _FakeSubRunner({date(2025, 1, 5): []})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=2,
         hold_days=1,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
     assert len(out) == 0
     # metrics/equity_curve는 빈 결과에 없음 (호환성)
     assert "metrics" not in out.columns or len(out) == 0
@@ -933,14 +981,15 @@ def test_no_exit_until_end_keeps_open_position_until_data_end():
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
 
     # hold_days=100 — 데이터 범위 밖. 강제 청산되어야 함.
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=100,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     row = out.iloc[0]
     assert row["exit_date"] == date(2025, 1, 8)
@@ -953,8 +1002,8 @@ def test_no_exit_until_end_keeps_open_position_until_data_end():
 # ─────────────────────────────────────────────────────────────────────
 
 
-def test_pipeline_runs_backtest_meta_node_replaying_sub_pipeline():
-    """Source → Backtest 그래프 — Pipeline이 메타 노드 만나면 sub_spec 추출 + sub_runner 호출.
+def test_pipeline_runs_trade_meta_node_replaying_sub_pipeline():
+    """Source → Trade(mode=백테스트) 그래프 — Pipeline이 메타 노드 만나면 sub_spec 추출 + sub_runner 호출.
 
     작업 단위 3a 호환 테스트: 백테스트 파라미터 없이도 동작은 못 함. 3b부터는 파라미터 필수.
     여기서는 최소 파라미터 + fake data source로 통합 동작만 확인.
@@ -983,15 +1032,16 @@ def test_pipeline_runs_backtest_meta_node_replaying_sub_pipeline():
 
     clear_registry()
     register_node(DummySource)
-    register_node(BacktestNode)
+    register_node(TradeNode)
 
     spec = PipelineSpec(
         nodes=[
             NodeSpec(id="src", type="dummy_source"),
             NodeSpec(
                 id="bt",
-                type="backtest",
+                type="trade",
                 params={
+                    "mode": "백테스트",
                     "start_date": "2025-01-14",
                     "end_date": "2025-01-14",
                     "max_positions": 3,
@@ -1031,7 +1081,8 @@ def test_capital_layer_attaches_won_fields_and_curve():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -1039,7 +1090,7 @@ def test_capital_layer_attaches_won_fields_and_curve():
         initial_capital=1_000_000,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     c, t = 0.00015, 0.0020
     buy_unit = 100.0 * (1 + c)
@@ -1087,7 +1138,8 @@ def _two_trade_setup():
 
 def test_compounding_true_grows_next_position():
     ds, sub_runner = _two_trade_setup()
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 7),
         max_positions=1,
@@ -1096,7 +1148,7 @@ def test_compounding_true_grows_next_position():
         compounding=True,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
+    out = TradeNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
 
     assert len(out) == 2
     s1, s2 = int(out.iloc[0]["shares"]), int(out.iloc[1]["shares"])
@@ -1108,7 +1160,8 @@ def test_compounding_false_keeps_fixed_size():
     import math
 
     ds, sub_runner = _two_trade_setup()
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 7),
         max_positions=1,
@@ -1117,7 +1170,7 @@ def test_compounding_false_keeps_fixed_size():
         compounding=False,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
+    out = TradeNode(params).run_meta(sub_runner, ctx).sort_values("entry_date")
 
     assert len(out) == 2
     fixed = math.floor((1_000_000 / 1) / (100.0 * (1 + 0.00015)))
@@ -1138,7 +1191,8 @@ def test_skip_entry_when_cannot_afford_one_share():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -1146,7 +1200,7 @@ def test_skip_entry_when_cannot_afford_one_share():
         initial_capital=50_000,  # 1주(=10만+) 보다 적음
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     assert len(out) == 0  # 진입 자체가 skip되어 거래 없음
 
@@ -1164,7 +1218,8 @@ def test_capital_mdd_reflects_unrealized_holding_loss():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
@@ -1172,7 +1227,7 @@ def test_capital_mdd_reflects_unrealized_holding_loss():
         initial_capital=1_000_000,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     m = out.iloc[0]["metrics"]
     # 실현은 이익(120 청산)인데 보유 중 1/7 -30% 평가손 → MTM MDD는 크게 음수
@@ -1196,14 +1251,15 @@ def test_no_initial_capital_means_zero_capital_fields():
     )
     ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"})
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5),
         end_date=date(2025, 1, 5),
         max_positions=1,
         hold_days=2,
     )  # initial_capital 미설정
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    out = BacktestNode(params).run_meta(sub_runner, ctx)
+    out = TradeNode(params).run_meta(sub_runner, ctx)
 
     assert "capital_curve" not in out.columns
     for col in ("shares", "invested", "pnl"):
@@ -1254,7 +1310,8 @@ def test_backtest_cancels_mid_loop_via_unified_sink_channel():
     ]
     ds = _FakeDataSource(business_days=business_days)
     sub_runner = _CancellingSubRunner()
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 2),
         end_date=date(2025, 1, 8),
         max_positions=1,
@@ -1266,7 +1323,7 @@ def test_backtest_cancels_mid_loop_via_unified_sink_channel():
     prev = set_sink("bt", lambda e: None, cancel_event=cancel, min_interval=0.0)
     try:
         with pytest.raises(PipelineCancelledError, match="backtest day="):
-            BacktestNode(params).run_meta(sub_runner, ctx)
+            TradeNode(params).run_meta(sub_runner, ctx)
     finally:
         restore_sink(prev)
 
@@ -1289,12 +1346,13 @@ def _bt(ohlcv, **params_kw):
         ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
     )
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
-    params = BacktestParams(
+    params = TradeParams(
+        mode="백테스트",
         start_date=date(2025, 1, 5), end_date=date(2025, 1, 5),
         max_positions=1, hold_days=100, **params_kw,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
-    return BacktestNode(params).run_meta(sub_runner, ctx).iloc[0]
+    return TradeNode(params).run_meta(sub_runner, ctx).iloc[0]
 
 
 def test_gap_down_through_stop_fills_at_open_not_stop_price():

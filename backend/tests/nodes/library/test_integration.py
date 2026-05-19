@@ -202,7 +202,7 @@ class _BacktestFakeDataSource(DataSource):
 
 
 def test_all_market_source_to_backtest_produces_trade_history():
-    """전체시장 Source → Backtest 메타 노드 — 라이브러리 등록 + 실제 sub-pipeline 재실행 통합."""
+    """전체시장 Source → Trade(mode=백테스트) 메타 노드 — 라이브러리 등록 + 실제 sub-pipeline 재실행 통합."""
     register_all_nodes()
 
     spec = PipelineSpec(
@@ -210,8 +210,9 @@ def test_all_market_source_to_backtest_produces_trade_history():
             NodeSpec(id="src", type="all_market_source"),
             NodeSpec(
                 id="bt",
-                type="backtest",
+                type="trade",
                 params={
+                    "mode": "백테스트",
                     "start_date": "2026-05-12",
                     "end_date": "2026-05-12",
                     "max_positions": 2,
@@ -238,7 +239,7 @@ def test_all_market_source_to_backtest_produces_trade_history():
 
 
 def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
-    """전체시장 Source → Backtest → CandleChart — 거래내역에 OHLCV nested 컬럼이 결합되는지 확인.
+    """전체시장 Source → Trade(mode=백테스트) → CandleChart — 거래내역에 OHLCV nested 컬럼이 결합되는지 확인.
 
     프론트는 ohlcv 컬럼이 있으면 차트 뷰로 분기하고, entry_date/exit_date 컬럼은 마커로 자동 매핑.
     """
@@ -249,8 +250,9 @@ def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
             NodeSpec(id="src", type="all_market_source"),
             NodeSpec(
                 id="bt",
-                type="backtest",
+                type="trade",
                 params={
+                    "mode": "백테스트",
                     "start_date": "2026-05-12",
                     "end_date": "2026-05-12",
                     "max_positions": 2,

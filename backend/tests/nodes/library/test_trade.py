@@ -235,16 +235,10 @@ class _BtSub:
         )
 
 
-def test_backtest_mode_equals_backtest_node_bit_identical():
-    # S2: Trade(mode=백테스트)는 BacktestNode와 동일 sim 어댑터를 구동
-    # → 같은 시나리오·파라미터에서 결과 DataFrame 비트-동일이어야 한다.
-    import pandas as pd
-
-    from swing_trader.nodes.library.backtest import (
-        BacktestNode,
-        BacktestParams,
-    )
-
+def test_backtest_mode_runs_via_shared_sim_engine():
+    # S2: BacktestNode 삭제·일원화(ADR 0005) — Trade(mode=백테스트)가 공유
+    # sim 어댑터를 구동해 거래내역을 낸다. 백테스트 시뮬 결과 전수 검증·
+    # 비트-동일 회귀는 tests/nodes/library/test_backtest.py가 담당(충실 이관).
     common = dict(
         start_date=date(2026, 5, 11),
         end_date=date(2026, 5, 13),
@@ -255,13 +249,8 @@ def test_backtest_mode_equals_backtest_node_bit_identical():
     ctx = ExecutionContext(
         reference_time=date(2026, 5, 13), data_source=_BtDS()
     )
-
-    out_bt = BacktestNode(BacktestParams(**common)).run_meta(_BtSub(), ctx)
     out_tr = TradeNode(
         TradeParams(mode="백테스트", **common)
     ).run_meta(_BtSub(), ctx)
 
-    assert len(out_tr) > 0  # 실제 거래가 난 시나리오
-    pd.testing.assert_frame_equal(
-        out_bt.reset_index(drop=True), out_tr.reset_index(drop=True)
-    )
+    assert len(out_tr) > 0  # 공유 엔진이 실제 거래를 산출

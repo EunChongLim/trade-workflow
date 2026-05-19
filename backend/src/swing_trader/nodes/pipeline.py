@@ -190,8 +190,8 @@ class Pipeline:
         형태의 dict를 받는다. None이면 단순 실행.
 
         ``cancel_event``가 set되면 다음 노드 실행 전 ``PipelineCancelledError``. 메타 노드
-        내부 루프(예: BacktestNode의 시점 순회)도 같은 cancel_event를 ``ExecutionContext``로
-        전달받아 자체 체크해야 한다.
+        내부 루프(예: Trade(mode=백테스트)의 시점 순회)도 같은 cancel_event를
+        ``ExecutionContext``로 전달받아 자체 체크해야 한다.
         """
         if context is None:
             context = ExecutionContext()
