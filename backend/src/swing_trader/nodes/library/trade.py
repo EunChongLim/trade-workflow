@@ -8,14 +8,16 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
-from ..rule_engine import Bar, decide_exit
+from ..rule_engine import Bar, EntryRule, decide_exit
+from ..sim_adapter import run_backtest
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
 
@@ -48,6 +50,98 @@ class TradeParams(ParamsBase):
         gt=0,
         description="익절 비율. 진입가(평균단가) 대비 이만큼 상승 시 청산 (예: 0.2=+20%).",
     )
+    # ── 백테스트 모드 전용 (ADR 0005: 동일 규칙 파라미터 흡수). 실테스트/
+    #    실운영은 미사용 → Optional. mode=백테스트일 때만 검증 강제. ──
+    start_date: date | None = Field(
+        default=None,
+        description="[백테스트] 시뮬레이션 시작 영업일 (YYYY-MM-DD).",
+    )
+    end_date: date | None = Field(
+        default=None,
+        description="[백테스트] 시뮬레이션 종료 영업일 (start_date 이상).",
+    )
+    max_positions: int | None = Field(
+        default=None,
+        ge=1,
+        description="[백테스트] 동시 보유 최대 종목 수. 초과 시 상위만 균등 매수.",
+    )
+    interval: int = Field(
+        default=1,
+        ge=1,
+        description="[백테스트] 발굴 주기(영업일). 1=매 영업일.",
+    )
+    entry_rule: EntryRule = Field(
+        default="next_day_open",
+        description=(
+            "[백테스트] 매수 시점. next_day_open=다음날 시가, "
+            "next_day_close=다음날 종가, limit_price=지정가(entry_limit_pct)."
+        ),
+    )
+    entry_limit_pct: float | None = Field(
+        default=None,
+        description="[백테스트] 지정가 매수 기준 비율 (entry_rule=limit_price 시).",
+    )
+    hold_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "[백테스트] 보유 영업일 경과 시 청산(time). 실테스트는 미사용 "
+            "(KIS 잔고에 entry_date 없음 — time 청산은 S3, ADR 0005)."
+        ),
+    )
+    initial_capital: float | None = Field(
+        default=None,
+        gt=0,
+        description="[백테스트] 초기 자본금(원). 설정 시 원화 손익·자산곡선 추가.",
+    )
+    compounding: bool = Field(
+        default=True,
+        description="[백테스트] 복리 여부. False면 매 진입 고정 규모.",
+    )
+    commission_pct: float = Field(
+        default=0.00015,
+        ge=0,
+        description="[백테스트] 위탁수수료율(분수). 매수·매도 양방향.",
+    )
+    tax_pct: float = Field(
+        default=0.0020,
+        ge=0,
+        description="[백테스트] 증권거래세율(분수). 매도 시에만.",
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "TradeParams":
+        if self.mode != "백테스트":
+            return self
+        # 백테스트는 기존 BacktestParams와 동일 제약 (sim 어댑터 계약).
+        if (
+            self.start_date is None
+            or self.end_date is None
+            or self.max_positions is None
+        ):
+            raise ValueError(
+                "TradeParams(mode=백테스트): start_date·end_date·"
+                "max_positions 필수"
+            )
+        if (
+            self.hold_days is None
+            and self.stop_loss_pct is None
+            and self.take_profit_pct is None
+        ):
+            raise ValueError(
+                "TradeParams(mode=백테스트): 청산 규칙 최소 1개 "
+                "(hold_days / stop_loss_pct / take_profit_pct)"
+            )
+        if self.entry_rule == "limit_price" and self.entry_limit_pct is None:
+            raise ValueError(
+                "TradeParams(mode=백테스트): entry_rule=limit_price는 "
+                "entry_limit_pct 필요"
+            )
+        if self.end_date < self.start_date:
+            raise ValueError(
+                "TradeParams(mode=백테스트): end_date는 start_date 이상"
+            )
+        return self
 
 
 class TradeNode(MetaNode):
@@ -69,15 +163,14 @@ class TradeNode(MetaNode):
             )
         if params.mode == "실테스트":
             return self._run_paper(sub_runner, context, params)
-        # mode == "백테스트": S1 경계 — 기존 Backtest 노드 사용.
-        # TradeNode로의 백테스트 흡수(공유 규칙 엔진 통합)는 S2 작업.
-        raise NodeContractError(
-            type_name=self.type_name,
-            message=(
-                "백테스트는 기존 Backtest 노드를 사용하세요. TradeNode "
-                "백테스트 모드 통합(공유 규칙 엔진)은 Phase 2 S2 작업입니다."
-            ),
-        )
+        # mode == "백테스트": 공유 규칙 엔진을 sim 어댑터로 구동
+        # (ADR 0005 — BacktestNode 일원화). data_source 보장은 노드 책임.
+        if context.data_source is None:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message="백테스트 모드는 ExecutionContext.data_source가 필요합니다.",
+            )
+        return run_backtest(params, sub_runner, context)
 
     _RESULT_COLS = [
         "action", "ticker", "ordered_qty", "filled_qty",

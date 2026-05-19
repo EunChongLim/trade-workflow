@@ -189,14 +189,79 @@ def test_paper_mode_no_exit_rules_skips_balance_inquiry():
     assert list(out["action"]) == ["진입"]
 
 
-def test_backtest_mode_defers_to_existing_backtest_node_s2():
-    # S1 경계: 백테스트 통합(흡수)은 S2. 그 전까지 기존 Backtest 노드
-    # 사용을 명확히 안내(raw NotImplementedError 아님).
-    sub = _SubRunner([{"ticker": "005930"}])
-    ctx = ExecutionContext(reference_time=date(2026, 5, 19))
-    node = TradeNode(TradeParams(mode="백테스트"))
-    with pytest.raises(NodeContractError) as e:
-        node.run_meta(sub, ctx)
-    msg = str(e.value)
-    assert "Backtest" in msg and "S2" in msg
-    assert sub.calls == []
+class _BtDS:
+    """sim 어댑터가 쓰는 business_days/ohlcv/names만 응답하는 fake."""
+
+    _BDAYS = [date(2026, 5, d) for d in (11, 12, 13, 14, 15)]
+
+    def get_business_days(self, s, e):
+        return [d for d in self._BDAYS if s <= d <= e]
+
+    def get_ohlcv(self, tickers, s, e):
+        import pandas as pd
+
+        if "005930" not in tickers:
+            return pd.DataFrame()
+        df = pd.DataFrame(
+            [
+                {
+                    "ticker": "005930", "date": pd.Timestamp(d),
+                    "open": 100.0, "high": 120.0, "low": 90.0,
+                    "close": 110.0, "volume": 1000,
+                }
+                for d in self._BDAYS
+            ]
+        )
+        m = (df["date"] >= pd.Timestamp(s)) & (df["date"] <= pd.Timestamp(e))
+        return df[m].reset_index(drop=True)
+
+    def get_ticker_names(self, tickers):
+        import pandas as pd
+
+        return pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+
+
+class _BtSub:
+    def __init__(self):
+        self.calls: list = []
+
+    def run_at(self, t):
+        from swing_trader.nodes import PipelineResult
+
+        self.calls.append(t)
+        return PipelineResult(
+            node_results={"x": [{"ticker": "005930", "score_v": 1.0}]},
+            terminal_node_ids=["x"],
+        )
+
+
+def test_backtest_mode_equals_backtest_node_bit_identical():
+    # S2: Trade(mode=백테스트)는 BacktestNode와 동일 sim 어댑터를 구동
+    # → 같은 시나리오·파라미터에서 결과 DataFrame 비트-동일이어야 한다.
+    import pandas as pd
+
+    from swing_trader.nodes.library.backtest import (
+        BacktestNode,
+        BacktestParams,
+    )
+
+    common = dict(
+        start_date=date(2026, 5, 11),
+        end_date=date(2026, 5, 13),
+        max_positions=1,
+        hold_days=1,
+        sort_by_column="score_v",
+    )
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 13), data_source=_BtDS()
+    )
+
+    out_bt = BacktestNode(BacktestParams(**common)).run_meta(_BtSub(), ctx)
+    out_tr = TradeNode(
+        TradeParams(mode="백테스트", **common)
+    ).run_meta(_BtSub(), ctx)
+
+    assert len(out_tr) > 0  # 실제 거래가 난 시나리오
+    pd.testing.assert_frame_equal(
+        out_bt.reset_index(drop=True), out_tr.reset_index(drop=True)
+    )
