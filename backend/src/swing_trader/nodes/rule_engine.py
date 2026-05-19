@@ -1,0 +1,133 @@
+"""공유 규칙 엔진 — 진입/청산 *결정*(의도)을 내리는 순수 결정자.
+
+ADR 0005(개정 2026-05-19): 세 실행 모드(백테스트/실테스트/실운영)가 같은
+엔진을 호출하고 실행 어댑터만 다르다. 엔진은 결정(의도)만 emit하고
+주문·체결·체결가는 산출하지 않는다 — 체결가는 어댑터 책임.
+
+ADR 0001(2026-05-18): 갭-체결 우선순위. 시가가 임계가를 갭으로 관통하면
+그 *시가*에 체결(임계가 아님). 갭 아니고 장중 터치면 임계가. 같은 바
+장중 stop&take 동시 충족은 보수적으로 stop-우선.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import pandas as pd
+
+EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
+ExitReason = Literal["time", "stop_loss", "take_profit", "end_of_data"]
+# 어댑터가 의도를 체결가로 해석하는 정책 (엔진은 가격을 내지 않는다):
+#  open=바 시가, stop=stop 임계가, take=take 임계가, close=바 종가,
+#  limit=시가·entry_limit_pct로 산출한 지정가
+ExitPricePolicy = Literal["open", "stop", "take", "close"]
+EntryPricePolicy = Literal["open", "close", "limit"]
+
+
+@dataclass(frozen=True)
+class Bar:
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+@dataclass(frozen=True)
+class ExitIntent:
+    reason: ExitReason
+    price_policy: ExitPricePolicy
+
+
+@dataclass(frozen=True)
+class EntryFillIntent:
+    price_policy: EntryPricePolicy
+
+
+def decide_entry(
+    *,
+    entry_rule: EntryRule,
+    bar: Bar,
+    entry_limit_pct: float | None,
+) -> EntryFillIntent | None:
+    """진입일 일봉 1개 기준 진입 *체결 결정*. 체결가는 내지 않는다.
+
+    next_day_open/close는 무조건 체결(정책 open/close). limit_price는
+    시가·entry_limit_pct로 산출한 지정가에 저가가 닿아야 체결(정책 limit),
+    아니면 미체결(``None``).
+    """
+    if entry_rule == "next_day_open":
+        return EntryFillIntent("open")
+    if entry_rule == "next_day_close":
+        return EntryFillIntent("close")
+    # limit_price
+    limit = bar.open * (1.0 + (entry_limit_pct or 0.0))
+    if bar.low > limit:
+        return None
+    return EntryFillIntent("limit")
+
+
+def decide_exit(
+    *,
+    entry_price: float,
+    bar: Bar,
+    days_held: int,
+    stop_loss_pct: float | None,
+    take_profit_pct: float | None,
+    hold_days: int | None,
+) -> ExitIntent | None:
+    """일봉 1개 기준 청산 *결정*. 체결가는 내지 않는다(어댑터가 정책 해석).
+
+    first-trigger 우선순위(ADR 0001): 갭-down stop → 갭-up take →
+    장중 stop → 장중 take → 시간. 트리거 없으면 ``None``.
+    """
+    stop_price = (
+        entry_price * (1.0 - stop_loss_pct) if stop_loss_pct is not None else None
+    )
+    take_price = (
+        entry_price * (1.0 + take_profit_pct)
+        if take_profit_pct is not None
+        else None
+    )
+    if stop_price is not None and bar.open <= stop_price:
+        return ExitIntent("stop_loss", "open")
+    if take_price is not None and bar.open >= take_price:
+        return ExitIntent("take_profit", "open")
+    if stop_price is not None and bar.low <= stop_price:
+        return ExitIntent("stop_loss", "stop")
+    if take_price is not None and bar.high >= take_price:
+        return ExitIntent("take_profit", "take")
+    if hold_days is not None and days_held >= hold_days:
+        return ExitIntent("time", "close")
+    return None
+
+
+def select_entries(
+    *,
+    rows: list[dict[str, Any]],
+    sort_by_column: str | None,
+    slots: int,
+    exclude_tickers: set[str],
+) -> list[dict[str, Any]]:
+    """발굴 후보 중 진입 *선택 결정*: ``sort_by_column`` 내림차순(동점은
+    입력 순서 보존 — 안정 정렬)으로 정렬 후, 보유/대기 중이 아닌 종목을
+    ``slots``개까지 고른다. 다음 영업일·진입가 등 실행은 어댑터 몫.
+    """
+    if slots <= 0 or not rows:
+        return []
+    df = pd.DataFrame(rows)
+    if sort_by_column and sort_by_column in df.columns:
+        df = df.sort_values(
+            sort_by_column, ascending=False, kind="mergesort"
+        )
+    selected: list[dict[str, Any]] = []
+    seen = set(exclude_tickers)
+    for cand in df.to_dict(orient="records"):
+        if len(selected) >= slots:
+            break
+        ticker = cand["ticker"]
+        if ticker in seen:
+            continue
+        selected.append(cand)
+        seen.add(ticker)
+    return selected

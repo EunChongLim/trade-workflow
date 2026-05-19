@@ -17,7 +17,7 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, Literal
+from typing import Any
 
 import pandas as pd
 from pydantic import Field, model_validator
@@ -25,9 +25,16 @@ from pydantic import Field, model_validator
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
 from ..progress import raise_if_cancelled, report_progress
-
-EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
-ExitReason = Literal["time", "stop_loss", "take_profit", "end_of_data"]
+from ..rule_engine import (
+    Bar,
+    EntryFillIntent,
+    EntryRule,
+    ExitIntent,
+    ExitReason,
+    decide_entry,
+    decide_exit,
+    select_entries,
+)
 
 _TRADE_BASE_COLUMNS = [
     "ticker",
@@ -380,15 +387,6 @@ class BacktestNode(MetaNode):
         if not rows:
             return
 
-        df_picks = pd.DataFrame(rows)
-        if (
-            params.sort_by_column
-            and params.sort_by_column in df_picks.columns
-        ):
-            df_picks = df_picks.sort_values(
-                params.sort_by_column, ascending=False, kind="mergesort"
-            )
-
         idx = bday_index.get(visit_t)
         if idx is None or idx + 1 >= len(business_days):
             return  # 다음 영업일 없음 — 진입 불가
@@ -397,21 +395,20 @@ class BacktestNode(MetaNode):
         held_or_queued = {p.ticker for p in positions} | {
             p.ticker for p in pending
         }
-        for cand in df_picks.to_dict(orient="records"):
-            if slots <= 0:
-                break
-            ticker = cand["ticker"]
-            if ticker in held_or_queued:
-                continue
+        # 선택 결정은 공유 규칙 엔진 (ADR 0005). 다음 영업일·진입은 어댑터.
+        for cand in select_entries(
+            rows=rows,
+            sort_by_column=params.sort_by_column,
+            slots=slots,
+            exclude_tickers=held_or_queued,
+        ):
             pending.append(
                 _PendingEntry(
-                    ticker=ticker,
+                    ticker=cand["ticker"],
                     entry_day=entry_day,
                     score_cols=_extract_score_cols(cand),
                 )
             )
-            held_or_queued.add(ticker)
-            slots -= 1
 
     def _open_position(
         self,
@@ -426,19 +423,23 @@ class BacktestNode(MetaNode):
         if len(ohlcv) == 0:
             return None
         row = ohlcv.iloc[0]
-        open_p = float(row["open"])
-        close_p = float(row["close"])
-        low_p = float(row["low"])
-
-        if params.entry_rule == "next_day_open":
-            entry_price = open_p
-        elif params.entry_rule == "next_day_close":
-            entry_price = close_p
-        else:  # limit_price
-            limit = open_p * (1.0 + (params.entry_limit_pct or 0.0))
-            if low_p > limit:
-                return None  # 미체결
-            entry_price = limit
+        bar = Bar(
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+        )
+        # 진입 체결 결정도 공유 규칙 엔진 (ADR 0005). 어댑터가 체결가 해석.
+        intent = decide_entry(
+            entry_rule=params.entry_rule,
+            bar=bar,
+            entry_limit_pct=params.entry_limit_pct,
+        )
+        if intent is None:
+            return None  # 미체결
+        entry_price = _resolve_sim_entry_price(
+            intent, bar, params.entry_limit_pct
+        )
 
         name = _lookup_name(ds, entry.ticker)
         pos = _Position(
@@ -471,56 +472,46 @@ class BacktestNode(MetaNode):
         if len(ohlcv) == 0:
             return None  # 데이터 없음 (거래정지 등) — 다음 영업일 재시도
         row = ohlcv.iloc[0]
-        open_ = float(row["open"])
-        high = float(row["high"])
-        low = float(row["low"])
-        close = float(row["close"])
-
-        c, t = params.commission_pct, params.tax_pct
-        stop_price = (
-            pos.entry_price * (1.0 - params.stop_loss_pct)
-            if params.stop_loss_pct is not None
-            else None
+        bar = Bar(
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
         )
-        take_price = (
-            pos.entry_price * (1.0 + params.take_profit_pct)
-            if params.take_profit_pct is not None
-            else None
+        # 결정은 공유 규칙 엔진 (ADR 0005). 백테스트 어댑터는 의도의
+        # price_policy를 그 바에 해석해 체결가를 만든다 — 갭-체결
+        # 의미론(ADR 0001)은 _resolve_sim_exit_price에 보존(비트-동일).
+        intent = decide_exit(
+            entry_price=pos.entry_price,
+            bar=bar,
+            days_held=bday_index[d] - bday_index[pos.entry_date],
+            stop_loss_pct=params.stop_loss_pct,
+            take_profit_pct=params.take_profit_pct,
+            hold_days=params.hold_days,
         )
-        # 갭 방향이 선착을 결정 (ADR 0001 2026-05-18): 시가가 임계가를
-        # 갭으로 관통하면 그 *시가*에 체결(임계가 아님 — 손실 바닥-고정
-        # 과대평가 제거). 갭 아니고 장중 터치면 임계가. 같은 바 장중
-        # stop&take 동시 충족은 보수적으로 stop-우선(장중 경로 불명).
-        if stop_price is not None and open_ <= stop_price:
-            return _finalize_trade(
-                _trade_dict(pos, d, open_, "stop_loss", bday_index, c, t),
-                pos, open_, book,
-            )
-        if take_price is not None and open_ >= take_price:
-            return _finalize_trade(
-                _trade_dict(pos, d, open_, "take_profit", bday_index, c, t),
-                pos, open_, book,
-            )
-        if stop_price is not None and low <= stop_price:
-            return _finalize_trade(
-                _trade_dict(pos, d, stop_price, "stop_loss", bday_index, c, t),
-                pos, stop_price, book,
-            )
-        if take_price is not None and high >= take_price:
-            return _finalize_trade(
-                _trade_dict(pos, d, take_price, "take_profit", bday_index, c, t),
-                pos, take_price, book,
-            )
-
-        if params.hold_days is not None:
-            days_held = bday_index[d] - bday_index[pos.entry_date]
-            if days_held >= params.hold_days:
-                return _finalize_trade(
-                    _trade_dict(pos, d, close, "time", bday_index, c, t),
-                    pos, close, book,
-                )
-
-        return None
+        if intent is None:
+            return None
+        exit_price = _resolve_sim_exit_price(
+            intent,
+            bar,
+            pos.entry_price,
+            params.stop_loss_pct,
+            params.take_profit_pct,
+        )
+        return _finalize_trade(
+            _trade_dict(
+                pos,
+                d,
+                exit_price,
+                intent.reason,
+                bday_index,
+                params.commission_pct,
+                params.tax_pct,
+            ),
+            pos,
+            exit_price,
+            book,
+        )
 
     def _force_exit_end_of_data(
         self,
@@ -585,6 +576,48 @@ def _net_return(
     buy = entry_price * (1.0 + commission_pct)
     sell = exit_price * (1.0 - commission_pct - tax_pct)
     return (sell - buy) / buy
+
+
+def _resolve_sim_entry_price(
+    intent: EntryFillIntent,
+    bar: Bar,
+    entry_limit_pct: float | None,
+) -> float:
+    """백테스트 sim 어댑터: 진입 의도의 price_policy를 그 바에 해석.
+
+    open/close/limit 정책이 기존 ``_open_position``이 쓰던 체결가와
+    비트-동일.
+    """
+    if intent.price_policy == "open":
+        return bar.open
+    if intent.price_policy == "close":
+        return bar.close
+    return bar.open * (1.0 + (entry_limit_pct or 0.0))  # "limit"
+
+
+def _resolve_sim_exit_price(
+    intent: ExitIntent,
+    bar: Bar,
+    entry_price: float,
+    stop_loss_pct: float | None,
+    take_profit_pct: float | None,
+) -> float:
+    """백테스트 sim 어댑터: 엔진 의도의 price_policy를 그 바에 해석.
+
+    open/stop/take/close 정책이 기존 ``_check_exit``가 쓰던 체결가와
+    비트-동일 — 갭-체결 의미론(ADR 0001)은 여기 보존된다. stop/take
+    정책은 엔진 불변식상 해당 pct가 not None일 때만 emit된다.
+    """
+    policy = intent.price_policy
+    if policy == "open":
+        return bar.open
+    if policy == "close":
+        return bar.close
+    if policy == "stop" and stop_loss_pct is not None:
+        return entry_price * (1.0 - stop_loss_pct)
+    if policy == "take" and take_profit_pct is not None:
+        return entry_price * (1.0 + take_profit_pct)
+    raise AssertionError(f"unreachable exit price policy: {policy}")
 
 
 def _finalize_trade(
