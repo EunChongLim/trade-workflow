@@ -14,9 +14,10 @@ from typing import Any, Literal
 import pandas as pd
 from pydantic import Field, model_validator
 
+from ...data_sources.errors import DataSourceError
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
-from ..rule_engine import Bar, EntryRule, decide_exit
+from ..rule_engine import Bar, EntryRule, decide_exit, select_entries
 from ..sim_adapter import run_backtest
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
@@ -189,6 +190,23 @@ class TradeNode(MetaNode):
                     "클라이언트)가 필요합니다 (ADR 0005/0006)."
                 ),
             )
+        ledger = context.ledger
+        if ledger is None:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    "실테스트는 ExecutionContext.ledger(멱등 원장)가 "
+                    "필요합니다 — trade_client와 대칭 (ADR 0005 개정 S3)."
+                ),
+            )
+        today = context.now()
+        # Q4: 거래일 이미 완주됨 → 전체 fast skip (불필요한 KIS/발굴 0).
+        # 마커는 최적화·관측 — 정정성은 (거래일,종목) 멱등+KIS 진실.
+        if ledger.is_trade_day_processed(today):
+            return pd.DataFrame([], columns=self._RESULT_COLS)
+        # 포지션 진실원본 = KIS 잔고 단독, 매 실행 새로 조회(로컬 불신).
+        # 청산 대상이자 진입 배제 집합 — 1회 조회로 양쪽 공용.
+        held = tc.inquire_balance()
         out_rows: list[dict[str, Any]] = []
         # 청산 단계 — stop/take 규칙 있을 때만. time 청산은 S3(원장)
         # 범위: KIS 잔고에 entry_date 없음 (ADR 0005 개정 2026-05-19).
@@ -196,13 +214,54 @@ class TradeNode(MetaNode):
             params.stop_loss_pct is not None
             or params.take_profit_pct is not None
         ):
-            out_rows.extend(self._exit_held(tc, context, params))
-        # 진입 단계 — 발굴 상위 1종목 시장가 매수 (S1).
-        out_rows.extend(self._enter_top1(sub_runner, tc, context, params))
+            out_rows.extend(
+                self._exit_held(tc, ledger, context, params, held)
+            )
+        # 진입 단계 — 공유 select_entries(보유분 배제)로 1종목 선택·매수.
+        out_rows.extend(
+            self._enter_top1(sub_runner, tc, ledger, context, params, held)
+        )
+        # Q4: 끝까지 완주한 뒤에만 거래일 마킹(시작 마킹 금지 — crash가
+        # 거래일을 "처리됨"에 가둬 포지션 미관리·누락 은폐).
+        ledger.mark_trade_day_processed(today)
         return pd.DataFrame(out_rows, columns=self._RESULT_COLS)
 
+    def _dedup_already_ordered(self, ledger, tc, today, ticker: str) -> bool:
+        """(거래일,종목) 주문을 또 낼 것인가의 부정 — 로컬 의도 ∪ KIS 당일
+        ccld(OR). 로컬은 거부 포함 권위적(재시도/은폐 0), KIS ccld는 crash로
+        로컬 기록 못 한 제출의 안전망 (ADR 0005 개정 S3)."""
+        return ledger.was_ordered(today, ticker) or tc.has_order_today(ticker)
+
+    def _submit_and_record(
+        self, tc, ledger, today, ticker: str, side: str, qty: int, order_fn
+    ) -> dict[str, Any]:
+        """주문 제출 + 제출 후 원장 기록(거부 포함). 거부(DataSourceError)는
+        가정 체결 없이 status=rejected로 표면화하고 재시도·은폐하지 않는다
+        — 거부도 기록해 같은 (거래일,종목) 재발주를 차단(ADR 0005 개정
+        S3; 지속 실패 중지 정책은 S4·ADR 0004 transport)."""
+        try:
+            od = order_fn(ticker, qty)
+        except DataSourceError:
+            ledger.record_order(today, ticker, side, qty, "", "rejected")
+            return {
+                "order_no": "",
+                "filled_qty": 0,
+                "avg_price": 0.0,
+                "status": "rejected",
+            }
+        order_no = str(od.get("output", {}).get("ODNO", ""))
+        ledger.record_order(today, ticker, side, qty, order_no, "submitted")
+        fill = tc.inquire_order_fill(order_no)
+        return {
+            "order_no": fill["order_no"],
+            "filled_qty": fill["filled_qty"],
+            "avg_price": fill["avg_price"],
+            "status": fill["status"],
+        }
+
     def _exit_held(
-        self, tc, context: ExecutionContext, params: TradeParams
+        self, tc, ledger, context: ExecutionContext, params: TradeParams,
+        held: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         ds = context.data_source
         if ds is None:
@@ -215,7 +274,7 @@ class TradeNode(MetaNode):
             )
         today = context.now()
         rows: list[dict[str, Any]] = []
-        for pos in tc.inquire_balance():
+        for pos in held:
             ticker = str(pos["ticker"])
             ohlcv = ds.get_ohlcv([ticker], today, today)
             if len(ohlcv) == 0:
@@ -237,52 +296,63 @@ class TradeNode(MetaNode):
             )
             if intent is None:
                 continue
-            od = tc.order_cash_sell(ticker, int(pos["qty"]))
-            order_no = str(od.get("output", {}).get("ODNO", ""))
-            fill = tc.inquire_order_fill(order_no)
+            if self._dedup_already_ordered(ledger, tc, today, ticker):
+                continue  # 그날 그 종목 이미 주문함 — 중복 발주 0
+            res = self._submit_and_record(
+                tc, ledger, today, ticker, "sell", int(pos["qty"]),
+                tc.order_cash_sell,
+            )
             rows.append(
                 {
                     "action": "청산",
                     "ticker": ticker,
                     "ordered_qty": int(pos["qty"]),
-                    "filled_qty": fill["filled_qty"],
-                    "avg_price": fill["avg_price"],
-                    "order_no": fill["order_no"],
-                    "status": fill["status"],
+                    "filled_qty": res["filled_qty"],
+                    "avg_price": res["avg_price"],
+                    "order_no": res["order_no"],
+                    "status": res["status"],
                     "reason": intent.reason,
                 }
             )
         return rows
 
     def _enter_top1(
-        self, sub_runner, tc, context: ExecutionContext, params: TradeParams
+        self, sub_runner, tc, ledger, context: ExecutionContext,
+        params: TradeParams, held: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        result = sub_runner.run_at(context.now())
+        today = context.now()
+        result = sub_runner.run_at(today)
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
             if result.terminal_node_ids
             else []
         )
-        if not rows:
+        # 진입 선택 = 공유 규칙 엔진. 보유 종목(KIS 진실)은 엔진이
+        # 구조적으로 배제 — sim/live 드리프트 0(ADR 0005 개정 S3).
+        selected = select_entries(
+            rows=rows,
+            sort_by_column=params.sort_by_column,
+            slots=1,
+            exclude_tickers={str(p["ticker"]) for p in held},
+        )
+        if not selected:
             return []
-        df = pd.DataFrame(rows)
-        if params.sort_by_column and params.sort_by_column in df.columns:
-            df = df.sort_values(
-                params.sort_by_column, ascending=False, kind="mergesort"
-            )
-        ticker = str(df.iloc[0]["ticker"])
-        od = tc.order_cash_buy(ticker, params.order_qty)
-        order_no = str(od.get("output", {}).get("ODNO", ""))
-        fill = tc.inquire_order_fill(order_no)
+        ticker = str(selected[0]["ticker"])
+        if self._dedup_already_ordered(ledger, tc, today, ticker):
+            return []  # 그날 그 종목 이미 주문함 — 중복 발주 0
+        res = self._submit_and_record(
+            tc, ledger, today, ticker, "buy", params.order_qty,
+            tc.order_cash_buy,
+        )
         return [
             {
                 "action": "진입",
                 "ticker": ticker,
                 "ordered_qty": params.order_qty,
-                "filled_qty": fill["filled_qty"],
-                "avg_price": fill["avg_price"],
-                "order_no": fill["order_no"],
-                "status": fill["status"],
+                "filled_qty": res["filled_qty"],
+                "avg_price": res["avg_price"],
+                "order_no": res["order_no"],
+                "status": res["status"],
                 "reason": "",
             }
         ]

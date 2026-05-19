@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from ..data_sources import DataSource
-from ..dependencies import get_data_source, get_trade_client
+from ..dependencies import get_data_source, get_ledger, get_trade_client
 from ..nodes import ExecutionContext, Pipeline, PipelineResult, PipelineSpec
 from ..nodes.errors import (
     NodeContractError,
@@ -50,11 +50,13 @@ def run_pipeline(
     spec: PipelineSpec,
     data_source: DataSource = Depends(get_data_source),
     trade_client=Depends(get_trade_client),
+    ledger=Depends(get_ledger),
 ) -> PipelineResult:
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,
         trade_client=trade_client,
+        ledger=ledger,
     )
     return Pipeline(spec).run(context)
 
@@ -85,6 +87,7 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
 
     data_source: DataSource = websocket.app.state.data_source
     trade_client = getattr(websocket.app.state, "trade_client", None)
+    ledger = getattr(websocket.app.state, "ledger", None)
     cancel_event = threading.Event()
     event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -99,6 +102,7 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 data_source=data_source,
                 reference_time=spec.reference_time,
                 trade_client=trade_client,
+                ledger=ledger,
                 cancel_event=cancel_event,
             )
             result = Pipeline(spec).run_with_progress(

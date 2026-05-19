@@ -7,7 +7,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from swing_trader.data_sources import DataSource
-from swing_trader.dependencies import get_data_source
+from swing_trader.dependencies import get_data_source, get_ledger, get_trade_client
 from swing_trader.main import app
 
 
@@ -244,3 +244,84 @@ def test_ws_backtest_done_serializes_date_columns(client, ws_backtest_data_sourc
     # date 컬럼이 ISO 문자열로 직렬화되어야 함 (raw date면 JSON 직렬화 불가)
     assert row["entry_date"] == "2025-01-06"
     assert row["exit_date"] == "2025-01-08"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# S3 운영 seam — 실테스트가 HTTP → Depends(get_trade_client/get_ledger)
+# → ExecutionContext → TradeNode._run_paper로 ledger를 관통하는가.
+# (TDD 단위는 fake를 TradeNode에 직접 주입 — DI 배선은 이 테스트가 검증.
+# 미관통이면 "ledger 필요" NodeContractError로 500.)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _ApiFakeTradeClient:
+    def __init__(self):
+        self.orders: list = []
+
+    def inquire_balance(self):
+        return []
+
+    def has_order_today(self, ticker) -> bool:
+        return False
+
+    def order_cash_buy(self, ticker, qty):
+        self.orders.append((ticker, qty))
+        return {"rt_cd": "0", "output": {"ODNO": "0009999999"}}
+
+    def inquire_order_fill(self, order_no):
+        return {
+            "order_no": order_no, "filled_qty": 1,
+            "avg_price": 70000.0, "status": "filled",
+        }
+
+
+class _ApiFakeLedger:
+    def __init__(self):
+        self._o: set = set()
+        self._d: set = set()
+
+    def was_ordered(self, trade_date, ticker) -> bool:
+        return (trade_date.isoformat(), ticker) in self._o
+
+    def record_order(self, trade_date, ticker, side, qty, no, status) -> None:
+        self._o.add((trade_date.isoformat(), ticker))
+
+    def is_trade_day_processed(self, trade_date) -> bool:
+        return trade_date.isoformat() in self._d
+
+    def mark_trade_day_processed(self, trade_date) -> None:
+        self._d.add(trade_date.isoformat())
+
+
+def test_paper_mode_threads_ledger_through_real_http_di(client):
+    tc = _ApiFakeTradeClient()
+    led = _ApiFakeLedger()
+    app.dependency_overrides[get_trade_client] = lambda: tc
+    app.dependency_overrides[get_ledger] = lambda: led
+    try:
+        payload = {
+            "nodes": [
+                {
+                    "id": "src",
+                    "type": "custom_tickers_source",
+                    "params": {"tickers": ["005930"]},
+                },
+                {
+                    "id": "tr",
+                    "type": "trade",
+                    "params": {"mode": "실테스트", "order_qty": 1},
+                },
+            ],
+            "edges": [{"source": "src", "target": "tr"}],
+            "reference_time": "2026-05-19",
+        }
+        resp = client.post("/pipeline/run", json=payload)
+        assert resp.status_code == 200, resp.text
+        rows = resp.json()["node_results"]["tr"]
+        assert len(rows) == 1
+        assert rows[0]["action"] == "진입" and rows[0]["ticker"] == "005930"
+        # 실 DI seam 관통 증거 (미관통이면 위에서 ledger 필요 에러로 500)
+        assert tc.orders == [("005930", 1)]
+        assert led.was_ordered(date(2026, 5, 19), "005930") is True
+    finally:
+        app.dependency_overrides.clear()

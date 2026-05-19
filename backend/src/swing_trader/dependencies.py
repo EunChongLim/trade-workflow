@@ -30,3 +30,11 @@ def get_trade_client(request: Request):
     KIS_TRADE_* 미설정이면 None — 실테스트 시 명확한 안내 에러.
     """
     return getattr(request.app.state, "trade_client", None)
+
+
+def get_ledger(request: Request):
+    """lifespan이 세팅한 로컬 원장(PaperLedger). Phase 2 TradeNode
+    실테스트 멱등·자가치유가 ExecutionContext로 받는다 (ADR 0005 개정
+    S3). trade_client와 대칭 — 로컬 SQLite라 항상 가용.
+    """
+    return getattr(request.app.state, "ledger", None)

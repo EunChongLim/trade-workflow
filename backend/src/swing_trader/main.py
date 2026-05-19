@@ -46,6 +46,12 @@ async def lifespan(app: FastAPI):
         app.state.trade_client = KisTradeClient.from_env(cache_dir)
     except DataSourceError:
         app.state.trade_client = None
+    # Phase 2 로컬 원장 (ADR 0005 개정 S3) — 진실 아님, 주문 의도·처리한
+    # 거래일만. persist.py와 동일 .cache/swing-trader.db(테이블 분리).
+    # 로컬 SQLite라 자격증명 불요 — 항상 가용(trade_client와 대칭 주입).
+    from .autotrade.ledger import PaperLedger
+
+    app.state.ledger = PaperLedger(cache_dir / "swing-trader.db")
     yield
     clear_registry()
 

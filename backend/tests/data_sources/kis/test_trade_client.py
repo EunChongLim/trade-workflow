@@ -206,3 +206,36 @@ def test_inquire_balance_rejected_raises_informative_error():
     with pytest.raises(DataSourceError) as e:
         c.inquire_balance()
     assert "EGW00123" in str(e.value.cause)
+
+
+def test_has_order_today_true_when_ticker_in_daily_ccld():
+    # S3 dedup의 KIS 측 — 당일 ccld(VTTC0081R)에 그 종목 주문이 1개라도
+    # 있으면 True (crash로 로컬 기록 못 한 제출의 안전망, ADR 0005 S3).
+    g = _FakeGet({
+        "rt_cd": "0",
+        "output1": [
+            {"odno": "0001", "pdno": "005930", "ord_qty": "2"},
+            {"odno": "0002", "pdno": "000660", "ord_qty": "1"},
+        ],
+    })
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    assert c.has_order_today("005930") is True
+    assert c.has_order_today("000660") is True
+    assert c.has_order_today("035420") is False  # 당일 주문 없음
+    call = g.calls[0]
+    assert call["url"].endswith(
+        "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
+    )
+    assert call["headers"]["tr_id"] == "VTTC0081R"
+
+
+def test_has_order_today_false_on_empty_ccld():
+    g = _FakeGet({"rt_cd": "0", "output1": []})
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    assert c.has_order_today("005930") is False

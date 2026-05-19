@@ -39,6 +39,9 @@ class ExecutionContext:
     # Phase 2 모의 주문 클라이언트 (TradeNode 실테스트, ADR 0005/0006).
     # 데이터(data_source)와 분리된 별도 클라이언트 — duck-typed(주입/lifespan).
     trade_client: object | None = None
+    # Phase 2 로컬 원장 (TradeNode 실테스트 멱등·자가치유, ADR 0005 개정 S3).
+    # 진실 아님 — 주문 의도·처리한 거래일만. trade_client와 대칭 duck-typed.
+    ledger: object | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""

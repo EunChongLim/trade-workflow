@@ -162,11 +162,10 @@ class KisTradeClient:
         """모의계좌 현금 시장가 매도 주문 (S2 청산)."""
         return self._order_cash(ticker, qty, _TR_SELL)
 
-    def inquire_order_fill(self, order_no: str) -> dict[str, Any]:
-        """주문번호의 체결 상태 — 일별주문체결조회(VTTC0081R, 모의).
+    def _daily_ccld_rows(self) -> list[dict[str, Any]]:
+        """당일 주문·체결 내역 행(VTTC0081R, 모의) — output1 리스트.
 
-        반환 {order_no, filled_qty:int, avg_price:float, status}. 매칭
-        주문 없으면 filled_qty=0(미체결로 간주, 가정 체결 금지).
+        inquire_order_fill(odno 매칭)·has_order_today(pdno 매칭) 공용.
         """
         from datetime import date
 
@@ -209,7 +208,15 @@ class KisTradeClient:
                     or f"HTTP {status}"
                 ),
             )
-        for row in data.get("output1", []) or []:
+        return data.get("output1", []) or []
+
+    def inquire_order_fill(self, order_no: str) -> dict[str, Any]:
+        """주문번호의 체결 상태 — 일별주문체결조회(VTTC0081R, 모의).
+
+        반환 {order_no, filled_qty:int, avg_price:float, status}. 매칭
+        주문 없으면 filled_qty=0(미체결로 간주, 가정 체결 금지).
+        """
+        for row in self._daily_ccld_rows():
             if str(row.get("odno", "")) == str(order_no):
                 qty = int(float(row.get("tot_ccld_qty", "0") or "0"))
                 avg = float(row.get("avg_prvs", "0") or "0")
@@ -225,6 +232,16 @@ class KisTradeClient:
             "avg_price": 0.0,
             "status": "unfilled",
         }
+
+    def has_order_today(self, ticker: str) -> bool:
+        """당일 그 종목 주문이 KIS에 1개라도 있나 — 일별주문체결조회
+        (VTTC0081R, 모의). S3 dedup의 KIS 안전망: crash로 로컬 기록 못 한
+        제출도 KIS가 안다(거부로 ccld에 안 뜨면 False — 로컬 의도가 보완).
+        """
+        return any(
+            str(row.get("pdno", "")) == str(ticker)
+            for row in self._daily_ccld_rows()
+        )
 
     def inquire_balance(self) -> list[dict[str, Any]]:
         """모의계좌 보유 포지션 — 주식잔고조회(VTTC8434R, 모의).

@@ -1,0 +1,85 @@
+"""PaperLedger — 로컬 원장 (Phase 2 S3, ADR 0005 개정 2026-05-19 S3).
+
+진실이 아니다 — 주문 *의도*와 처리한 거래일만 담는 로컬 SQLite. 포지션·
+현금·체결가는 담지 않는다(포지션 진실원본 = KIS ``inquire_balance`` 단독).
+기존 persist.py와 동일한 ``.cache/swing-trader.db`` 파일을 쓰되 테이블만
+분리한다(stdlib sqlite3, 동일 컨벤션).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+
+class PaperLedger:
+    def __init__(self, db_path: str | Path) -> None:
+        self._db_path = Path(db_path)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS paper_order_intent ("
+                "trade_date TEXT NOT NULL, ticker TEXT NOT NULL, "
+                "side TEXT NOT NULL, ordered_qty INTEGER NOT NULL, "
+                "kis_order_no TEXT, submit_status TEXT NOT NULL, "
+                "recorded_at TEXT NOT NULL, "
+                "PRIMARY KEY (trade_date, ticker))"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS processed_trade_day ("
+                "trade_date TEXT PRIMARY KEY, completed_at TEXT NOT NULL)"
+            )
+
+    def was_ordered(self, trade_date: date, ticker: str) -> bool:
+        with sqlite3.connect(self._db_path) as conn:
+            cur = conn.execute(
+                "SELECT 1 FROM paper_order_intent "
+                "WHERE trade_date = ? AND ticker = ?",
+                (trade_date.isoformat(), ticker),
+            )
+            return cur.fetchone() is not None
+
+    def record_order(
+        self,
+        trade_date: date,
+        ticker: str,
+        side: str,
+        qty: int,
+        kis_order_no: str,
+        submit_status: str,
+    ) -> None:
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO paper_order_intent "
+                "(trade_date, ticker, side, ordered_qty, kis_order_no, "
+                "submit_status, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    trade_date.isoformat(),
+                    ticker,
+                    side,
+                    qty,
+                    kis_order_no,
+                    submit_status,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def is_trade_day_processed(self, trade_date: date) -> bool:
+        with sqlite3.connect(self._db_path) as conn:
+            cur = conn.execute(
+                "SELECT 1 FROM processed_trade_day WHERE trade_date = ?",
+                (trade_date.isoformat(),),
+            )
+            return cur.fetchone() is not None
+
+    def mark_trade_day_processed(self, trade_date: date) -> None:
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO processed_trade_day "
+                "(trade_date, completed_at) VALUES (?, ?)",
+                (
+                    trade_date.isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
