@@ -137,3 +137,72 @@ def test_order_rejected_raises_informative_error():
     with pytest.raises(DataSourceError) as e:
         c.order_cash_buy("005930", 99999)
     assert "APBK0013" in str(e.value.cause)
+
+
+def test_order_cash_sell_posts_market_sell_with_mock_sell_tr_id():
+    # S2: 청산 = 모의 현금 시장가 매도 (VTTC0011U). buy와 동일 경로/바디.
+    fake = _FakePost()
+    c = _client(fake)
+    out = c.order_cash_sell("005930", 2)
+
+    assert out["output"]["ODNO"] == "0001234567"
+    call = fake.calls[0]
+    assert call["url"] == (
+        f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/order-cash"
+    )
+    assert call["headers"]["tr_id"] == "VTTC0011U"  # 모의 매도
+    b = call["json"]
+    assert b["CANO"] == "12345678" and b["ACNT_PRDT_CD"] == "01"
+    assert b["PDNO"] == "005930"
+    assert b["ORD_DVSN"] == "01"   # 시장가
+    assert b["ORD_QTY"] == "2"
+    assert b["ORD_UNPR"] == "0"
+
+
+def test_order_cash_sell_rejected_raises_informative_error():
+    bad = _FakePost(body={"rt_cd": "1", "msg_cd": "APBK0551", "msg1": "매도가능수량 부족"})
+    c = _client(bad)
+    with pytest.raises(DataSourceError) as e:
+        c.order_cash_sell("005930", 99999)
+    assert "APBK0551" in str(e.value.cause)
+
+
+def test_inquire_balance_returns_held_positions_skipping_zero_qty():
+    # S2: 청산 대상 보유 포지션 — pdno/hldg_qty/pchs_avg_pric (VTTC8434R).
+    g = _FakeGet({
+        "rt_cd": "0",
+        "output1": [
+            {"pdno": "005930", "hldg_qty": "5", "pchs_avg_pric": "70100.0"},
+            {"pdno": "000660", "hldg_qty": "0", "pchs_avg_pric": "0"},
+            {"pdno": "035720", "hldg_qty": "3", "pchs_avg_pric": "42000"},
+        ],
+        "output2": [],
+    })
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    held = c.inquire_balance()
+
+    assert held == [
+        {"ticker": "005930", "qty": 5, "avg_price": 70100.0},
+        {"ticker": "035720", "qty": 3, "avg_price": 42000.0},
+    ]
+    call = g.calls[0]
+    assert call["url"].endswith(
+        "/uapi/domestic-stock/v1/trading/inquire-balance"
+    )
+    assert call["headers"]["tr_id"] == "VTTC8434R"  # 모의 잔고조회
+    assert call["params"]["CANO"] == "12345678"
+    assert call["params"]["ACNT_PRDT_CD"] == "01"
+
+
+def test_inquire_balance_rejected_raises_informative_error():
+    g = _FakeGet({"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "조회 실패"})
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    with pytest.raises(DataSourceError) as e:
+        c.inquire_balance()
+    assert "EGW00123" in str(e.value.cause)

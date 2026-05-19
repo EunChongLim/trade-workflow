@@ -8,13 +8,14 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 from pydantic import Field
 
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
+from ..rule_engine import Bar, decide_exit
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
 
@@ -36,6 +37,16 @@ class TradeParams(ParamsBase):
     sort_by_column: str | None = Field(
         default=None,
         description="실테스트 발굴 상위 1종목 선택 기준 컬럼(내림차순). 미지정=첫 행.",
+    )
+    stop_loss_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="손절 비율. 진입가(평균단가) 대비 이만큼 하락 시 청산 (예: 0.1=-10%).",
+    )
+    take_profit_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="익절 비율. 진입가(평균단가) 대비 이만큼 상승 시 청산 (예: 0.2=+20%).",
     )
 
 
@@ -69,8 +80,8 @@ class TradeNode(MetaNode):
         )
 
     _RESULT_COLS = [
-        "ticker", "ordered_qty", "filled_qty",
-        "avg_price", "order_no", "status",
+        "action", "ticker", "ordered_qty", "filled_qty",
+        "avg_price", "order_no", "status", "reason",
     ]
 
     def _run_paper(
@@ -85,6 +96,74 @@ class TradeNode(MetaNode):
                     "클라이언트)가 필요합니다 (ADR 0005/0006)."
                 ),
             )
+        out_rows: list[dict[str, Any]] = []
+        # 청산 단계 — stop/take 규칙 있을 때만. time 청산은 S3(원장)
+        # 범위: KIS 잔고에 entry_date 없음 (ADR 0005 개정 2026-05-19).
+        if (
+            params.stop_loss_pct is not None
+            or params.take_profit_pct is not None
+        ):
+            out_rows.extend(self._exit_held(tc, context, params))
+        # 진입 단계 — 발굴 상위 1종목 시장가 매수 (S1).
+        out_rows.extend(self._enter_top1(sub_runner, tc, context, params))
+        return pd.DataFrame(out_rows, columns=self._RESULT_COLS)
+
+    def _exit_held(
+        self, tc, context: ExecutionContext, params: TradeParams
+    ) -> list[dict[str, Any]]:
+        ds = context.data_source
+        if ds is None:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    "실테스트 청산은 ExecutionContext.data_source(일봉 "
+                    "조회용)가 필요합니다."
+                ),
+            )
+        today = context.now()
+        rows: list[dict[str, Any]] = []
+        for pos in tc.inquire_balance():
+            ticker = str(pos["ticker"])
+            ohlcv = ds.get_ohlcv([ticker], today, today)
+            if len(ohlcv) == 0:
+                continue  # 데이터 없음(정지 등) — 다음 실행 재시도
+            r = ohlcv.iloc[0]
+            bar = Bar(
+                open=float(r["open"]),
+                high=float(r["high"]),
+                low=float(r["low"]),
+                close=float(r["close"]),
+            )
+            intent = decide_exit(
+                entry_price=float(pos["avg_price"]),
+                bar=bar,
+                days_held=0,
+                stop_loss_pct=params.stop_loss_pct,
+                take_profit_pct=params.take_profit_pct,
+                hold_days=None,  # time 청산은 S3 (KIS 잔고에 entry_date 無)
+            )
+            if intent is None:
+                continue
+            od = tc.order_cash_sell(ticker, int(pos["qty"]))
+            order_no = str(od.get("output", {}).get("ODNO", ""))
+            fill = tc.inquire_order_fill(order_no)
+            rows.append(
+                {
+                    "action": "청산",
+                    "ticker": ticker,
+                    "ordered_qty": int(pos["qty"]),
+                    "filled_qty": fill["filled_qty"],
+                    "avg_price": fill["avg_price"],
+                    "order_no": fill["order_no"],
+                    "status": fill["status"],
+                    "reason": intent.reason,
+                }
+            )
+        return rows
+
+    def _enter_top1(
+        self, sub_runner, tc, context: ExecutionContext, params: TradeParams
+    ) -> list[dict[str, Any]]:
         result = sub_runner.run_at(context.now())
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
@@ -92,28 +171,25 @@ class TradeNode(MetaNode):
             else []
         )
         if not rows:
-            return pd.DataFrame(columns=self._RESULT_COLS)
-
+            return []
         df = pd.DataFrame(rows)
         if params.sort_by_column and params.sort_by_column in df.columns:
             df = df.sort_values(
                 params.sort_by_column, ascending=False, kind="mergesort"
             )
-        picked = df.iloc[0]
-        ticker = str(picked["ticker"])
-
+        ticker = str(df.iloc[0]["ticker"])
         od = tc.order_cash_buy(ticker, params.order_qty)
         order_no = str(od.get("output", {}).get("ODNO", ""))
         fill = tc.inquire_order_fill(order_no)
-        return pd.DataFrame(
-            [
-                {
-                    "ticker": ticker,
-                    "ordered_qty": params.order_qty,
-                    "filled_qty": fill["filled_qty"],
-                    "avg_price": fill["avg_price"],
-                    "order_no": fill["order_no"],
-                    "status": fill["status"],
-                }
-            ]
-        )
+        return [
+            {
+                "action": "진입",
+                "ticker": ticker,
+                "ordered_qty": params.order_qty,
+                "filled_qty": fill["filled_qty"],
+                "avg_price": fill["avg_price"],
+                "order_no": fill["order_no"],
+                "status": fill["status"],
+                "reason": "",
+            }
+        ]

@@ -96,6 +96,99 @@ def test_paper_mode_requires_trade_client():
         node.run_meta(sub, ctx)
 
 
+class _FakeExitTradeClient:
+    """S2: 잔고 보유 + 매수/매도/체결조회를 흉내내는 fake."""
+
+    def __init__(self, held):
+        self._held = held
+        self.buys: list = []
+        self.sells: list = []
+
+    def inquire_balance(self):
+        return self._held
+
+    def order_cash_buy(self, ticker, qty):
+        self.buys.append((ticker, qty))
+        return {"rt_cd": "0", "output": {"ODNO": "0008888888"}}
+
+    def order_cash_sell(self, ticker, qty):
+        self.sells.append((ticker, qty))
+        return {"rt_cd": "0", "output": {"ODNO": "0007777777"}}
+
+    def inquire_order_fill(self, order_no):
+        return {
+            "order_no": order_no,
+            "filled_qty": 5 if order_no == "0007777777" else 1,
+            "avg_price": 66000.0 if order_no == "0007777777" else 50000.0,
+            "status": "filled",
+        }
+
+
+class _BarDS:
+    def __init__(self, bars):
+        self._bars = bars  # {ticker: dict(open,high,low,close)}
+
+    def get_ohlcv(self, tickers, start, end):
+        import pandas as pd
+
+        t = tickers[0]
+        if t not in self._bars:
+            return pd.DataFrame()
+        return pd.DataFrame([{"date": start, **self._bars[t]}])
+
+
+def test_paper_mode_exits_held_position_on_stop_then_enters():
+    # 보유 005930 @70000, stop 5% → stop=66500. 당일 저가 66000이 관통
+    # → 청산(매도) 주문 + 청산 행. 이후 발굴 상위1 진입.
+    held = [{"ticker": "005930", "qty": 5, "avg_price": 70000.0}]
+    tc = _FakeExitTradeClient(held)
+    ds = _BarDS(
+        {"005930": {"open": 69000.0, "high": 69500.0, "low": 66000.0, "close": 67000.0}}
+    )
+    sub = _SubRunner([{"ticker": "035420", "score_x": 1.0}])
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 19), trade_client=tc, data_source=ds
+    )
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", order_qty=2,
+            sort_by_column="score_x", stop_loss_pct=0.05,
+        )
+    )
+    out = node.run_meta(sub, ctx)
+
+    assert tc.sells == [("005930", 5)]   # 보유분 청산
+    assert tc.buys == [("035420", 2)]    # 발굴 상위1 진입
+    actions = list(out["action"])
+    assert "청산" in actions and "진입" in actions
+    exit_row = out[out["action"] == "청산"].iloc[0]
+    assert exit_row["ticker"] == "005930"
+    assert exit_row["reason"] == "stop_loss"
+    assert exit_row["status"] == "filled"
+
+
+def test_paper_mode_no_exit_rules_skips_balance_inquiry():
+    # stop/take 미설정 → 청산 단계 자체를 건너뜀(잔고조회 호출 안 함).
+    class _Boom:
+        def inquire_balance(self):
+            raise AssertionError("청산 단계가 호출되면 안 됨")
+
+        def order_cash_buy(self, ticker, qty):
+            return {"rt_cd": "0", "output": {"ODNO": "0001"}}
+
+        def inquire_order_fill(self, order_no):
+            return {
+                "order_no": order_no, "filled_qty": 1,
+                "avg_price": 1.0, "status": "filled",
+            }
+
+    sub = _SubRunner([{"ticker": "005930"}])
+    ctx = ExecutionContext(reference_time=date(2026, 5, 19), trade_client=_Boom())
+    node = TradeNode(TradeParams(mode="실테스트", order_qty=1))
+    out = node.run_meta(sub, ctx)  # 예외 없이 진입만
+    assert list(out["action"]) == ["진입"]
+
+
 def test_backtest_mode_defers_to_existing_backtest_node_s2():
     # S1 경계: 백테스트 통합(흡수)은 S2. 그 전까지 기존 Backtest 노드
     # 사용을 명확히 안내(raw NotImplementedError 아님).

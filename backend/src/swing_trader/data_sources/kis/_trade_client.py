@@ -22,8 +22,11 @@ from ._token import KisTokenManager
 _MOCK_BASE = "https://openapivts.koreainvestment.com:29443"
 _ORDER_CASH_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
 _CCLD_PATH = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
+_BALANCE_PATH = "/uapi/domestic-stock/v1/trading/inquire-balance"
 _TR_BUY = "VTTC0012U"  # 모의 현금 매수 (실전 TTTC0012U는 본 클라 미보유)
+_TR_SELL = "VTTC0011U"  # 모의 현금 매도 (실전 TTTC0011U는 본 클라 미보유)
 _TR_CCLD = "VTTC0081R"  # 모의 일별주문체결조회 (3개월이내)
+_TR_BALANCE = "VTTC8434R"  # 모의 주식잔고조회 (실전 TTTC8434R)
 
 
 def _split_account(account: str) -> tuple[str, str]:
@@ -111,9 +114,15 @@ class KisTradeClient:
             "custtype": "P",
         }
 
-    def order_cash_buy(self, ticker: str, qty: int) -> dict[str, Any]:
-        """모의계좌 현금 시장가 매수 주문. 체결 조회는 S1 후속(노드)."""
-        query = f"{_ORDER_CASH_PATH} {_TR_BUY}"
+    def _order_cash(
+        self, ticker: str, qty: int, tr_id: str
+    ) -> dict[str, Any]:
+        """모의계좌 현금 시장가 주문 (매수=VTTC0012U / 매도=VTTC0011U).
+
+        경로·바디 동일, tr_id만 다르다(KIS 규약). 시장가(ORD_DVSN=01,
+        ORD_UNPR=0). SLL_TYPE 미입력 → 모의 매도 시 일반매도 기본.
+        """
+        query = f"{_ORDER_CASH_PATH} {tr_id}"
         body = {
             "CANO": self._cano,
             "ACNT_PRDT_CD": self._prdt,
@@ -125,7 +134,7 @@ class KisTradeClient:
         try:
             resp = self._post(
                 f"{self._base_url}{_ORDER_CASH_PATH}",
-                headers=self._headers(_TR_BUY),
+                headers=self._headers(tr_id),
                 json=body,
             )
             status = resp.status_code
@@ -144,6 +153,14 @@ class KisTradeClient:
                 ),
             )
         return data
+
+    def order_cash_buy(self, ticker: str, qty: int) -> dict[str, Any]:
+        """모의계좌 현금 시장가 매수 주문."""
+        return self._order_cash(ticker, qty, _TR_BUY)
+
+    def order_cash_sell(self, ticker: str, qty: int) -> dict[str, Any]:
+        """모의계좌 현금 시장가 매도 주문 (S2 청산)."""
+        return self._order_cash(ticker, qty, _TR_SELL)
 
     def inquire_order_fill(self, order_no: str) -> dict[str, Any]:
         """주문번호의 체결 상태 — 일별주문체결조회(VTTC0081R, 모의).
@@ -208,3 +225,59 @@ class KisTradeClient:
             "avg_price": 0.0,
             "status": "unfilled",
         }
+
+    def inquire_balance(self) -> list[dict[str, Any]]:
+        """모의계좌 보유 포지션 — 주식잔고조회(VTTC8434R, 모의).
+
+        반환 [{ticker, qty:int, avg_price:float}, ...]. 보유수량 0 행은
+        제외. 진입일(entry_date)은 KIS 잔고에 없다 — time 청산은 S3
+        원장 범위(ADR 0005 개정 2026-05-19). 읽기 전용.
+        """
+        query = f"{_BALANCE_PATH} {_TR_BALANCE}"
+        params = {
+            "CANO": self._cano,
+            "ACNT_PRDT_CD": self._prdt,
+            "AFHR_FLPR_YN": "N",
+            "OFL_YN": "",
+            "INQR_DVSN": "01",
+            "UNPR_DVSN": "01",
+            "FUND_STTL_ICLD_YN": "N",
+            "FNCG_AMT_AUTO_RDPT_YN": "N",
+            "PRCS_DVSN": "00",
+            "CTX_AREA_FK100": "",
+            "CTX_AREA_NK100": "",
+        }
+        try:
+            resp = self._get(
+                f"{self._base_url}{_BALANCE_PATH}",
+                headers=self._headers(_TR_BALANCE),
+                params=params,
+            )
+            status = resp.status_code
+            data = resp.json()
+        except Exception as e:
+            raise DataSourceError(
+                source="kis-trade", query=query, cause=e
+            ) from e
+        if status != 200 or str(data.get("rt_cd", "")) != "0":
+            raise DataSourceError(
+                source="kis-trade",
+                query=query,
+                cause=RuntimeError(
+                    f"{data.get('msg_cd', '')} {data.get('msg1', '')}".strip()
+                    or f"HTTP {status}"
+                ),
+            )
+        held: list[dict[str, Any]] = []
+        for row in data.get("output1", []) or []:
+            qty = int(float(row.get("hldg_qty", "0") or "0"))
+            if qty <= 0:
+                continue
+            held.append(
+                {
+                    "ticker": str(row.get("pdno", "")),
+                    "qty": qty,
+                    "avg_price": float(row.get("pchs_avg_pric", "0") or "0"),
+                }
+            )
+        return held
