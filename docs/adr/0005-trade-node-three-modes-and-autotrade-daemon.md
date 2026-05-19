@@ -75,3 +75,22 @@ Phase 2 매매 실행을 **단일 `Trade` 메타노드 + `mode` 파라미터**�
 - **자동매매 상태를 S3 SQLite 원장에 합침 / 별도 3번째 저장소**: SettingsStore가 이미 최소 범용 영속. `last_processed`는 원장에서 파생이라 상태에 복제 불가(중복 진실 = 경계에서 어긋남).
 - **AsyncIOScheduler / 별도 데몬·OS cron**: 블로킹 파이프라인이 이벤트 루프 막음 / 노드 엔진 재사용 약화·플랫폼 결합(§13 거부 재확인). BackgroundScheduler가 구조 일관.
 - **EOD 트리거 시각을 SettingsStore 노출**: S5 범위에 없고 사용자 튜너블 아님(KSE 마감에 묶인 내부 운영값) — 투기적 seam, 상수로 충분.
+
+## 개정 — 2026-05-20 (S5 활성 스펙 배포 UI 설계 확정)
+
+작업 단위 S5 grill로 §16(활성 스펙 명시 활성화)·S4 개정의 "S4↔S5 경계: S5=UI+잔고/체결"를 구체화한다. 이슈의 모호한 "최근 체결" 표시 요구가 S3의 다-진실원본 정밀화와 충돌해 이를 표시 계층으로 확장:
+
+- **화면은 세 가지 다른 것을 구분 표시한다.** ① **최근 주문 시도** = S3 `paper_order_intent`(거래일·종목·side·수량·submitted/**rejected**) — *의도·거부 가시*. ② **최근 체결** = KIS 당일 체결조회(daily-ccld) **실제 체결만**(체결 수량·평균가·시각) — *실행 진실·슬리피지 관측(S6 목적 직결)*. ③ **모의 잔고** = KIS `inquire_balance` — *포지션 진실*. "체결"이라는 단어로 *주문 의도*를 *실제 체결*로 둔갑시키면 무인 매매 화면이 거짓을 표시(상한가 거부 은폐) — 셋을 물리적으로 다른 패널로 분리.
+- **"최근 체결"의 출처 = KIS daily-ccld(로컬 원장 아님).** 로컬 원장은 체결가를 담지 않는다(CONTEXT 정의) — 실제 체결가·슬리피지는 KIS만이 진실. 단 KIS daily-ccld는 거부 주문이 안 뜰 수 있어(S3 grill 확정) **거부 가시성은 S3 의도 원장 패널이 유일하게 보존** — 그래서 ①과 ②를 *둘 다* 표시(어느 하나로 합치면 거부 은폐 or 체결가 상실).
+- **S5가 추가하는 백엔드 표면 = 읽기 전용 4 엔드포인트**: `GET /autotrade/active-spec`(활성 스펙 내용)·`/recent-orders`(S3 원장 최근 N)·`/recent-fills`(KIS 체결-한정)·`/paper-balance`(KIS 잔고). 신규 조회 메서드 `PaperLedger.recent_orders(limit)`·`KisTradeClient.recent_fills(limit)`(S3에서 추출한 `_daily_ccld_rows` 재사용). trade_client None(KIS_TRADE_* 미설정)은 500 아니라 `{kis_connected:false, items:[]}` 봉투 — 우아한 미연결.
+- **검증 권위 분리.** 활성화 전 *구조* 검증은 기존 `validatePipelineForRun` 재사용(Run과 동일 — 안정적 base-class invariant를 이미 미러; 재사용이지 복제 아님). *autotrade 정책*("Trade mode=실테스트 노드 ≥1")은 S4 백엔드 422 단일권위 — 프론트는 미러하지 않고 422 detail을 모달에 표면화(정책은 진화 가능 → 단일권위가 드리프트 0).
+- **무폴링.** 모달 load-on-open + 활성/비활성 액션 후 refetch + 수동 새로고침 버튼. 백그라운드 폴링 없음 — EOD 캐던스는 하루 1회라 상태가 자주 안 바뀜, 1인 도구 자동 폴링은 가치 약한 자동화(명시 > 자동 원칙).
+- **UI = 새 헤더 버튼 → 섹션 모달**(SettingsModal 패턴 재사용 — backdrop·dialog·Escape·load-on-open·CSS module). App 레이아웃 불변. 프론트 게이트 = `tsc -b --force`(stale .tsbuildinfo가 에러 가림 — `npm run build`의 `tsc -b` 불충분)+`eslint`+브라우저 HITL. 모달·얇은 api 래퍼는 유닛테스트 안 함(코드베이스 컨벤션 — SettingsModal 무테스트, 순수 로직만 vitest).
+
+거부한 대안:
+
+- **"최근 체결"을 S3 의도 원장에서**: 원장은 체결가 없음(CONTEXT) — 슬리피지·실제 체결가 관측 불가(S6 목적 상실). 의도≠체결.
+- **"최근 체결"을 KIS daily-ccld 단독으로(의도 원장 패널 생략)**: 거부 주문이 ccld에 안 떠 상한가 거부가 화면에서 은폐 — Q1 시나리오 재발. 거부 가시성 위해 의도 패널 필수.
+- **autotrade 정책 규칙을 프론트에 미러**: 정책은 진화 가능 → 두 곳 동기화 드리프트. 단일권위(백엔드 422)+표면화. (단 *구조* invariant는 안정적이라 기존 validate.ts 재사용은 OK.)
+- **자동 폴링/모달 유닛테스트**: 미검증 가치 기계 — EOD 1회/일 캐던스에 폴링 불요, 프론트는 이 프로젝트가 tsc+eslint+브라우저로 검증(SettingsModal 선례).
+- **우측 전용 패널/별도 뷰**: App 레이아웃 구조 변경·React Flow 영역 경합·precedent 없음 → HITL 리스크·작업량↑, Phase 2 1전략 단순 표시엔 과함.

@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Any
 
 
 class PaperLedger:
@@ -72,6 +73,23 @@ class PaperLedger:
                 (trade_date.isoformat(),),
             )
             return cur.fetchone() is not None
+
+    def recent_orders(self, limit: int = 20) -> list[dict[str, Any]]:
+        """최근 주문 의도 N건 (기록 역순). S5 "최근 주문 시도" 패널 출처 —
+        거부 포함(submit_status)이라 거부 가시성 보존. rowid DESC = 삽입
+        역순(단일 writer EOD라 연대순), 타임스탬프 충돌 무관·결정적."""
+        cols = (
+            "trade_date, ticker, side, ordered_qty, "
+            "kis_order_no, submit_status, recorded_at"
+        )
+        with sqlite3.connect(self._db_path) as conn:
+            rows = conn.execute(
+                f"SELECT {cols} FROM paper_order_intent "
+                "ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        keys = cols.replace(" ", "").split(",")
+        return [dict(zip(keys, r)) for r in rows]
 
     def last_processed_trade_day(self) -> date | None:
         """가장 최근 처리한 거래일(없으면 None). S4 자동매매 상태가 이를

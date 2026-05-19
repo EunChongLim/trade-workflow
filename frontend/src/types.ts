@@ -40,6 +40,50 @@ export interface PipelineResult {
   terminal_node_ids: string[];
 }
 
+// 자동매매 (S5) — backend/api/autotrade.py와 1:1.
+export interface AutotradeStatus {
+  active: boolean;
+  stopped: boolean;
+  stopped_reason: string | null;
+  /** S3 원장 파생 — 마지막 처리 거래일 (ISO YYYY-MM-DD) 또는 null. */
+  last_processed_trade_day: string | null;
+  has_active_spec: boolean;
+}
+
+/** "최근 주문 시도" — S3 원장 의도(거부 포함, submit_status). 체결 아님. */
+export interface RecentOrder {
+  trade_date: string;
+  ticker: string;
+  side: string;
+  ordered_qty: number;
+  kis_order_no: string;
+  submit_status: string;
+  recorded_at: string;
+}
+
+/** "최근 체결" — KIS 당일 체결조회 실제 체결(가격·수량). 실행 진실. */
+export interface RecentFill {
+  order_no: string;
+  ticker: string;
+  side: string;
+  filled_qty: number;
+  avg_price: number;
+  time: string;
+}
+
+/** "모의 잔고" — KIS inquire_balance 현 보유. 포지션 진실. */
+export interface PaperBalanceItem {
+  ticker: string;
+  qty: number;
+  avg_price: number;
+}
+
+/** KIS 의존 패널 봉투 — 미연결(KIS_TRADE_* 미설정)이면 connected=false. */
+export interface KisItemsEnvelope<T> {
+  kis_connected: boolean;
+  items: T[];
+}
+
 export interface ApiError {
   detail: string;
   node_id?: string;

@@ -73,6 +73,28 @@ def test_mark_trade_day_processed_is_idempotent(tmp_path):
     assert ledger.is_trade_day_processed(d) is True
 
 
+def test_recent_orders_empty_then_most_recent_first_with_limit(tmp_path):
+    # S5 "최근 주문 시도" 패널 출처 — 기록 역순(최근 먼저)·limit·필드.
+    # 거부도 보임(submit_status) = Q1 거부 가시성.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    assert led.recent_orders() == []
+    led.record_order(date(2026, 5, 18), "005930", "buy", 1, "A", "submitted")
+    led.record_order(date(2026, 5, 19), "000660", "sell", 2, "B", "rejected")
+    led.record_order(date(2026, 5, 20), "035420", "buy", 3, "C", "submitted")
+
+    rows = led.recent_orders(limit=2)
+    assert len(rows) == 2  # limit
+    assert rows[0]["ticker"] == "035420"  # 최근 먼저(기록 역순)
+    assert rows[1]["ticker"] == "000660" and rows[1]["side"] == "sell"
+    assert rows[1]["submit_status"] == "rejected"  # 거부 가시
+    assert set(rows[0]) >= {
+        "trade_date", "ticker", "side", "ordered_qty",
+        "kis_order_no", "submit_status", "recorded_at",
+    }
+    assert rows[0]["trade_date"] == "2026-05-20"  # ISO 문자열
+    assert rows[0]["ordered_qty"] == 3
+
+
 def test_last_processed_trade_day_none_then_latest(tmp_path):
     # S4 자동매매 상태가 "마지막 처리 거래일"을 S3 원장에서 파생 — 중복
     # 저장 없이 가장 최근 처리 거래일을 돌려준다(없으면 None).

@@ -7,6 +7,8 @@ tmp로 오버라이드해 실 .cache 오염 없이 격리.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from swing_trader.autotrade.ledger import PaperLedger
@@ -69,6 +71,75 @@ def test_status_get_then_put_active_then_delete(at_client):
     assert c.delete("/autotrade/active-spec").status_code == 200
     s = c.get("/autotrade/status").json()
     assert s["has_active_spec"] is False and s["active"] is False
+
+
+def test_get_active_spec_null_then_content(at_client):
+    # S5 "활성 스펙" 표시 출처 — 미설정 null, PUT 후 저장된 스펙 내용.
+    c, _, _ = at_client
+    assert c.get("/autotrade/active-spec").json() is None
+    assert c.put("/autotrade/active-spec", json=_VALID_SPEC).status_code == 200
+    spec = c.get("/autotrade/active-spec").json()
+    assert spec is not None
+    assert any(
+        n["type"] == "trade" and n["params"].get("mode") == "실테스트"
+        for n in spec["nodes"]
+    )
+
+
+def test_get_recent_orders_reflects_ledger(at_client):
+    # S5 "최근 주문 시도" 패널 — S3 원장 의도(거부 포함) 노출.
+    c, _, ledger = at_client
+    assert c.get("/autotrade/recent-orders").json() == {"items": []}
+    ledger.record_order(date(2026, 5, 20), "005930", "buy", 1, "X", "submitted")
+    body = c.get("/autotrade/recent-orders").json()
+    assert len(body["items"]) == 1
+    assert body["items"][0]["ticker"] == "005930"
+    assert body["items"][0]["submit_status"] == "submitted"
+
+
+class _FakeFillsTC:
+    def recent_fills(self, limit):
+        return [{
+            "order_no": "1", "ticker": "005930", "side": "buy",
+            "filled_qty": 2, "avg_price": 70000.0, "time": "090000",
+        }]
+
+    def inquire_balance(self):
+        return [{"ticker": "005930", "qty": 2, "avg_price": 70000.0}]
+
+
+def test_get_recent_fills_envelope_none_then_fake(at_client):
+    # Q1/Q4: trade_client None(KIS 미연결)→봉투 / 연결→실제 체결.
+    from swing_trader.dependencies import get_trade_client
+    c, _, _ = at_client
+
+    app.dependency_overrides[get_trade_client] = lambda: None
+    assert c.get("/autotrade/recent-fills").json() == {
+        "kis_connected": False, "items": []
+    }
+
+    app.dependency_overrides[get_trade_client] = lambda: _FakeFillsTC()
+    body = c.get("/autotrade/recent-fills").json()
+    assert body["kis_connected"] is True
+    assert body["items"][0]["ticker"] == "005930"
+    assert body["items"][0]["side"] == "buy"
+
+
+def test_get_paper_balance_envelope_none_then_fake(at_client):
+    # S5 "모의 잔고" 패널 — 포지션 진실(KIS inquire_balance). 미연결→봉투.
+    from swing_trader.dependencies import get_trade_client
+    c, _, _ = at_client
+
+    app.dependency_overrides[get_trade_client] = lambda: None
+    assert c.get("/autotrade/paper-balance").json() == {
+        "kis_connected": False, "items": []
+    }
+
+    app.dependency_overrides[get_trade_client] = lambda: _FakeFillsTC()
+    body = c.get("/autotrade/paper-balance").json()
+    assert body["kis_connected"] is True
+    assert body["items"][0]["ticker"] == "005930"
+    assert body["items"][0]["qty"] == 2
 
 
 def test_put_active_spec_clears_trading_stop(at_client):

@@ -19,6 +19,7 @@ import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
+import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
@@ -299,6 +300,19 @@ export default function App() {
     runHandleRef.current = handle;
   }, [nodes, edges, library, focusAndSelect, referenceTime]);
 
+  // 자동매매 활성화용 — 구조검증(validate.ts 재사용, Run과 동일)
+  // 통과 시 캔버스 스펙. autotrade 정책(Trade 실테스트)은 백엔드 422.
+  // reference_time은 안 박는다 — 스케줄러가 매 EOD today 기준 구동.
+  const buildActivationSpec = useCallback((): ActivationSpec => {
+    const issues = validatePipelineForRun(nodes, edges, library);
+    if (issues.length > 0) {
+      return {
+        issues: issues.map((i) => `[${i.nodeId}] ${i.reason}`),
+      };
+    }
+    return { spec: buildPipelineSpec(nodes, edges) };
+  }, [nodes, edges, library]);
+
   const onCancel = useCallback(() => {
     runHandleRef.current?.cancel();
   }, []);
@@ -343,12 +357,18 @@ export default function App() {
   );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autotradeOpen, setAutotradeOpen] = useState(false);
 
   return (
     <div className={styles.layout}>
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+      />
+      <AutotradeModal
+        open={autotradeOpen}
+        onClose={() => setAutotradeOpen(false)}
+        buildActivationSpec={buildActivationSpec}
       />
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
@@ -401,6 +421,15 @@ export default function App() {
           </div>
         )}
         <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={() => setAutotradeOpen(true)}
+            title="자동매매"
+            aria-label="자동매매"
+          >
+            📡
+          </button>
           <button
             type="button"
             className={styles.settingsButton}

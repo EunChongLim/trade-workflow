@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..autotrade.scheduler import AutotradeStore
-from ..dependencies import get_ledger, get_settings
+from ..dependencies import get_ledger, get_settings, get_trade_client
 from ..nodes import PipelineSpec
 from ..settings import SettingsStore
 
@@ -22,6 +22,40 @@ def _has_paper_trade_node(spec: PipelineSpec) -> bool:
         n.type == "trade" and (n.params or {}).get("mode") == "실테스트"
         for n in spec.nodes
     )
+
+
+@router.get("/autotrade/active-spec")
+def get_active_spec(
+    settings: SettingsStore = Depends(get_settings),
+) -> dict | None:
+    return AutotradeStore(settings).get_active_spec()
+
+
+@router.get("/autotrade/recent-orders")
+def get_recent_orders(
+    limit: int = 20,
+    ledger=Depends(get_ledger),
+) -> dict:
+    return {"items": ledger.recent_orders(limit)}
+
+
+@router.get("/autotrade/recent-fills")
+def get_recent_fills(
+    limit: int = 20,
+    trade_client=Depends(get_trade_client),
+) -> dict:
+    if trade_client is None:
+        return {"kis_connected": False, "items": []}
+    return {"kis_connected": True, "items": trade_client.recent_fills(limit)}
+
+
+@router.get("/autotrade/paper-balance")
+def get_paper_balance(
+    trade_client=Depends(get_trade_client),
+) -> dict:
+    if trade_client is None:
+        return {"kis_connected": False, "items": []}
+    return {"kis_connected": True, "items": trade_client.inquire_balance()}
 
 
 @router.get("/autotrade/status")

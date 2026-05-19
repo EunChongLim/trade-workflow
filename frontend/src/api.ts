@@ -1,8 +1,13 @@
 import type {
   ApiError,
+  AutotradeStatus,
+  KisItemsEnvelope,
   NodeMeta,
+  PaperBalanceItem,
   PipelineRunEvent,
   PipelineSpec,
+  RecentFill,
+  RecentOrder,
 } from "./types";
 
 const API_BASE = "/api";
@@ -56,6 +61,71 @@ async function readError(res: Response): Promise<ApiCallError> {
     /* keep default */
   }
   return new ApiCallError(res.status, payload);
+}
+
+// ── 자동매매 (S5, ADR 0005 개정 S5) ──
+// 활성 스펙 활성화/해제·상태·주문(S3 원장)·체결(KIS)·잔고(KIS).
+
+export async function getAutotradeStatus(): Promise<AutotradeStatus> {
+  const res = await fetch(`${API_BASE}/autotrade/status`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function getActiveSpec(): Promise<PipelineSpec | null> {
+  const res = await fetch(`${API_BASE}/autotrade/active-spec`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+/** 캔버스 스펙을 단일 활성 자동매매 스펙으로 활성화(정지도 해제).
+ *  Trade(mode=실테스트) 노드 없으면 백엔드 422 — detail이 throw 메시지. */
+export async function putActiveSpec(
+  spec: PipelineSpec,
+): Promise<AutotradeStatus> {
+  const res = await fetch(`${API_BASE}/autotrade/active-spec`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(spec),
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function deleteActiveSpec(): Promise<AutotradeStatus> {
+  const res = await fetch(`${API_BASE}/autotrade/active-spec`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function getRecentOrders(
+  limit = 20,
+): Promise<{ items: RecentOrder[] }> {
+  const res = await fetch(
+    `${API_BASE}/autotrade/recent-orders?limit=${limit}`,
+  );
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function getRecentFills(
+  limit = 20,
+): Promise<KisItemsEnvelope<RecentFill>> {
+  const res = await fetch(
+    `${API_BASE}/autotrade/recent-fills?limit=${limit}`,
+  );
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function getPaperBalance(): Promise<
+  KisItemsEnvelope<PaperBalanceItem>
+> {
+  const res = await fetch(`${API_BASE}/autotrade/paper-balance`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
 }
 
 /** 실행 중 WebSocket 핸들 — `cancel()`로 협력적 중단 요청, `close()`로 강제 종료. */

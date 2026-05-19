@@ -243,6 +243,34 @@ class KisTradeClient:
             for row in self._daily_ccld_rows()
         )
 
+    def recent_fills(self, limit: int = 20) -> list[dict[str, Any]]:
+        """당일 실제 체결 N건 — 일별주문체결조회(VTTC0081R) output1에서
+        tot_ccld_qty>0만(거부·미체결 제외 — S5 "최근 체결"은 실행 진실).
+        side 권위 매핑: KIS 스펙 sll_buy_dvsn_cd 01=매도/02=매수.
+        """
+        fills: list[dict[str, Any]] = []
+        for row in self._daily_ccld_rows():
+            qty = int(float(row.get("tot_ccld_qty", "0") or "0"))
+            if qty <= 0:
+                continue  # 미체결·거부 제외 (의도≠체결)
+            fills.append(
+                {
+                    "order_no": str(row.get("odno", "")),
+                    "ticker": str(row.get("pdno", "")),
+                    "side": (
+                        "buy"
+                        if str(row.get("sll_buy_dvsn_cd", "")) == "02"
+                        else "sell"
+                    ),
+                    "filled_qty": qty,
+                    "avg_price": float(row.get("avg_prvs", "0") or "0"),
+                    "time": str(row.get("ord_tmd", "")),
+                }
+            )
+            if len(fills) >= limit:
+                break
+        return fills
+
     def inquire_balance(self) -> list[dict[str, Any]]:
         """모의계좌 보유 포지션 — 주식잔고조회(VTTC8434R, 모의).
 

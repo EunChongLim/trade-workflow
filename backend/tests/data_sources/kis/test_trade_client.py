@@ -239,3 +239,45 @@ def test_has_order_today_false_on_empty_ccld():
         http_post=_FakePost(), http_get=g,
     )
     assert c.has_order_today("005930") is False
+
+
+def test_recent_fills_maps_filled_rows_excluding_unfilled():
+    # S5 "최근 체결" — 당일 ccld output1에서 실제 체결만(tot_ccld_qty>0).
+    # side 권위 매핑(KIS 스펙 sll_buy_dvsn_cd 01=매도/02=매수).
+    g = _FakeGet({
+        "rt_cd": "0",
+        "output1": [
+            {"odno": "0001", "pdno": "005930", "sll_buy_dvsn_cd": "02",
+             "tot_ccld_qty": "3", "avg_prvs": "70100", "ord_tmd": "091230"},
+            {"odno": "0002", "pdno": "000660", "sll_buy_dvsn_cd": "01",
+             "tot_ccld_qty": "5", "avg_prvs": "42000", "ord_tmd": "093000"},
+            {"odno": "0003", "pdno": "035420", "sll_buy_dvsn_cd": "02",
+             "tot_ccld_qty": "0", "avg_prvs": "0", "ord_tmd": "094500"},
+        ],
+    })
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    fills = c.recent_fills(limit=10)
+    assert fills == [
+        {"order_no": "0001", "ticker": "005930", "side": "buy",
+         "filled_qty": 3, "avg_price": 70100.0, "time": "091230"},
+        {"order_no": "0002", "ticker": "000660", "side": "sell",
+         "filled_qty": 5, "avg_price": 42000.0, "time": "093000"},
+    ]  # 0003 미체결(tot_ccld_qty=0) 제외 · 02→buy/01→sell
+    assert g.calls[0]["headers"]["tr_id"] == "VTTC0081R"
+
+
+def test_recent_fills_limit_caps_results():
+    rows = [
+        {"odno": str(i), "pdno": "005930", "sll_buy_dvsn_cd": "02",
+         "tot_ccld_qty": "1", "avg_prvs": "100", "ord_tmd": "090000"}
+        for i in range(5)
+    ]
+    g = _FakeGet({"rt_cd": "0", "output1": rows})
+    c = KisTradeClient(
+        _Tok(), app_key="TK", app_secret="TS", account="12345678-01",
+        http_post=_FakePost(), http_get=g,
+    )
+    assert len(c.recent_fills(limit=2)) == 2
