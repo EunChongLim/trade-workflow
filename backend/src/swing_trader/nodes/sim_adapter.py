@@ -1,0 +1,775 @@
+"""Backtest 메타 노드 — 시점 재실행 기반 매매 시뮬레이션.
+
+ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 통합).
+
+시뮬레이션 모델
+- 시점 순회: ``business_days[start_date..end_date]``를 ``interval`` 영업일 간격으로 방문.
+  각 방문일 ``t``에서 sub-pipeline을 ``reference_time=t``로 재실행해 발굴 후보를 얻는다.
+- 진입: 후보를 ``sort_by_column`` 내림차순으로 정렬한 뒤 ``max_positions - 보유 수``만큼만
+  대기열에 올린다. 실제 진입은 ``t``의 다음 영업일 OHLCV로 ``entry_rule``에 따라 결정.
+- 청산: 매 영업일 보유 중인 모든 포지션의 OHLCV를 보고 first-trigger 우선순위로 체크
+  (``stop_loss`` > ``take_profit`` > ``time``). 데이터 끝까지 청산 못 하면 ``end_of_data``.
+- 거래내역: 기본 컬럼 + entry 시점의 ``score_*`` 컬럼 보존.
+"""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+import pandas as pd
+from pydantic import Field, model_validator
+
+from .base import ExecutionContext, ParamsBase
+from .progress import raise_if_cancelled, report_progress
+from .rule_engine import (
+    Bar,
+    EntryFillIntent,
+    EntryRule,
+    ExitIntent,
+    ExitReason,
+    decide_entry,
+    decide_exit,
+    select_entries,
+)
+
+_TRADE_BASE_COLUMNS = [
+    "ticker",
+    "name",
+    "entry_date",
+    "entry_price",
+    "exit_date",
+    "exit_price",
+    "hold_days",
+    "return_pct",
+    "exit_reason",
+]
+
+
+class BacktestParams(ParamsBase):
+    start_date: date = Field(
+        description="시뮬레이션 시작 영업일. 이 날부터 발굴을 시작한다 (YYYY-MM-DD).",
+    )
+    end_date: date = Field(
+        description="시뮬레이션 종료 영업일. 이 날까지 발굴한다 (start_date 이상).",
+    )
+    max_positions: int = Field(
+        ge=1,
+        description="동시에 보유할 최대 종목 수. 발굴 후보가 더 많으면 상위만 균등 매수.",
+    )
+    interval: int = Field(
+        default=1,
+        ge=1,
+        description="발굴 주기(영업일). 1이면 매 영업일, 5면 5영업일마다 발굴.",
+    )
+    entry_rule: EntryRule = Field(
+        default="next_day_open",
+        description=(
+            "매수 시점 규칙. next_day_open=발굴 다음날 시가, "
+            "next_day_close=다음날 종가, limit_price=지정가(entry_limit_pct 필요)."
+        ),
+    )
+    entry_limit_pct: float | None = Field(
+        default=None,
+        description=(
+            "지정가 매수 기준 비율. entry_rule=limit_price일 때만 사용 "
+            "(예: -0.02면 다음날 시가 대비 -2% 도달 시 매수)."
+        ),
+    )
+    hold_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "보유 영업일 수 경과 시 청산(시간 청산). "
+            "손절·익절·보유일 중 최소 하나는 설정해야 함."
+        ),
+    )
+    stop_loss_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="손절 비율. 진입가 대비 이만큼 하락하면 청산 (예: 0.1 = -10%).",
+    )
+    take_profit_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description="익절 비율. 진입가 대비 이만큼 상승하면 청산 (예: 0.2 = +20%).",
+    )
+    sort_by_column: str | None = Field(
+        default=None,
+        description=(
+            "발굴 후보 정렬 기준 컬럼(내림차순). 미지정이면 입력 순서. "
+            "max_positions를 넘으면 이 기준 상위만 진입 (예: score_volume)."
+        ),
+    )
+    initial_capital: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "초기 자본금(원). 설정하면 원화 손익·잔고·기말자산과 일별 자산곡선을 "
+            "추가로 계산. 미설정이면 퍼센트 결과만 (오늘과 동일)."
+        ),
+    )
+    compounding: bool = Field(
+        default=True,
+        description=(
+            "복리 여부. True면 청산 손익이 자본에 재투자되어 다음 매수 규모가 "
+            "커지거나 줄어듦. False면 매 진입을 initial_capital/max_positions로 고정."
+        ),
+    )
+    commission_pct: float = Field(
+        default=0.00015,
+        ge=0,
+        description=(
+            "위탁수수료율(분수). 매수·매도 체결금액 양방향에 적용. "
+            "기본 0.00015 = 0.015% (2026 온라인 매매 평균)."
+        ),
+    )
+    tax_pct: float = Field(
+        default=0.0020,
+        ge=0,
+        description=(
+            "증권거래세율(분수). 매도 시에만 적용. "
+            "기본 0.0020 = 0.20% (2026 코스피·코스닥 기준)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "BacktestParams":
+        if (
+            self.hold_days is None
+            and self.stop_loss_pct is None
+            and self.take_profit_pct is None
+        ):
+            raise ValueError(
+                "BacktestParams: must set at least one exit rule "
+                "(hold_days / stop_loss_pct / take_profit_pct)"
+            )
+        if self.entry_rule == "limit_price" and self.entry_limit_pct is None:
+            raise ValueError(
+                "BacktestParams: entry_rule='limit_price' requires entry_limit_pct"
+            )
+        if self.end_date < self.start_date:
+            raise ValueError("BacktestParams: end_date must be >= start_date")
+        return self
+
+
+@dataclass
+class _Position:
+    ticker: str
+    name: str | None
+    entry_date: date
+    entry_price: float
+    score_cols: dict[str, Any] = field(default_factory=dict)
+    # 자본금 레이어 활성 시에만 채워짐 (initial_capital 설정)
+    shares: int = 0
+    invested: float = 0.0
+
+
+def _day_close(ds, ticker: str, d: date) -> float | None:
+    """해당 영업일 종가 (MTM·강제청산용). 데이터 없으면 None."""
+    ohlcv = ds.get_ohlcv([ticker], d, d)
+    if len(ohlcv) == 0:
+        return None
+    return float(ohlcv.iloc[0]["close"])
+
+
+@dataclass
+class _CapitalBook:
+    """initial_capital 설정 시 현금계좌·일별 MTM 자산곡선 추적.
+
+    None이면(미설정) 호출부에서 자본금 로직 전체를 건너뛰어 % 모델이 오늘과
+    바이트 동일하게 동작한다.
+    """
+
+    initial: float
+    compounding: bool
+    commission: float
+    tax: float
+    cash: float
+    peak: float
+    curve: list[dict[str, Any]] = field(default_factory=list)
+
+    def _equity(self, open_positions: list[_Position], ds, d: date) -> float:
+        total = self.cash
+        for p in open_positions:
+            close = _day_close(ds, p.ticker, d)
+            total += p.shares * (close if close is not None else p.entry_price)
+        return total
+
+    def size_and_buy(
+        self,
+        entry_price: float,
+        open_positions: list[_Position],
+        ds,
+        d: date,
+        max_positions: int,
+    ) -> tuple[int, float]:
+        """진입 1건 사이징 + 매수(현금 차감). (shares, invested) 반환, 0이면 skip."""
+        base = (
+            self._equity(open_positions, ds, d)
+            if self.compounding
+            else self.initial
+        )
+        target = base / max_positions
+        unit = entry_price * (1.0 + self.commission)
+        budget = min(target, self.cash)
+        shares = int(budget // unit) if unit > 0 else 0
+        if shares < 1:
+            return 0, 0.0
+        self.cash -= shares * unit
+        return shares, shares * entry_price
+
+    def sell(self, pos: _Position, exit_price: float) -> float:
+        proceeds = pos.shares * exit_price * (1.0 - self.commission - self.tax)
+        self.cash += proceeds
+        return proceeds - pos.shares * pos.entry_price * (1.0 + self.commission)
+
+    def record_day(
+        self, d: date, open_positions: list[_Position], ds
+    ) -> None:
+        equity = self._equity(open_positions, ds, d)
+        self.peak = max(self.peak, equity)
+        drawdown = (equity - self.peak) / self.peak if self.peak > 0 else 0.0
+        self.curve.append(
+            {"date": d.isoformat(), "equity": equity, "drawdown": drawdown}
+        )
+
+
+@dataclass
+class _PendingEntry:
+    ticker: str
+    entry_day: date
+    score_cols: dict[str, Any]
+
+
+class _BacktestEngine:
+    """백테스트 sim 실행 어댑터 (ADR 0005). 공유 규칙 엔진의 결정을
+    과거바 시뮬로 체결·집계한다. data_source 보장은 호출 노드 책임.
+    """
+
+    def run(
+        self,
+        params: BacktestParams,
+        sub_runner,
+        context: ExecutionContext,
+    ) -> pd.DataFrame:
+        ds = context.data_source
+
+        # 영업일 캘린더 — 청산까지 처리 가능하도록 buffer
+        buffer_days = (params.hold_days or 0) + 60
+        fetch_end = params.end_date + timedelta(days=max(buffer_days, 60))
+        business_days = ds.get_business_days(params.start_date, fetch_end)
+        if not business_days:
+            return _empty_trades_df()
+
+        visit_days_all = [
+            d for d in business_days if params.start_date <= d <= params.end_date
+        ]
+        visit_days = visit_days_all[:: params.interval]
+        visit_set = set(visit_days)
+        bday_index = {d: i for i, d in enumerate(business_days)}
+
+        positions: list[_Position] = []
+        pending: list[_PendingEntry] = []
+        trades: list[dict[str, Any]] = []
+
+        book: _CapitalBook | None = None
+        if params.initial_capital is not None:
+            book = _CapitalBook(
+                initial=params.initial_capital,
+                compounding=params.compounding,
+                commission=params.commission_pct,
+                tax=params.tax_pct,
+                cash=params.initial_capital,
+                peak=params.initial_capital,
+            )
+
+        total_days = len(business_days)
+        for d in business_days:
+            # 협력적 중단 체크 — 매 영업일마다 (단일 sink 채널)
+            raise_if_cancelled(where=f"backtest day={d.isoformat()}")
+            # 일자 진행 — 메타 노드의 진행 = 전체 진행(ADR 0001 진행 귀결).
+            # 단일 채널, sink가 스로틀(첫/끝은 항상). unit='일'로 FE 단위 구분.
+            report_progress(
+                bday_index[d] + 1, total_days, label=d.isoformat(), unit="일"
+            )
+
+            # (A) 진입 처리 — 어제 발굴된 후보 중 entry_day == 오늘인 것 진입
+            remaining_pending: list[_PendingEntry] = []
+            for entry in pending:
+                if entry.entry_day != d:
+                    remaining_pending.append(entry)
+                    continue
+                pos = self._open_position(
+                    entry, d, ds, params, book, positions
+                )
+                if pos is not None:
+                    positions.append(pos)
+            pending = remaining_pending
+
+            # (B) 청산 처리 — 진입일보다 이후 영업일만 체크
+            survivors: list[_Position] = []
+            for pos in positions:
+                if d <= pos.entry_date:
+                    survivors.append(pos)
+                    continue
+                trade = self._check_exit(pos, d, ds, params, bday_index, book)
+                if trade is None:
+                    survivors.append(pos)
+                else:
+                    trades.append(trade)
+            positions = survivors
+
+            # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
+            if book is not None:
+                book.record_day(d, positions, ds)
+
+            # (C) 발굴 — visit_day이면 sub-pipeline 실행 후 후보 큐잉
+            if d in visit_set:
+                self._discover(
+                    d,
+                    sub_runner,
+                    business_days,
+                    bday_index,
+                    positions,
+                    pending,
+                    params,
+                )
+
+        # 잔여 포지션 — 마지막 영업일 종가로 강제 청산
+        if positions:
+            last_day = business_days[-1]
+            for pos in positions:
+                trade = self._force_exit_end_of_data(
+                    pos, last_day, ds, bday_index, params, book
+                )
+                if trade is not None:
+                    trades.append(trade)
+
+        return _build_trades_df(trades, params.max_positions, book)
+
+    # ------------------------------------------------------------------
+    # 단계별 헬퍼
+    # ------------------------------------------------------------------
+
+    def _discover(
+        self,
+        visit_t: date,
+        sub_runner,
+        business_days: list[date],
+        bday_index: dict[date, int],
+        positions: list[_Position],
+        pending: list[_PendingEntry],
+        params: BacktestParams,
+    ) -> None:
+        slots = params.max_positions - len(positions) - len(pending)
+        if slots <= 0:
+            sub_runner.run_at(visit_t)  # 호출 흔적은 남김 (테스트 검증용)
+            return
+
+        result = sub_runner.run_at(visit_t)
+        if not result.terminal_node_ids:
+            return
+        terminal_id = result.terminal_node_ids[0]
+        rows = result.node_results.get(terminal_id, [])
+        if not rows:
+            return
+
+        idx = bday_index.get(visit_t)
+        if idx is None or idx + 1 >= len(business_days):
+            return  # 다음 영업일 없음 — 진입 불가
+        entry_day = business_days[idx + 1]
+
+        held_or_queued = {p.ticker for p in positions} | {
+            p.ticker for p in pending
+        }
+        # 선택 결정은 공유 규칙 엔진 (ADR 0005). 다음 영업일·진입은 어댑터.
+        for cand in select_entries(
+            rows=rows,
+            sort_by_column=params.sort_by_column,
+            slots=slots,
+            exclude_tickers=held_or_queued,
+        ):
+            pending.append(
+                _PendingEntry(
+                    ticker=cand["ticker"],
+                    entry_day=entry_day,
+                    score_cols=_extract_score_cols(cand),
+                )
+            )
+
+    def _open_position(
+        self,
+        entry: _PendingEntry,
+        d: date,
+        ds,
+        params: BacktestParams,
+        book: _CapitalBook | None,
+        open_positions: list[_Position],
+    ) -> _Position | None:
+        ohlcv = ds.get_ohlcv([entry.ticker], d, d)
+        if len(ohlcv) == 0:
+            return None
+        row = ohlcv.iloc[0]
+        bar = Bar(
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+        )
+        # 진입 체결 결정도 공유 규칙 엔진 (ADR 0005). 어댑터가 체결가 해석.
+        intent = decide_entry(
+            entry_rule=params.entry_rule,
+            bar=bar,
+            entry_limit_pct=params.entry_limit_pct,
+        )
+        if intent is None:
+            return None  # 미체결
+        entry_price = _resolve_sim_entry_price(
+            intent, bar, params.entry_limit_pct
+        )
+
+        name = _lookup_name(ds, entry.ticker)
+        pos = _Position(
+            ticker=entry.ticker,
+            name=name,
+            entry_date=d,
+            entry_price=entry_price,
+            score_cols=entry.score_cols,
+        )
+        if book is not None:
+            shares, invested = book.size_and_buy(
+                entry_price, open_positions, ds, d, params.max_positions
+            )
+            if shares < 1:
+                return None  # 현금 부족 — 그 슬롯 진입 skip
+            pos.shares = shares
+            pos.invested = invested
+        return pos
+
+    def _check_exit(
+        self,
+        pos: _Position,
+        d: date,
+        ds,
+        params: BacktestParams,
+        bday_index: dict[date, int],
+        book: _CapitalBook | None,
+    ) -> dict[str, Any] | None:
+        ohlcv = ds.get_ohlcv([pos.ticker], d, d)
+        if len(ohlcv) == 0:
+            return None  # 데이터 없음 (거래정지 등) — 다음 영업일 재시도
+        row = ohlcv.iloc[0]
+        bar = Bar(
+            open=float(row["open"]),
+            high=float(row["high"]),
+            low=float(row["low"]),
+            close=float(row["close"]),
+        )
+        # 결정은 공유 규칙 엔진 (ADR 0005). 백테스트 어댑터는 의도의
+        # price_policy를 그 바에 해석해 체결가를 만든다 — 갭-체결
+        # 의미론(ADR 0001)은 _resolve_sim_exit_price에 보존(비트-동일).
+        intent = decide_exit(
+            entry_price=pos.entry_price,
+            bar=bar,
+            days_held=bday_index[d] - bday_index[pos.entry_date],
+            stop_loss_pct=params.stop_loss_pct,
+            take_profit_pct=params.take_profit_pct,
+            hold_days=params.hold_days,
+        )
+        if intent is None:
+            return None
+        exit_price = _resolve_sim_exit_price(
+            intent,
+            bar,
+            pos.entry_price,
+            params.stop_loss_pct,
+            params.take_profit_pct,
+        )
+        return _finalize_trade(
+            _trade_dict(
+                pos,
+                d,
+                exit_price,
+                intent.reason,
+                bday_index,
+                params.commission_pct,
+                params.tax_pct,
+            ),
+            pos,
+            exit_price,
+            book,
+        )
+
+    def _force_exit_end_of_data(
+        self,
+        pos: _Position,
+        last_day: date,
+        ds,
+        bday_index: dict[date, int],
+        params: BacktestParams,
+        book: _CapitalBook | None,
+    ) -> dict[str, Any] | None:
+        ohlcv = ds.get_ohlcv([pos.ticker], pos.entry_date, last_day)
+        if len(ohlcv) == 0:
+            # 진입했는데 마감 데이터도 없음 — 진입가로 청산(손익 0) 처리하지 않고 skip
+            return None
+        ohlcv = ohlcv.sort_values("date")
+        last_row = ohlcv.iloc[-1]
+        exit_date = pd.Timestamp(last_row["date"]).date()
+        exit_price = float(last_row["close"])
+        return _finalize_trade(
+            _trade_dict(
+                pos,
+                exit_date,
+                exit_price,
+                "end_of_data",
+                bday_index,
+                params.commission_pct,
+                params.tax_pct,
+            ),
+            pos,
+            exit_price,
+            book,
+        )
+
+
+def run_backtest(
+    params: BacktestParams,
+    sub_runner,
+    context: ExecutionContext,
+) -> pd.DataFrame:
+    """백테스트 sim 어댑터 진입점. ``mode=백테스트`` 노드가 호출.
+
+    호출 노드가 ``context.data_source`` 존재를 보장한 뒤 위임한다.
+    """
+    return _BacktestEngine().run(params, sub_runner, context)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 자유 함수 — pure helpers
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _extract_score_cols(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k.startswith("score_")}
+
+
+def _lookup_name(ds, ticker: str) -> str | None:
+    try:
+        names = ds.get_ticker_names([ticker])
+    except Exception:
+        return None
+    if len(names) == 0:
+        return None
+    return str(names.iloc[0]["name"])
+
+
+def _net_return(
+    entry_price: float, exit_price: float, commission_pct: float, tax_pct: float
+) -> float:
+    """주수 무관 순(net) 수익률.
+
+    매수 1주 실비용 = entry·(1+commission), 매도 1주 실수령 = exit·(1−commission−tax).
+    퍼센트 모델이 share-free를 유지하도록 1주 기준으로 정의한다.
+    """
+    buy = entry_price * (1.0 + commission_pct)
+    sell = exit_price * (1.0 - commission_pct - tax_pct)
+    return (sell - buy) / buy
+
+
+def _resolve_sim_entry_price(
+    intent: EntryFillIntent,
+    bar: Bar,
+    entry_limit_pct: float | None,
+) -> float:
+    """백테스트 sim 어댑터: 진입 의도의 price_policy를 그 바에 해석.
+
+    open/close/limit 정책이 기존 ``_open_position``이 쓰던 체결가와
+    비트-동일.
+    """
+    if intent.price_policy == "open":
+        return bar.open
+    if intent.price_policy == "close":
+        return bar.close
+    return bar.open * (1.0 + (entry_limit_pct or 0.0))  # "limit"
+
+
+def _resolve_sim_exit_price(
+    intent: ExitIntent,
+    bar: Bar,
+    entry_price: float,
+    stop_loss_pct: float | None,
+    take_profit_pct: float | None,
+) -> float:
+    """백테스트 sim 어댑터: 엔진 의도의 price_policy를 그 바에 해석.
+
+    open/stop/take/close 정책이 기존 ``_check_exit``가 쓰던 체결가와
+    비트-동일 — 갭-체결 의미론(ADR 0001)은 여기 보존된다. stop/take
+    정책은 엔진 불변식상 해당 pct가 not None일 때만 emit된다.
+    """
+    policy = intent.price_policy
+    if policy == "open":
+        return bar.open
+    if policy == "close":
+        return bar.close
+    if policy == "stop" and stop_loss_pct is not None:
+        return entry_price * (1.0 - stop_loss_pct)
+    if policy == "take" and take_profit_pct is not None:
+        return entry_price * (1.0 + take_profit_pct)
+    raise AssertionError(f"unreachable exit price policy: {policy}")
+
+
+def _finalize_trade(
+    trade: dict[str, Any],
+    pos: _Position,
+    exit_price: float,
+    book: _CapitalBook | None,
+) -> dict[str, Any]:
+    """자본금 레이어 활성 시 거래에 ₩ 필드(shares/invested/pnl) + 매도 현금 반영."""
+    if book is None:
+        return trade
+    pnl = book.sell(pos, exit_price)
+    trade["shares"] = pos.shares
+    trade["invested"] = pos.invested
+    trade["pnl"] = pnl
+    return trade
+
+
+def _trade_dict(
+    pos: _Position,
+    exit_date: date,
+    exit_price: float,
+    exit_reason: ExitReason,
+    bday_index: dict[date, int],
+    commission_pct: float,
+    tax_pct: float,
+) -> dict[str, Any]:
+    days_held = bday_index[exit_date] - bday_index[pos.entry_date]
+    return_pct = _net_return(
+        pos.entry_price, exit_price, commission_pct, tax_pct
+    )
+    return {
+        "ticker": pos.ticker,
+        "name": pos.name,
+        "entry_date": pos.entry_date,
+        "entry_price": pos.entry_price,
+        "exit_date": exit_date,
+        "exit_price": exit_price,
+        "hold_days": days_held,
+        "return_pct": return_pct,
+        "exit_reason": exit_reason,
+        **pos.score_cols,
+    }
+
+
+def _empty_trades_df() -> pd.DataFrame:
+    return pd.DataFrame(columns=_TRADE_BASE_COLUMNS)
+
+
+def _build_trades_df(
+    trades: list[dict[str, Any]],
+    max_positions: int,
+    book: _CapitalBook | None = None,
+) -> pd.DataFrame:
+    if not trades:
+        return _empty_trades_df()
+    df = pd.DataFrame(trades)
+    base = [c for c in _TRADE_BASE_COLUMNS if c in df.columns]
+    extra = [c for c in df.columns if c not in _TRADE_BASE_COLUMNS]
+    df = df[base + extra]
+
+    equity_curve = _compute_equity_curve(trades, max_positions)
+    metrics = _compute_metrics(trades, max_positions, equity_curve)
+
+    if book is not None:
+        final_capital = book.cash
+        capital_mdd = min(
+            (p["drawdown"] for p in book.curve), default=0.0
+        )
+        metrics = {
+            **metrics,
+            "initial_capital": book.initial,
+            "final_capital": final_capital,
+            "total_pnl": final_capital - book.initial,
+            "capital_return": (
+                final_capital / book.initial - 1.0 if book.initial > 0 else 0.0
+            ),
+            "capital_max_drawdown": capital_mdd,
+        }
+        df["capital_curve"] = [list(book.curve) for _ in range(len(df))]
+
+    df["metrics"] = [dict(metrics) for _ in range(len(df))]
+    df["equity_curve"] = [list(equity_curve) for _ in range(len(df))]
+    return df
+
+
+def _compute_equity_curve(
+    trades: list[dict[str, Any]], max_positions: int
+) -> list[dict[str, Any]]:
+    """청산일 오름차순 누적 수익률 + drawdown. 균등 분할(`max_positions`) 가정."""
+    if not trades:
+        return []
+    sorted_t = sorted(trades, key=lambda t: t["exit_date"])
+    curve: list[dict[str, Any]] = []
+    cum = 0.0
+    peak = 0.0
+    i = 0
+    n = len(sorted_t)
+    # 같은 청산일 거래가 여러 개면 그 날짜에 포인트 1개만 — 날짜당 누적값이
+    # equity curve의 옳은 의미이고, 시계열 소비자(lightweight-charts 등)는
+    # time 오름차순·유니크를 강제하므로 중복 date를 내면 안 된다.
+    while i < n:
+        exit_date = sorted_t[i]["exit_date"]
+        while i < n and sorted_t[i]["exit_date"] == exit_date:
+            cum += float(sorted_t[i]["return_pct"]) / max_positions
+            peak = max(peak, cum)
+            i += 1
+        v = 1.0 + cum
+        v_peak = 1.0 + peak
+        drawdown = (v - v_peak) / v_peak if v_peak > 0 else 0.0
+        date_str = (
+            exit_date.isoformat()
+            if hasattr(exit_date, "isoformat")
+            else str(exit_date)
+        )
+        curve.append(
+            {
+                "date": date_str,
+                "cumulative_return": cum,
+                "drawdown": drawdown,
+            }
+        )
+    return curve
+
+
+def _compute_metrics(
+    trades: list[dict[str, Any]],
+    max_positions: int,
+    equity_curve: list[dict[str, Any]],
+) -> dict[str, Any]:
+    n = len(trades)
+    if n == 0:
+        return {}
+    returns = [float(t["return_pct"]) for t in trades]
+    wins = sum(1 for r in returns if r > 0)
+
+    mean_r = statistics.mean(returns)
+    std_r = statistics.pstdev(returns) if n > 1 else 0.0
+    sharpe = mean_r / std_r if std_r > 0 else 0.0
+
+    total_return = equity_curve[-1]["cumulative_return"] if equity_curve else 0.0
+    mdd = min((e["drawdown"] for e in equity_curve), default=0.0)
+    avg_hold = sum(int(t["hold_days"]) for t in trades) / n
+
+    return {
+        "total_return": total_return,
+        "max_drawdown": mdd,
+        "win_rate": wins / n,
+        "sharpe_ratio": sharpe,
+        "trade_count": n,
+        "avg_return": mean_r,
+        "avg_hold_days": avg_hold,
+    }
