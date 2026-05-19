@@ -21,6 +21,7 @@ import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
+import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
 import type {
   NodeMeta,
   NodeRunStatus,
@@ -79,7 +80,12 @@ function persistRunResult(result: PipelineResult | null): void {
 export default function App() {
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const [nodes, setNodes] = useState<Node[]>([]);
+  const [nodes, setNodes] = useState<Node[]>(
+    () => loadDraftCanvas()?.nodes ?? [],
+  );
+  // 엣지는 초기 useState로 시드하지 않는다 — React Flow는 콜드 마운트 시
+  // 아직 노드 스토어가 비어 있어 노드를 참조하는 초기 엣지를 버린다(복구 안 함).
+  // 노드가 RF 스토어에 등록된 첫 커밋 이후 effect에서 복원한다.
   const [edges, setEdges] = useState<Edge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -108,9 +114,25 @@ export default function App() {
       .catch((e: Error) => setLibraryError(e.message));
   }, []);
 
+  // 노드는 첫 렌더에 시드돼 React Flow 스토어에 등록된다. 레이아웃 이후
+  // (rAF) 저장된 엣지를 적용하면 RF가 노드/핸들을 찾아 정상 연결한다.
+  useEffect(() => {
+    const draft = loadDraftCanvas();
+    if (!draft || draft.edges.length === 0) return;
+    const t = setTimeout(() => setEdges(draft.edges), 0);
+    return () => clearTimeout(t);
+  }, []);
+
   useEffect(() => {
     persistRunResult(runResult);
   }, [runResult]);
+
+  // 드래프트 캔버스(노드+엣지+파라미터)를 변경 시 디바운스 자동저장.
+  // localStorage 단독 — S5 활성 스펙 서버 영속과는 별개 (다른 생애주기).
+  const persistDraft = useMemo(() => makeDebouncedDraftPersist(400), []);
+  useEffect(() => {
+    persistDraft({ nodes, edges });
+  }, [nodes, edges, persistDraft]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node>[]) =>

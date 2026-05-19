@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -11,6 +12,7 @@ import {
   Background,
   Controls,
   useReactFlow,
+  useUpdateNodeInternals,
   type Connection,
   type Edge,
   type Node,
@@ -65,6 +67,19 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const reactFlow = useReactFlow();
   const { screenToFlowPosition } = reactFlow;
+  const updateNodeInternals = useUpdateNodeInternals();
+
+  // localStorage에서 복원된 노드는 React Flow가 핸들 bounds를 수동
+  // 측정하지 않으면(복원 시 알려진 RF 이슈) 연결된 엣지가 그려지지 않는다.
+  // 복원 엣지가 들어온 직후 노드 내부값을 강제 갱신해 즉시 렌더되게 한다.
+  const edgeCount = edges.length;
+  useEffect(() => {
+    if (edgeCount === 0) return;
+    const t = setTimeout(() => {
+      for (const n of reactFlow.getNodes()) updateNodeInternals(n.id);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [edgeCount, reactFlow, updateNodeInternals]);
 
   useImperativeHandle(
     ref,
