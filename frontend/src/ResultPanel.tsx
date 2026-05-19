@@ -1,4 +1,5 @@
-import { BacktestMetricsView, hasBacktestMetrics } from "./BacktestMetricsView";
+import { BacktestMetricsView } from "./BacktestMetricsView";
+import { hasBacktestMetrics } from "./backtest-metrics";
 import { CandleChartView } from "./CandleChartView";
 import { StockDetailCardView } from "./StockDetailCardView";
 import styles from "./ResultPanel.module.css";

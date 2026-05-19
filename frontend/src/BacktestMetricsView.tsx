@@ -8,29 +8,12 @@ import {
 } from "lightweight-charts";
 
 import styles from "./BacktestMetricsView.module.css";
-
-interface Metrics {
-  total_return: number;
-  max_drawdown: number;
-  win_rate: number;
-  sharpe_ratio: number;
-  trade_count: number;
-  avg_return: number;
-  avg_hold_days: number;
-}
+import { asMetrics } from "./backtest-metrics";
 
 interface EquityPoint {
   date: string;
   cumulative_return: number;
   drawdown: number;
-}
-
-function asMetrics(row: Record<string, unknown>): Metrics | null {
-  const m = row.metrics;
-  if (m && typeof m === "object" && "total_return" in m) {
-    return m as unknown as Metrics;
-  }
-  return null;
 }
 
 function asEquityCurve(row: Record<string, unknown>): EquityPoint[] | null {
@@ -82,10 +65,6 @@ function formatPct(v: number): string {
 
 function formatNumber(v: number, digits = 2): string {
   return Number.isFinite(v) ? v.toFixed(digits) : "-";
-}
-
-export function hasBacktestMetrics(rows: Record<string, unknown>[]): boolean {
-  return rows.length > 0 && asMetrics(rows[0]) !== null;
 }
 
 export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] }) {

@@ -66,15 +66,13 @@ export function CandleChartView({ rows: rawRows }: { rows: Record<string, unknow
     rows[0]?.ticker ?? null,
   );
 
-  useEffect(() => {
-    if (selectedTicker === null && rows.length > 0) {
-      setSelectedTicker(rows[0].ticker);
-    }
-  }, [rows, selectedTicker]);
+  // 명시 선택이 없으면(목록이 마운트 후 채워진 경우 등) 첫 종목으로 폴백.
+  // effect+setState 대신 렌더 중 파생 — 동작은 기존과 동일.
+  const effectiveTicker = selectedTicker ?? rows[0]?.ticker ?? null;
 
   const selected = useMemo(
-    () => rows.find((r) => r.ticker === selectedTicker) ?? null,
-    [rows, selectedTicker],
+    () => rows.find((r) => r.ticker === effectiveTicker) ?? null,
+    [rows, effectiveTicker],
   );
 
   if (rows.length === 0) {
@@ -89,7 +87,7 @@ export function CandleChartView({ rows: rawRows }: { rows: Record<string, unknow
             <button
               key={r.ticker}
               className={
-                r.ticker === selectedTicker
+                r.ticker === effectiveTicker
                   ? `${styles.tickerButton} ${styles.tickerButtonActive}`
                   : styles.tickerButton
               }
