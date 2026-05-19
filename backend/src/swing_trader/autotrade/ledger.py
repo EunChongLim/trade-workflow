@@ -73,6 +73,16 @@ class PaperLedger:
             )
             return cur.fetchone() is not None
 
+    def last_processed_trade_day(self) -> date | None:
+        """가장 최근 처리한 거래일(없으면 None). S4 자동매매 상태가 이를
+        파생 — "마지막 처리 거래일"을 별도 저장하지 않는다(중복 진실 금지).
+        ISO date 문자열은 사전식=연대순이라 MAX가 곧 최신."""
+        with sqlite3.connect(self._db_path) as conn:
+            row = conn.execute(
+                "SELECT MAX(trade_date) FROM processed_trade_day"
+            ).fetchone()
+        return date.fromisoformat(row[0]) if row and row[0] else None
+
     def mark_trade_day_processed(self, trade_date: date) -> None:
         with sqlite3.connect(self._db_path) as conn:
             conn.execute(

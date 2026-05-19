@@ -71,3 +71,14 @@ def test_mark_trade_day_processed_is_idempotent(tmp_path):
     ledger.mark_trade_day_processed(d)
     ledger.mark_trade_day_processed(d)
     assert ledger.is_trade_day_processed(d) is True
+
+
+def test_last_processed_trade_day_none_then_latest(tmp_path):
+    # S4 자동매매 상태가 "마지막 처리 거래일"을 S3 원장에서 파생 — 중복
+    # 저장 없이 가장 최근 처리 거래일을 돌려준다(없으면 None).
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    assert led.last_processed_trade_day() is None
+    led.mark_trade_day_processed(date(2026, 5, 18))
+    led.mark_trade_day_processed(date(2026, 5, 20))
+    led.mark_trade_day_processed(date(2026, 5, 19))
+    assert led.last_processed_trade_day() == date(2026, 5, 20)

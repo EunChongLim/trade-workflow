@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .api.autotrade import router as autotrade_router
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
@@ -52,7 +53,30 @@ async def lifespan(app: FastAPI):
     from .autotrade.ledger import PaperLedger
 
     app.state.ledger = PaperLedger(cache_dir / "swing-trader.db")
+    # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
+    # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
+    # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
+
+    def _tick() -> None:
+        eod_tick(
+            settings=app.state.settings,
+            ledger=app.state.ledger,
+            data_source=app.state.data_source,
+            trade_client=app.state.trade_client,
+        )
+
+    scheduler = BackgroundScheduler()
+    scheduler.add_job(
+        _tick, "cron", hour=EOD_HOUR, minute=EOD_MINUTE, timezone=KST
+    )
+    scheduler.add_job(_tick, "date")  # 기동 catch-up — 즉시 1회(비차단)
+    scheduler.start()
+    app.state.scheduler = scheduler
     yield
+    scheduler.shutdown(wait=False)
     clear_registry()
 
 
@@ -69,6 +93,7 @@ register_exception_handlers(app)
 app.include_router(nodes_router)
 app.include_router(pipeline_router)
 app.include_router(settings_router)
+app.include_router(autotrade_router)
 
 
 @app.get("/health")
