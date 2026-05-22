@@ -3,10 +3,6 @@ from datetime import date
 
 import pandas as pd
 
-# 상장일 근사를 위한 OHLCV 조회 하한. KRX 전산 데이터가 이보다 이른 종목은
-# 없으므로 "이 날 이후 첫 거래일 = 상장일 근사"가 성립한다.
-_LISTING_LOOKBACK_START = date(1990, 1, 1)
-
 
 class DataSource(ABC):
     """노드가 한국 주식 데이터를 가져올 때 통과하는 추상 seam.
@@ -79,31 +75,18 @@ class DataSource(ABC):
         구현체는 KOSPI 지수 OHLCV의 거래일 인덱스를 권장 (휴장일 정확).
         """
 
-    def get_listing_dates(
-        self, tickers: list[str], reference_date: date | None = None
-    ) -> pd.DataFrame:
-        """N개 종목의 상장일(IPO) 근사를 반환. 컬럼: ``ticker``, ``listing_date``.
+    def get_listing_dates(self, tickers: list[str]) -> pd.DataFrame:
+        """N개 종목의 상장일을 반환. 컬럼: ``ticker``, ``listing_date``.
 
-        정식 상장일 전용 조회가 없을 수 있으므로 **기본 구현은
-        ``get_ohlcv``로 위임** — 충분히 이른 시점부터의 첫 거래일을 상장일로
-        근사한다. 모든 어댑터가 ``get_ohlcv``만 구현하면 자동 동작하는 deep
-        module이며, 정식 endpoint가 있는 어댑터는 이 메서드를 override한다.
+        KIS 어댑터는 .mst 종목 마스터 내장 상장일자 필드를 사용하므로 KIS HTTP
+        호출 0회. 마스터에 없거나 상장일자 파싱 불가한 ticker는 결과에서 제외
+        (``get_ticker_names`` 누락 규약과 동일) — 호출 노드는 누락을 보수적
+        탈락으로 처리.
 
-        상장일을 판정할 수 없는 ticker(거래 이력 없음)는 결과에서 제외 —
-        ``get_ticker_names``의 누락 규약과 동일. ``reference_date``는 OHLCV
-        조회 상한(look-ahead 방지)이며 ``None``이면 ``date.today()``.
+        기본 구현은 ``NotImplementedError`` — abstractmethod로 강제하면 16개
+        테스트 mock이 깨져 실용적 trade-off로 호출 시점 강제로 전환. 실제
+        호출이 발생하는 ListedPeriodFilterNode 경로의 mock은 명시적으로
+        override한다.
         """
-        if not tickers:
-            return pd.DataFrame(columns=["ticker", "listing_date"])
-        end = reference_date if reference_date is not None else date.today()
-        ohlcv = self.get_ohlcv(tickers, _LISTING_LOOKBACK_START, end)
-        if len(ohlcv) == 0:
-            return pd.DataFrame(columns=["ticker", "listing_date"])
-        dates = pd.to_datetime(ohlcv["date"])
-        earliest = (
-            pd.DataFrame({"ticker": ohlcv["ticker"], "date": dates})
-            .groupby("ticker", as_index=False)["date"]
-            .min()
-        )
-        earliest["listing_date"] = earliest["date"].dt.date
-        return earliest[["ticker", "listing_date"]].reset_index(drop=True)
+        raise NotImplementedError
+

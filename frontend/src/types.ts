@@ -98,6 +98,23 @@ export type NodeRunStatus =
   | "cancelled"
   | "skipped";
 
+/** Trade 노드 라이브 모니터링용 행 — 백엔드 ADR 0005 §sizing 라이브 피드. */
+export interface TradeRow {
+  action: "진입" | "청산" | "진입_skip";
+  ticker: string;
+  name?: string | null;
+  date: string;
+  price: number;
+  qty: number;
+  reason?: string | null;
+}
+
+/** Trade Monitor "노드 카운트" 탭 — 그 영업일 sub-pipeline 노드별 통과 행 수. */
+export interface DailyNodeCountsEntry {
+  date: string;
+  items: { node_id: string; count: number }[];
+}
+
 export type PipelineRunEvent =
   | { type: "started"; node_id: string; node_type: string }
   | {
@@ -115,6 +132,12 @@ export type PipelineRunEvent =
       label?: string | null;
       /** 진행 단위 — 기본 "종목", 백테스트 일자 루프는 "일" (ADR 0001). */
       unit?: string;
+      /** Trade 라이브 모니터링 — 마지막 emit 이후 *새로 발생한* 거래(들).
+       *  cumulative 아님(프론트가 누적). 없으면 거래 발생 안 한 tick. */
+      partial_trades?: TradeRow[];
+      /** Trade Monitor "노드 카운트" 탭 — 그 영업일 sub-pipeline 노드별
+       *  통과 행 수. 한 영업일 1 entry. cumulative 아님(프론트 누적). */
+      daily_node_counts?: DailyNodeCountsEntry[];
     }
   | { type: "error"; node_id: string; message: string }
   /** 메타-전용 상류 — top-level 실행 생략 (ADR 0001 2026-05-17 추가). */
@@ -133,7 +156,7 @@ export interface JsonSchema {
 }
 
 export interface JsonSchemaProperty {
-  type?: "string" | "integer" | "number" | "boolean" | "array" | "null";
+  type?: "string" | "integer" | "number" | "boolean" | "array" | "object" | "null";
   /** pydantic v2 string format — date 필드는 "date" (날짜 선택 입력 렌더). */
   format?: string;
   title?: string;
@@ -143,6 +166,8 @@ export interface JsonSchemaProperty {
   maximum?: number;
   enum?: unknown[];
   items?: JsonSchemaProperty;
+  /** ``dict[str, T]`` 패턴 — value 타입 스키마 (pydantic v2 emit). */
+  additionalProperties?: JsonSchemaProperty;
   anyOf?: JsonSchemaProperty[];
   minItems?: number;
   minLength?: number;

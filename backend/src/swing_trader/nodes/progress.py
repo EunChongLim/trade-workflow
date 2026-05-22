@@ -6,7 +6,9 @@ DataSource 메서드는 ``ExecutionContext``를 받지 않으므로, Pipeline이
 ``raise_if_cancelled``만 부르면 된다. sink가 없으면 완전 no-op.
 
 수천 종목이면 이벤트가 폭주하므로 sink가 시간 기반 스로틀 — 단 첫 tick과
-완료(tick done==total)는 항상 발행해 UI가 시작/종료를 놓치지 않는다.
+완료(tick done==total)는 항상 발행해 UI가 시작/종료를 놓치지 않는다. 또한
+버퍼에 도메인 payload(partial_trades/daily_node_counts)가 실린 tick도
+스로틀을 우회한다 — 저빈도 신호라 폭주 대상이 아니며 즉시 보여야 한다.
 
 cancel: sink가 ``cancel_event``를 실으면 ``tick()``과 ``raise_if_cancelled()``
 가 **스로틀과 무관하게 매 호출** ``PipelineCancelledError``를 던진다. 이미
@@ -45,12 +47,28 @@ class _ProgressSink:
         self._clock = clock
         self._last_emit: float | None = None
         self._cancel_event = cancel_event
+        # Trade 노드 라이브 모니터링용 buffer — 매 trade 행을 즉시 emit하지
+        # 않고 다음 tick과 합쳐 송출. 버퍼가 비지 않은 tick은 스로틀을
+        # 우회해 즉시 emit하므로 거래 행이 끝까지 묶이지 않는다. is_last
+        # (완료) tick은 항상 emit이라 영업일 종료 시 buffer 비움 보장.
+        self._partial_trades_buffer: list[dict[str, Any]] = []
+        # 그 영업일 sub-pipeline 노드별 통과 카운트(라이브 깔때기). 같은
+        # buffer 패턴 — 다음 tick이 스로틀 우회해 flush, 누락 0 보장.
+        self._daily_node_counts_buffer: list[dict[str, Any]] = []
 
     def raise_if_cancelled(self, where: str = "") -> None:
         if self._cancel_event is not None and self._cancel_event.is_set():
             raise PipelineCancelledError(
                 f"Pipeline cancelled{(' at ' + where) if where else ''}"
             )
+
+    def buffer_partial_trades(self, trades: list[dict[str, Any]]) -> None:
+        if trades:
+            self._partial_trades_buffer.extend(trades)
+
+    def buffer_daily_node_counts(self, entries: list[dict[str, Any]]) -> None:
+        if entries:
+            self._daily_node_counts_buffer.extend(entries)
 
     def tick(
         self,
@@ -63,24 +81,37 @@ class _ProgressSink:
         self.raise_if_cancelled()
         is_first = self._last_emit is None
         is_last = total is not None and done >= total
+        # 버퍼에 실린 도메인 payload(partial_trades/daily_node_counts)는
+        # 저빈도 신호 — 스로틀은 고빈도 bare progress tick의 폭주만 막으면
+        # 되므로 payload가 있으면 우회해 즉시 송출한다. 없으면(DataSource
+        # 종목 루프 등) 종전대로 시간 스로틀.
+        has_payload = bool(
+            self._partial_trades_buffer or self._daily_node_counts_buffer
+        )
         now = self._clock()
         if not (
             is_first
             or is_last
+            or has_payload
             or (now - (self._last_emit or 0.0)) >= self._min_interval
         ):
             return
         self._last_emit = now
-        self._emit(
-            {
-                "type": "node_progress",
-                "node_id": self._node_id,
-                "done": done,
-                "total": total,
-                "label": label,
-                "unit": unit,
-            }
-        )
+        payload: dict[str, Any] = {
+            "type": "node_progress",
+            "node_id": self._node_id,
+            "done": done,
+            "total": total,
+            "label": label,
+            "unit": unit,
+        }
+        if self._partial_trades_buffer:
+            payload["partial_trades"] = self._partial_trades_buffer
+            self._partial_trades_buffer = []
+        if self._daily_node_counts_buffer:
+            payload["daily_node_counts"] = self._daily_node_counts_buffer
+            self._daily_node_counts_buffer = []
+        self._emit(payload)
 
 
 def set_sink(
@@ -115,6 +146,31 @@ def report_progress(
     sink = getattr(_local, "sink", None)
     if sink is not None:
         sink.tick(done, total, label, unit)
+
+
+def report_partial_trades(trades: list[dict[str, Any]]) -> None:
+    """Trade 노드 라이브 모니터링용 — 새로 발생한 체결 거래(들)을 buffer에
+    누적. 다음 ``report_progress`` tick과 합쳐 frontend로 송출.
+
+    행 형태: ``{action, ticker, date(ISO), price, qty, reason?, name?}``.
+    sink 없으면 no-op — 단위 테스트·CLI 호출에서 안전.
+    """
+    sink = getattr(_local, "sink", None)
+    if sink is not None:
+        sink.buffer_partial_trades(trades)
+
+
+def report_daily_node_counts(
+    date_iso: str, items: list[dict[str, Any]]
+) -> None:
+    """그 영업일 sub-pipeline 노드별 통과 행 수를 buffer에 누적. 다음 tick과
+    합쳐 송출. 한 entry = ``{date, items}`` 한 묶음(영업일 1회).
+
+    items 행 형태: ``{node_id, type, count}``. sink 없으면 no-op.
+    """
+    sink = getattr(_local, "sink", None)
+    if sink is not None and items:
+        sink.buffer_daily_node_counts([{"date": date_iso, "items": items}])
 
 
 def raise_if_cancelled(where: str = "") -> None:

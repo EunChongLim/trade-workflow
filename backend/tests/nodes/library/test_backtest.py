@@ -1407,3 +1407,225 @@ def test_same_bar_intraday_both_touched_no_gap_keeps_stop_first():
     assert row["exit_reason"] == "stop_loss"
     assert row["exit_price"] == 95.0                       # 임계가(갭 아님)
     assert row["return_pct"] == pytest.approx(_net(100.0, 95.0))
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 진입일 OHLCV 결손 — 조용한 None 금지, 진단 행 emit
+#   (backtest-trade-modal-empty/01: 사용자가 "왜 진입 0인지" 거래 탭에서
+#    추적 가능해야 한다는 관측성 요구)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_open_position_ohlcv_missing_emits_skip_row_and_no_trade():
+    """발굴일(t)에 후보를 찾았으나 진입일(t+1) OHLCV가 결손되면 — 조용한
+    None 대신 ``진입_skip(reason="ohlcv_missing")`` 행을 partial_trades sink
+    에 emit하고, trades DataFrame은 빈 채로 종료해야 한다.
+
+    환경 측 데이터 결손(과거 미보유·상장 전·거래정지)을 거래 탭에서 즉시
+    추적 가능하게 만드는 관측성 요구. 자본부족 skip과 동형 패턴.
+    """
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    business_days = [
+        date(2025, 1, 5),  # 발굴일
+        date(2025, 1, 6),  # 진입일 — OHLCV 결손
+        date(2025, 1, 7),
+        date(2025, 1, 8),
+    ]
+    # 1/6 데이터를 의도적으로 비움 — 1/7·1/8만 채워 ohlcv가 진입일에 결손.
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[102.0, 104.0],
+        highs=[103.0, 105.0],
+        lows=[101.0, 103.0],
+        closes=[103.0, 106.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+
+    events: list[dict] = []
+    prev = set_sink("bt", events.append, min_interval=0.0)
+    try:
+        result = TradeNode(params).run_meta(sub_runner, ctx)
+    finally:
+        restore_sink(prev)
+
+    # trades DataFrame은 빈 채로 종료 (진입이 한 번도 성공 안 함)
+    assert len(result) == 0, "OHLCV 결손이면 trades 빈 채로 종료해야 함"
+
+    # partial_trades buffer에 진입_skip(ohlcv_missing) 행이 1개 emit돼야 함
+    skip_rows = [
+        t
+        for e in events
+        if e.get("type") == "node_progress"
+        for t in (e.get("partial_trades") or [])
+        if t.get("action") == "진입_skip"
+    ]
+    assert len(skip_rows) == 1, (
+        f"OHLCV 결손 1건 = 진입_skip 1행 emit (실제 {len(skip_rows)})"
+    )
+    skip = skip_rows[0]
+    assert skip["ticker"] == "005930"
+    assert skip["name"] == "삼성전자"
+    assert skip["date"] == "2025-01-06"   # 결손 영업일(진입일)
+    assert skip["reason"] == "ohlcv_missing"
+    assert skip["qty"] == 0
+    assert skip["price"] == 0.0           # 체결가 산출 전 결손이라 의미값 없음
+
+
+def test_open_position_ohlcv_present_does_not_emit_skip_row():
+    """회귀 가드: 정상 OHLCV 흐름에서는 ohlcv_missing skip 행이 emit되지
+    않는다. 진입 행만 partial_trades에 들어와야 한다."""
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    business_days = [
+        date(2025, 1, 5),
+        date(2025, 1, 6),
+        date(2025, 1, 7),
+        date(2025, 1, 8),
+    ]
+    ohlcv = _make_ohlcv(
+        "005930",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+        opens=[100.0, 102.0, 104.0],
+        highs=[103.0, 105.0, 107.0],
+        lows=[99.0, 101.0, 103.0],
+        closes=[101.0, 103.0, 106.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=business_days, names={"005930": "삼성전자"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+
+    events: list[dict] = []
+    prev = set_sink("bt", events.append, min_interval=0.0)
+    try:
+        TradeNode(params).run_meta(sub_runner, ctx)
+    finally:
+        restore_sink(prev)
+
+    skip_rows = [
+        t
+        for e in events
+        if e.get("type") == "node_progress"
+        for t in (e.get("partial_trades") or [])
+        if t.get("action") == "진입_skip"
+    ]
+    assert skip_rows == [], (
+        f"정상 OHLCV 흐름에서 ohlcv_missing skip 0건 (실제 {skip_rows})"
+    )
+    # 진입 행은 1건 (회귀 가드)
+    enter_rows = [
+        t
+        for e in events
+        if e.get("type") == "node_progress"
+        for t in (e.get("partial_trades") or [])
+        if t.get("action") == "진입"
+    ]
+    assert len(enter_rows) == 1, "정상 흐름에서 진입 1건"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 라이브 스트리밍 — 진행 중 partial_trades는 끝까지 버퍼링되면 안 된다
+# (운영 기본 스로틀 min_interval=0.4 아래서의 회귀 가드)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_backtest_streams_partial_trades_under_realistic_throttle():
+    """운영 기본 스로틀(min_interval=0.4) 아래서도 거래 행은 백테스트 종료
+    전에 점진적으로 송출돼야 한다.
+
+    회귀 가드: tick()의 시간 스로틀은 고빈도 bare progress tick의 폭주만
+    억제해야 하며, 버퍼에 실린 domain payload(partial_trades/
+    daily_node_counts)는 끝까지 묶어두면 안 된다. 그렇지 않으면 빠른
+    백테스트(짧은 기간·캐시 히트)에서 모든 거래 행이 마지막 is_last emit
+    하나로 쏟아져 사용자가 진행 상황을 실시간으로 못 본다.
+
+    clock을 0으로 고정 = 영업일 루프가 0.4초보다 빠른 상황 — 기존
+    백테스트 테스트는 전부 min_interval=0.0이라 이 경로를 검증 안 했다.
+    """
+    from swing_trader.nodes.progress import restore_sink, set_sink
+
+    business_days = [
+        date(2025, 1, 6),   # 발굴
+        date(2025, 1, 7),   # 발굴 + AAA 진입(skip)
+        date(2025, 1, 8),   # 발굴 + BBB 진입(skip)
+        date(2025, 1, 9),   # 발굴 + CCC 진입(skip)
+        date(2025, 1, 10),  # DDD 진입(skip)
+        date(2025, 1, 13),
+        date(2025, 1, 14),
+        date(2025, 1, 15),
+    ]
+    # 진입 후보 ticker는 ohlcv에 없음 → 매 진입이 ohlcv_missing skip.
+    # (빈 DataFrame은 get_ohlcv가 'ticker' 컬럼 접근에서 KeyError → 무관
+    #  ticker 1행을 둬 컬럼은 존재하되 후보 매칭은 0건이 되게 한다.)
+    ohlcv = _make_ohlcv(
+        "999999", [date(2025, 1, 7)], [1.0], [1.0], [1.0], [1.0]
+    )
+    sub_runner = _FakeSubRunner(
+        {
+            date(2025, 1, 6): [{"ticker": "AAA"}],
+            date(2025, 1, 7): [{"ticker": "BBB"}],
+            date(2025, 1, 8): [{"ticker": "CCC"}],
+            date(2025, 1, 9): [{"ticker": "DDD"}],
+        }
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days)
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 6),
+        end_date=date(2025, 1, 9),
+        max_positions=1,
+        hold_days=2,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 6))
+
+    events: list[dict] = []
+    # 운영 기본 스로틀 + 고정 clock — 영업일 루프가 0.4초보다 빠른 회귀.
+    prev = set_sink("bt", events.append, min_interval=0.4, clock=lambda: 0.0)
+    try:
+        TradeNode(params).run_meta(sub_runner, ctx)
+    finally:
+        restore_sink(prev)
+
+    def skips(evs: list[dict]) -> list[dict]:
+        return [
+            t
+            for e in evs
+            if e.get("type") == "node_progress"
+            for t in (e.get("partial_trades") or [])
+            if t.get("action") == "진입_skip"
+        ]
+
+    # 누락 0 — 진입_skip 4건 전부 송출 (수정 전후 공통 불변식).
+    assert len(skips(events)) == 4, (
+        f"진입_skip 4건 전부 송출돼야 함 (누락 0) — 실제 {len(skips(events))}"
+    )
+    # 핵심: 마지막 emit '이전'에 진입_skip이 1건 이상 — 점진 스트리밍.
+    # 스로틀이 payload를 끝까지 묶으면 전부 is_last emit 1개에만 실려
+    # 이 리스트가 비고 "다 끝나야 찍힘" 버그가 재현된다.
+    streamed = skips(events[:-1])
+    assert streamed, (
+        "진입_skip 행이 백테스트 종료(is_last emit) 전에 점진적으로 "
+        "송출돼야 함 — 스로틀이 domain payload를 끝까지 버퍼링하면 "
+        "사용자가 진행 상황을 실시간으로 못 본다"
+    )

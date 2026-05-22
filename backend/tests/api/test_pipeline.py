@@ -261,6 +261,10 @@ class _ApiFakeTradeClient:
     def inquire_balance(self):
         return []
 
+    def inquire_cash_balance(self):
+        # ADR 0005 §sizing: equity 1M / max_positions=5 → 200k 할당
+        return {"cash": 1_000_000.0, "equity": 1_000_000.0}
+
     def has_order_today(self, ticker) -> bool:
         return False
 
@@ -270,7 +274,7 @@ class _ApiFakeTradeClient:
 
     def inquire_order_fill(self, order_no):
         return {
-            "order_no": order_no, "filled_qty": 1,
+            "order_no": order_no, "filled_qty": 2,
             "avg_price": 70000.0, "status": "filled",
         }
 
@@ -293,11 +297,50 @@ class _ApiFakeLedger:
         self._d.add(trade_date.isoformat())
 
 
+class _PaperApiDS:
+    """실테스트 DI 검증 전용 — get_ticker_names + D 종가 OHLCV 응답."""
+
+    def get_ticker_names(self, tickers):
+        return pd.DataFrame(
+            [{"ticker": t, "name": ""} for t in tickers], columns=["ticker", "name"]
+        )
+
+    def get_ohlcv(self, tickers, start, end):
+        return pd.DataFrame(
+            [
+                {
+                    "ticker": t, "date": pd.Timestamp(start),
+                    "open": 100.0, "high": 100.0, "low": 100.0,
+                    "close": 100.0, "volume": 0,
+                }
+                for t in tickers
+            ]
+        )
+
+    def get_investor_net_buy(self, tickers, start, end):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap(self, tickers, reference_date=None):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap_size(self, tickers):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_all_tickers(self, include_kosdaq, reference_date=None):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_business_days(self, start, end):  # pragma: no cover
+        raise NotImplementedError
+
+
 def test_paper_mode_threads_ledger_through_real_http_di(client):
+    # ADR 0005 §sizing: equity 1M / max_positions=10 = 100k 할당, 단가 100 → 1000주.
     tc = _ApiFakeTradeClient()
     led = _ApiFakeLedger()
+    ds = _PaperApiDS()
     app.dependency_overrides[get_trade_client] = lambda: tc
     app.dependency_overrides[get_ledger] = lambda: led
+    app.dependency_overrides[get_data_source] = lambda: ds
     try:
         payload = {
             "nodes": [
@@ -309,7 +352,10 @@ def test_paper_mode_threads_ledger_through_real_http_di(client):
                 {
                     "id": "tr",
                     "type": "trade",
-                    "params": {"mode": "실테스트", "order_qty": 1},
+                    "params": {
+                        "mode": "실테스트", "max_positions": 10,
+                        "commission_pct": 0.0,
+                    },
                 },
             ],
             "edges": [{"source": "src", "target": "tr"}],
@@ -320,8 +366,8 @@ def test_paper_mode_threads_ledger_through_real_http_di(client):
         rows = resp.json()["node_results"]["tr"]
         assert len(rows) == 1
         assert rows[0]["action"] == "진입" and rows[0]["ticker"] == "005930"
-        # 실 DI seam 관통 증거 (미관통이면 위에서 ledger 필요 에러로 500)
-        assert tc.orders == [("005930", 1)]
+        assert tc.orders == [("005930", 1000)]
+        # 실 DI seam 관통 증거 (미관통이면 ledger 필요 에러로 500)
         assert led.was_ordered(date(2026, 5, 19), "005930") is True
     finally:
         app.dependency_overrides.clear()

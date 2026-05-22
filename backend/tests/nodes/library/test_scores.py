@@ -389,6 +389,27 @@ def test_demand_score_returns_nan_for_insufficient_data(reference_time):
     assert pd.isna(scores["B"])
 
 
+def test_demand_score_fail_fast_when_kis_returns_empty(reference_time):
+    # KIS inquire-investor가 빈 응답(reference_time이 API 응답 범위 밖) →
+    # 조용한 NaN 전파 대신 명확한 NodeContractError + 안내 메시지.
+    from swing_trader.nodes.errors import NodeContractError
+
+    investor = pd.DataFrame(
+        columns=["ticker", "date", "foreign_net_buy", "institution_net_buy"]
+    )
+    fake = _FakeDataSource(investor=investor)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = DemandScoreNode(DemandScoreNode.Params())
+    with pytest.raises(NodeContractError) as exc_info:
+        node.run([df_in], ctx)
+    msg = str(exc_info.value)
+    # 사용자 액션 안내가 메시지에 포함돼 즉시 진단 가능
+    assert "외국인/기관" in msg or "수급" in msg
+    assert "score_demand" in msg or "기준일" in msg
+
+
 def test_demand_score_raises_when_no_data_source():
     df_in = pd.DataFrame([{"ticker": "A"}])
     node = DemandScoreNode(DemandScoreNode.Params())

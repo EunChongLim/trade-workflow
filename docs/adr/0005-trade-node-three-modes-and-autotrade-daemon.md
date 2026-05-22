@@ -94,3 +94,27 @@ Phase 2 매매 실행을 **단일 `Trade` 메타노드 + `mode` 파라미터**�
 - **autotrade 정책 규칙을 프론트에 미러**: 정책은 진화 가능 → 두 곳 동기화 드리프트. 단일권위(백엔드 422)+표면화. (단 *구조* invariant는 안정적이라 기존 validate.ts 재사용은 OK.)
 - **자동 폴링/모달 유닛테스트**: 미검증 가치 기계 — EOD 1회/일 캐던스에 폴링 불요, 프론트는 이 프로젝트가 tsc+eslint+브라우저로 검증(SettingsModal 선례).
 - **우측 전용 패널/별도 뷰**: App 레이아웃 구조 변경·React Flow 영역 경합·precedent 없음 → HITL 리스크·작업량↑, Phase 2 1전략 단순 표시엔 과함.
+
+## 개정 — 2026-05-20 (실테스트 sizing 정책 = 백테스트 동형 + KIS 잔고)
+
+S1 tracer(`order_qty=사용자 고정주`)는 *주문 흐름 검증*용 단순화였고, 검증 완료 후에도 그대로 남아 §1·§S2의 "백테스트=실테스트 결정 동일"(타이밍·종목·**수량**·우선순위)과 어긋난 채로 운영되고 있었다. 자동매매의 정의가 "타이밍+종목+수량+실행이 모두 자동"이라는 사용자 grill 결과(2026-05-20)에 따라 sizing 정책을 백테스트와 동형으로 정렬한다:
+
+- **sizing 공식 = `rule_engine.decide_qty`**: 자본/max_positions 균등 분할 - 가용 현금 제약 - 단가/수수료 안전마진 → int 주수. 백테스트(`sim_adapter._Book.size_and_buy`)·실테스트(`TradeNode._enter_top1`) 둘 다 이 함수를 호출 — **공식 단일권위라 sim/live sizing 드리프트 구조적 0**. 0주 반환은 어댑터가 진입 skip + `status="insufficient_cash"`로 표면화(은폐 금지, §15 무인 실패정책 정합).
+- **자본 출처**: 백테스트=시뮬 자본(`initial_capital` + compounding 시 MTM equity, 단리 시 initial 고정), 실테스트=**KIS `inquire_cash_balance`**(`tot_evlu_amt`=equity, `dnca_tot_amt`=cash). §14 "KIS=진실원본" 정합 — 가상 자본 추적 0, 매 실행 새로 조회로 수동 입출금·체결과 자가치유.
+- **sizing 기준가**: 백테스트=D+1 시가(시뮬 완벽정보), 실테스트=**D 종가**(발굴일 OHLCV close — 발사 시점에 D+1 시가 불가용). 한 단계 어긋남은 `commission_pct` 안전마진이 흡수(0.015%~). 추가 KIS 호출 0(이미 발굴이 OHLCV 봄).
+- **공유 파라미터 승격**: `max_positions`·`commission_pct`의 `[백테스트]` prefix 제거 — 실테스트도 동일 의미·동일 값으로 사용. **검증한 백테스트가 그대로 실테스트로 전진**되는 §1 의도가 입력 레벨에서도 강제됨(다른 값 쓰려면 명시 변경).
+- **`order_qty` 제거**: TradeParams에서 완전 제거. 보수적 가동은 모의계좌 가상 자본 입금액 조절로 표현(별도 sizing 노브 없음). S1 tracer는 종료된 1회성 검증이지 영구 단순화가 아님 — 검증 후 자동매매 정의로 회귀.
+
+거부한 대안:
+
+- **`order_qty` 유지(None=자동 / 명시=수동 override)**: 자동매매 정의("수량까지 자동")와 정면 충돌, 입력창 존재 자체가 모드 혼란. 보수적 가동의 의도는 가상 자본으로 표현 가능.
+- **실테스트도 가상 `initial_capital` 추적**: KIS=진실원본(§14) 위배, 수동 입출금·체결과 가상 자본 drift. 무인 자가치유 약화.
+- **sizing 공식 어댑터별 복제(추출 안 함)**: 두 곳 동기화 드리프트 — ADR S2 "결정 단일권위" 위배. 공유 함수가 작아도(5줄) 위치가 단일권위.
+- **sizing 기준가에 KIS `inquire-price` 추가 호출**: 추가 호출 1회/종목 비용 + commission 마진이 슬리피지 흡수하므로 가치 약함. D 종가가 발굴 결과에 이미 포함된 정보.
+
+함의:
+
+- `TradeParams.order_qty` 제거(스키마 변경) — 기존 활성 스펙·캔버스 preset의 `order_qty` 필드는 `extra_forbidden`으로 거부. 사용자 영향: 활성 스펙 재배포 필요(autotrade S5 UI의 "비활성→활성" 1회 클릭). preset은 정리 완료.
+- `KisTradeClient.inquire_cash_balance` 신설(VTTC8434R output2 → `{cash, equity}`). `inquire_balance`는 그대로(포지션 진실 분리).
+- `_Book.size_and_buy`가 내부적으로 `decide_qty` 호출로 리팩터 — 백테스트 결과 비트-동일 회귀로 검증.
+- 영업일 KST 15:40 EOD 발사 시 D 종가는 이미 확정(KSE 15:30 마감) → sizing 기준 데이터 일관.

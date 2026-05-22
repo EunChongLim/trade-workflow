@@ -30,6 +30,7 @@ const KIND_LABEL: Record<FieldShape["kind"], string> = {
   number: "실수",
   boolean: "불리언",
   array: "목록",
+  dict: "사전",
   enum: "선택",
   unknown: "기타",
 };
@@ -38,6 +39,9 @@ function typeLabel(shape: FieldShape): string {
   let base = KIND_LABEL[shape.kind];
   if (shape.kind === "array" && shape.itemKind) {
     base = `목록<${KIND_LABEL[shape.itemKind] ?? shape.itemKind}>`;
+  }
+  if (shape.kind === "dict" && shape.valueKind) {
+    base = `사전<문자열, ${KIND_LABEL[shape.valueKind] ?? shape.valueKind}>`;
   }
   if (shape.kind === "enum" && shape.enumValues) {
     base = `선택(${shape.enumValues.map(String).join(" / ")})`;

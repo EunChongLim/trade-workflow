@@ -10,6 +10,7 @@ from swing_trader.nodes.rule_engine import (
     ExitIntent,
     decide_entry,
     decide_exit,
+    decide_qty,
     select_entries,
 )
 
@@ -211,3 +212,46 @@ def test_select_entries_no_slots_or_empty_returns_empty() -> None:
         )
         == []
     )
+
+
+# ----- decide_qty (ADR 0005 sizing) -----
+
+def test_decide_qty_equal_split_by_max_positions() -> None:
+    # equity 1,000,000 / max_positions 5 = 200,000 할당; 단가 10,000 (수수료 0) → 20주
+    assert decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0,
+    ) == 20
+
+
+def test_decide_qty_cash_constraint_caps_budget() -> None:
+    # 할당 200,000인데 가용 현금 50,000만 있음 → budget=50,000, 단가 10,000 → 5주
+    assert decide_qty(
+        equity=1_000_000.0, cash=50_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0,
+    ) == 5
+
+
+def test_decide_qty_commission_inflates_unit_price() -> None:
+    # 단가 10,000 * (1 + 0.001 수수료) = 10,010 → budget 200,000 // 10,010 = 19주 (수수료 마진으로 1주 덜)
+    assert decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.001,
+    ) == 19
+
+
+def test_decide_qty_zero_when_unit_price_exceeds_budget() -> None:
+    # 종목당 할당 < 1주 단가 → 0주 (현금 부족 또는 단가 너무 높음)
+    assert decide_qty(
+        equity=100_000.0, cash=100_000.0, entry_price=500_000.0,
+        max_positions=5, commission_pct=0.0,
+    ) == 0
+
+
+def test_decide_qty_zero_entry_price_returns_zero() -> None:
+    # 가격 0 (잘못된 입력 방어) → 0주
+    assert decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=0.0,
+        max_positions=5, commission_pct=0.0,
+    ) == 0
+

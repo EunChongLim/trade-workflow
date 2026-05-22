@@ -6,23 +6,36 @@ KOSDAQ 222. part2[0:2]=증권그룹코드.
 
 from __future__ import annotations
 
+from datetime import date
+
 from swing_trader.data_sources.errors import DataSourceError
 from swing_trader.data_sources.kis import _master
 
 
-def _kospi_line(code: str, name: str, group: str = "S", size: str = "0") -> str:
+def _kospi_line(
+    code: str,
+    name: str,
+    group: str = "S",
+    size: str = "0",
+    listing: str = "        ",
+) -> str:
     # part1: code(0:9) + 표준코드(9:21) + name(21:) ; part2: 228자.
-    # part2[0:2]=그룹코드, part2[3]=시총규모(1대형/2중형/3소형)
+    # part2[0:2]=그룹코드, part2[3]=시총규모, part2[106:114]=상장일자(YYYYMMDD).
     part1 = code.ljust(9) + "X" * 12 + name
-    part2 = list("0" * 228)
+    part2 = list(" " * 228)
     part2[0:2] = list(group.ljust(2))
     part2[3] = size
+    part2[106:114] = list(listing.ljust(8))
     return part1 + "".join(part2)
 
 
-def _kosdaq_line(code: str, name: str, group: str = "S") -> str:
-    part2 = list("0" * 222)
+def _kosdaq_line(
+    code: str, name: str, group: str = "S", listing: str = "        "
+) -> str:
+    # part2[101:109]=상장일자
+    part2 = list(" " * 222)
     part2[0:2] = list(group.ljust(2))
+    part2[101:109] = list(listing.ljust(8))
     return code.ljust(9) + "X" * 12 + name + "".join(part2)
 
 
@@ -111,6 +124,66 @@ def test_cache_roundtrip_preserves_cap_size(tmp_path):
     )
     by = {r.ticker: r for r in idx}
     assert by["005930"].cap_size == "large"
+
+
+def test_parse_kospi_listing_date_at_offset_106():
+    rows = _master.parse_master_lines(
+        [
+            _kospi_line("005930", "삼성전자", listing="19750611"),
+            _kospi_line("000660", "SK하이닉스", listing="19961226"),
+        ],
+        "KOSPI",
+    )
+    by = {r.ticker: r.listing_date for r in rows}
+    assert by["005930"] == date(1975, 6, 11)
+    assert by["000660"] == date(1996, 12, 26)
+
+
+def test_parse_kosdaq_listing_date_at_offset_101():
+    rows = _master.parse_master_lines(
+        [_kosdaq_line("247540", "에코프로비엠", listing="20190305")],
+        "KOSDAQ",
+    )
+    assert rows[0].listing_date == date(2019, 3, 5)
+
+
+def test_parse_listing_date_invalid_yields_none():
+    rows = _master.parse_master_lines(
+        [
+            _kospi_line("AAAAA", "공백", listing="        "),
+            _kospi_line("BBBBB", "비숫자", listing="ABCDEFGH"),
+            _kospi_line("CCCCC", "잘못된날짜", listing="20251301"),  # 13월
+        ],
+        "KOSPI",
+    )
+    by = {r.ticker: r.listing_date for r in rows}
+    assert by["AAAAA"] is None
+    assert by["BBBBB"] is None
+    assert by["CCCCC"] is None
+
+
+def test_cache_roundtrip_preserves_listing_date(tmp_path):
+    def dl(market):
+        return (
+            [
+                _kospi_line("005930", "삼성전자", listing="19750611"),
+                _kospi_line("AAAAA", "상장일미상", listing="        "),
+            ]
+            if market == "KOSPI"
+            else []
+        )
+
+    _master.build_master_index(tmp_path, download=dl, today=lambda: "20260520")
+
+    def boom(market):
+        raise AssertionError("should read from cache")
+
+    idx = _master.build_master_index(
+        tmp_path, download=boom, today=lambda: "20260520"
+    )
+    by = {r.ticker: r.listing_date for r in idx}
+    assert by["005930"] == date(1975, 6, 11)
+    assert by["AAAAA"] is None
 
 
 def test_build_index_stale_fallback_on_download_error(tmp_path):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -25,6 +26,21 @@ ProgressCallback = Callable[[dict[str, Any]], None]
 # 같은 레벨(상호 비의존) 노드 동시 실행 상한. pykrx는 네트워크 I/O 바운드라
 # 스레드가 GIL에도 효과적.
 _MAX_WORKERS = 4
+
+
+def _df_to_json_records(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """DataFrame → records dict 변환 + NaN/Inf → None 치환.
+
+    JS JSON은 NaN/Infinity를 모르므로 (Unexpected token N), 직렬화 전에
+    None으로 sanitize — 데이터 부족 종목(예: VolumeScore의 직전 평균 0)이
+    웹소켓 emit을 깨뜨리지 않도록.
+    """
+    records: list[dict[str, Any]] = df.to_dict(orient="records")
+    for row in records:
+        for k, v in row.items():
+            if isinstance(v, float) and not math.isfinite(v):
+                row[k] = None
+    return records
 
 
 class NodeSpec(BaseModel):
@@ -248,7 +264,9 @@ class Pipeline:
 
         terminal_ids = [nid for nid in self._topological_order if not self._adjacency[nid]]
         return PipelineResult(
-            node_results={nid: df.to_dict(orient="records") for nid, df in results.items()},
+            node_results={
+                nid: _df_to_json_records(df) for nid, df in results.items()
+            },
             terminal_node_ids=terminal_ids,
         )
 
@@ -305,7 +323,7 @@ class Pipeline:
                 # 실행 중에도 완료 노드 결과를 미리 볼 수 있도록 rows 동봉
                 # (최종 done의 node_results와 동일 형식). WS 직렬화는 api의
                 # date-safe 인코더가 처리.
-                "rows": df_out.to_dict(orient="records"),
+                "rows": _df_to_json_records(df_out),
             }
         )
 

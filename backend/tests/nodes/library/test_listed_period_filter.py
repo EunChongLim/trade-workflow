@@ -1,8 +1,9 @@
 """ListedPeriodFilterNode 테스트.
 
-상장 후 경과일수가 ``min_days_since_ipo`` 이상인 종목만 통과. 상장일을 판정할 수
-없는 종목(get_listing_dates 결과에 없음)은 보수적으로 탈락 — "신규 상장 제외"
-의도상 검증 불가 종목을 통과시키지 않는다.
+상장 후 경과일수가 ``min_days_since_ipo`` 이상인 종목만 통과. 상장일은
+``DataSource.get_listing_dates``(KIS .mst 마스터 내장 필드)에서 조회 — KIS
+HTTP 호출 0회. 상장일을 알 수 없는 ticker(마스터에 없거나 파싱 불가)는
+보수적으로 탈락.
 """
 
 from __future__ import annotations
@@ -24,12 +25,10 @@ class _ListingDateDataSource(DataSource):
 
     def __init__(self, listing: dict[str, date]):
         self._listing = listing
-        self.listing_calls: list[tuple[list[str], date | None]] = []
+        self.listing_calls: list[list[str]] = []
 
-    def get_listing_dates(
-        self, tickers: list[str], reference_date: date | None = None
-    ) -> pd.DataFrame:
-        self.listing_calls.append((list(tickers), reference_date))
+    def get_listing_dates(self, tickers: list[str]) -> pd.DataFrame:
+        self.listing_calls.append(list(tickers))
         rows = [
             {"ticker": t, "listing_date": self._listing[t]}
             for t in tickers
@@ -105,6 +104,8 @@ def test_empty_input_preserves_columns():
 
     assert len(out) == 0
     assert set(out.columns) == {"ticker", "name", "score_x"}
+    # 빈 입력이면 외부 호출 자체가 없어야 (낭비 방지)
+    assert ds.listing_calls == []
 
 
 def test_metadata_and_category():

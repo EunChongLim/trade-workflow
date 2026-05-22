@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from swing_trader.data_sources.kis._master import MasterRow
 from swing_trader.data_sources.kis.source import KisDataSource
 
 _IDX = [
-    MasterRow("005930", "삼성전자", "KOSPI", "S", "large"),
-    MasterRow("000660", "SK하이닉스", "KOSPI", "S", "large"),
-    MasterRow("123450", "코스피기타", "KOSPI", "S", "small"),
-    MasterRow("069500", "KODEX200", "KOSPI", "E", ""),  # ETF — 유니버스 제외
-    MasterRow("035720", "카카오", "KOSDAQ", "S", "mid"),
+    MasterRow("005930", "삼성전자", "KOSPI", "S", "large", date(1975, 6, 11)),
+    MasterRow("000660", "SK하이닉스", "KOSPI", "S", "large", date(1996, 12, 26)),
+    MasterRow("123450", "코스피기타", "KOSPI", "S", "small", date(2010, 1, 4)),
+    MasterRow("069500", "KODEX200", "KOSPI", "E", "", date(2002, 10, 14)),  # ETF — 유니버스 제외
+    MasterRow("035720", "카카오", "KOSDAQ", "S", "mid", date(2017, 7, 10)),
 ]
 
 

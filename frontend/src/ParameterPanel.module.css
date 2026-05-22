@@ -97,6 +97,13 @@
   height: 16px;
 }
 
+.koreanUnitHint {
+  font-size: 11px;
+  color: #8e8e93;
+  margin-top: 2px;
+  align-self: flex-start;
+}
+
 textarea.input {
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, monospace;
@@ -112,4 +119,65 @@ select.input {
   color: #8e8e93;
   font-size: 13px;
   padding: 12px;
+}
+
+.dictEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dictEmpty {
+  color: #8e8e93;
+  font-size: 12px;
+  margin: 0 0 4px 0;
+}
+
+.dictRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.dictKey,
+.dictValue {
+  min-width: 0;
+}
+
+.dictRemove {
+  font-size: 11px;
+  padding: 4px 8px;
+  border: 1px solid #d1d1d6;
+  border-radius: 4px;
+  background: #fff;
+  color: #8e8e93;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.dictRemove:hover {
+  background: #ffebee;
+  border-color: #ffcdd2;
+  color: #c62828;
+}
+
+.dictAdd {
+  align-self: flex-start;
+  margin-top: 4px;
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px dashed #d1d1d6;
+  border-radius: 4px;
+  background: transparent;
+  color: #4a4a4f;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.dictAdd:hover {
+  border-color: #0a84ff;
+  color: #0a84ff;
+  background: rgba(10, 132, 255, 0.05);
 }

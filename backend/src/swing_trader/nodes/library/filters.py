@@ -641,9 +641,10 @@ class ListedPeriodFilterParams(ParamsBase):
 class ListedPeriodFilterNode(FilterNode):
     """기준일 기준 상장 경과일이 ``min_days_since_ipo`` 이상인 종목만 통과.
 
-    상장일은 ``DataSource.get_listing_dates`` 근사(첫 거래일)를 사용한다. 상장일을
-    판정할 수 없는 종목(결과에 없음)은 보수적으로 탈락 — "신규 상장 제외" 의도상
-    검증 불가 종목을 통과시키지 않는다.
+    상장일은 ``DataSource.get_listing_dates``(.mst 종목 마스터 내장 필드)에서
+    조회 — KIS HTTP 호출 0회. 상장일을 알 수 없는 ticker(마스터에 없거나
+    파싱 불가)는 보수적으로 탈락 — "신규 상장 제외" 의도상 검증 불가 종목을
+    통과시키지 않는다.
     """
 
     type_name = "listed_period_filter"
@@ -659,9 +660,7 @@ class ListedPeriodFilterNode(FilterNode):
         if not tickers:
             return df.iloc[0:0].copy()
         today = context.now()
-        listing = context.data_source.get_listing_dates(
-            tickers, reference_date=today
-        )
+        listing = context.data_source.get_listing_dates(tickers)
         listed_on = dict(zip(listing["ticker"], listing["listing_date"]))
 
         passed = [

@@ -2,6 +2,7 @@
 
 ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 통합).
 
+
 시뮬레이션 모델
 - 시점 순회: ``business_days[start_date..end_date]``를 ``interval`` 영업일 간격으로 방문.
   각 방문일 ``t``에서 sub-pipeline을 ``reference_time=t``로 재실행해 발굴 후보를 얻는다.
@@ -23,7 +24,12 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from .base import ExecutionContext, ParamsBase
-from .progress import raise_if_cancelled, report_progress
+from .progress import (
+    raise_if_cancelled,
+    report_daily_node_counts,
+    report_partial_trades,
+    report_progress,
+)
 from .rule_engine import (
     Bar,
     EntryFillIntent,
@@ -206,18 +212,29 @@ class _CapitalBook:
         d: date,
         max_positions: int,
     ) -> tuple[int, float]:
-        """진입 1건 사이징 + 매수(현금 차감). (shares, invested) 반환, 0이면 skip."""
-        base = (
+        """진입 1건 사이징 + 매수(현금 차감). (shares, invested) 반환, 0이면 skip.
+
+        sizing 공식은 rule_engine.decide_qty 공유 — 백테스트·실테스트가 같은
+        결정을 내리도록 ADR 0005(개정 2026-05-20) 정합. 어댑터는 자본 출처만
+        제공(시뮬 equity vs KIS balance).
+        """
+        from .rule_engine import decide_qty
+
+        equity = (
             self._equity(open_positions, ds, d)
             if self.compounding
             else self.initial
         )
-        target = base / max_positions
-        unit = entry_price * (1.0 + self.commission)
-        budget = min(target, self.cash)
-        shares = int(budget // unit) if unit > 0 else 0
+        shares = decide_qty(
+            equity=equity,
+            cash=self.cash,
+            entry_price=entry_price,
+            max_positions=max_positions,
+            commission_pct=self.commission,
+        )
         if shares < 1:
             return 0, 0.0
+        unit = entry_price * (1.0 + self.commission)
         self.cash -= shares * unit
         return shares, shares * entry_price
 
@@ -320,6 +337,7 @@ class _BacktestEngine:
                     survivors.append(pos)
                 else:
                     trades.append(trade)
+                    report_partial_trades([_trade_to_partial(trade, "청산")])
             positions = survivors
 
             # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
@@ -347,6 +365,7 @@ class _BacktestEngine:
                 )
                 if trade is not None:
                     trades.append(trade)
+                    report_partial_trades([_trade_to_partial(trade, "청산")])
 
         return _build_trades_df(trades, params.max_positions, book)
 
@@ -365,20 +384,47 @@ class _BacktestEngine:
         params: BacktestParams,
     ) -> None:
         slots = params.max_positions - len(positions) - len(pending)
+        print(  # [DEBUG-BT] 임시 진단 (.scratch/backtest-trade-modal-empty/01)
+            f"[DEBUG-BT] _discover visit_t={visit_t} slots={slots} "
+            f"max_positions={params.max_positions} pos={len(positions)} "
+            f"pending={len(pending)}",
+            flush=True,
+        )
         if slots <= 0:
             sub_runner.run_at(visit_t)  # 호출 흔적은 남김 (테스트 검증용)
             return
 
         result = sub_runner.run_at(visit_t)
+        # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
+        # (Trade Monitor 모달 "노드 카운트" 탭).
+        report_daily_node_counts(
+            visit_t.isoformat(),
+            [
+                {"node_id": nid, "count": len(rows)}
+                for nid, rows in result.node_results.items()
+            ],
+        )
         if not result.terminal_node_ids:
+            print(  # [DEBUG-BT]
+                f"[DEBUG-BT]   no terminal_node_ids", flush=True
+            )
             return
         terminal_id = result.terminal_node_ids[0]
         rows = result.node_results.get(terminal_id, [])
+        print(  # [DEBUG-BT]
+            f"[DEBUG-BT]   terminal_id={terminal_id} rows={len(rows)} "
+            f"sample_keys={list(rows[0].keys()) if rows else []}",
+            flush=True,
+        )
         if not rows:
             return
 
         idx = bday_index.get(visit_t)
         if idx is None or idx + 1 >= len(business_days):
+            print(  # [DEBUG-BT]
+                f"[DEBUG-BT]   no next business day — entry impossible",
+                flush=True,
+            )
             return  # 다음 영업일 없음 — 진입 불가
         entry_day = business_days[idx + 1]
 
@@ -386,12 +432,20 @@ class _BacktestEngine:
             p.ticker for p in pending
         }
         # 선택 결정은 공유 규칙 엔진 (ADR 0005). 다음 영업일·진입은 어댑터.
-        for cand in select_entries(
-            rows=rows,
-            sort_by_column=params.sort_by_column,
-            slots=slots,
-            exclude_tickers=held_or_queued,
-        ):
+        selected = list(
+            select_entries(
+                rows=rows,
+                sort_by_column=params.sort_by_column,
+                slots=slots,
+                exclude_tickers=held_or_queued,
+            )
+        )
+        print(  # [DEBUG-BT]
+            f"[DEBUG-BT]   selected={len(selected)} entry_day={entry_day} "
+            f"tickers={[c.get('ticker') for c in selected[:5]]}",
+            flush=True,
+        )
+        for cand in selected:
             pending.append(
                 _PendingEntry(
                     ticker=cand["ticker"],
@@ -409,8 +463,35 @@ class _BacktestEngine:
         book: _CapitalBook | None,
         open_positions: list[_Position],
     ) -> _Position | None:
+        print(  # [DEBUG-BT]
+            f"[DEBUG-BT] _open_position ticker={entry.ticker} d={d}",
+            flush=True,
+        )
         ohlcv = ds.get_ohlcv([entry.ticker], d, d)
+        print(  # [DEBUG-BT]
+            f"[DEBUG-BT]   ohlcv rows={len(ohlcv)}", flush=True
+        )
         if len(ohlcv) == 0:
+            # 진입일 일봉 결손(과거 데이터 미보유·상장 전·거래정지 등) —
+            # 조용한 None 금지. 자본부족 skip과 동형의 진단 행을 라이브
+            # 모니터링 buffer에 emit해 사용자가 "왜 진입 0인지" 거래 탭에서
+            # 즉시 추적 가능하게 한다.
+            print(  # [DEBUG-BT]
+                f"[DEBUG-BT]   EMIT 진입_skip ohlcv_missing", flush=True
+            )
+            report_partial_trades(
+                [
+                    {
+                        "action": "진입_skip",
+                        "ticker": entry.ticker,
+                        "name": _lookup_name(ds, entry.ticker),
+                        "date": d.isoformat(),
+                        "price": 0.0,
+                        "qty": 0,
+                        "reason": "ohlcv_missing",
+                    }
+                ]
+            )
             return None
         row = ohlcv.iloc[0]
         bar = Bar(
@@ -444,9 +525,38 @@ class _BacktestEngine:
                 entry_price, open_positions, ds, d, params.max_positions
             )
             if shares < 1:
-                return None  # 현금 부족 — 그 슬롯 진입 skip
+                # 현금 부족 — 라이브 모니터링에 skip 행 표시(은폐 0)
+                report_partial_trades(
+                    [
+                        {
+                            "action": "진입_skip",
+                            "ticker": entry.ticker,
+                            "name": name,
+                            "date": d.isoformat(),
+                            "price": float(entry_price),
+                            "qty": 0,
+                            "reason": "insufficient_cash",
+                        }
+                    ]
+                )
+                return None
             pos.shares = shares
             pos.invested = invested
+        # 진입 행을 라이브 모니터링 buffer에 추가 — 청산 페어가 만들어지기
+        # 전에도 사용자가 진입을 즉시 봄(ADR 0005 §sizing 라이브 피드).
+        report_partial_trades(
+            [
+                {
+                    "action": "진입",
+                    "ticker": entry.ticker,
+                    "name": name,
+                    "date": d.isoformat(),
+                    "price": float(entry_price),
+                    "qty": int(pos.shares) if pos.shares else 0,
+                    "reason": "",
+                }
+            ]
+        )
         return pos
 
     def _check_exit(
@@ -620,6 +730,23 @@ def _resolve_sim_exit_price(
     if policy == "take" and take_profit_pct is not None:
         return entry_price * (1.0 + take_profit_pct)
     raise AssertionError(f"unreachable exit price policy: {policy}")
+
+
+def _trade_to_partial(trade: dict[str, Any], action: str) -> dict[str, Any]:
+    """trade dict(_trade_dict 산출) → TradeMonitor 행. 백테스트 청산 시 사용.
+
+    qty는 자본금 레이어 활성 시에만 산출(book) → 미활성이면 0.
+    """
+    exit_date = trade["exit_date"]
+    return {
+        "action": action,
+        "ticker": trade["ticker"],
+        "name": trade.get("name"),
+        "date": exit_date.isoformat() if hasattr(exit_date, "isoformat") else str(exit_date),
+        "price": float(trade["exit_price"]),
+        "qty": int(trade.get("shares") or 0),
+        "reason": str(trade.get("exit_reason", "")),
+    }
 
 
 def _finalize_trade(

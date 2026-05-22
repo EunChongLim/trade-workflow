@@ -17,7 +17,12 @@ from pydantic import Field, model_validator
 from ...data_sources.errors import DataSourceError
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
-from ..rule_engine import Bar, EntryRule, decide_exit, select_entries
+from ..progress import (
+    report_daily_node_counts,
+    report_partial_trades,
+    report_progress,
+)
+from ..rule_engine import Bar, EntryRule, decide_exit, decide_qty, select_entries
 from ..sim_adapter import run_backtest
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
@@ -32,14 +37,9 @@ class TradeParams(ParamsBase):
             "전까지 차단)."
         ),
     )
-    order_qty: int = Field(
-        default=1,
-        ge=1,
-        description="실테스트 시 1종목 시장가 매수 수량(고정주). S1 tracer.",
-    )
     sort_by_column: str | None = Field(
         default=None,
-        description="실테스트 발굴 상위 1종목 선택 기준 컬럼(내림차순). 미지정=첫 행.",
+        description="발굴 상위 종목 선택 기준 컬럼(내림차순). 미지정=첫 행.",
     )
     stop_loss_pct: float | None = Field(
         default=None,
@@ -51,6 +51,22 @@ class TradeParams(ParamsBase):
         gt=0,
         description="익절 비율. 진입가(평균단가) 대비 이만큼 상승 시 청산 (예: 0.2=+20%).",
     )
+    max_positions: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "동시 보유 최대 종목 수. 백테스트·실테스트 공유 sizing 정책 "
+            "— 자본/max_positions 균등 분할 (ADR 0005 §sizing)."
+        ),
+    )
+    commission_pct: float = Field(
+        default=0.00015,
+        ge=0,
+        description=(
+            "위탁수수료율(분수). 백테스트=시뮬 수수료, 실테스트=sizing 안전마진. "
+            "매수·매도 양방향."
+        ),
+    )
     # ── 백테스트 모드 전용 (ADR 0005: 동일 규칙 파라미터 흡수). 실테스트/
     #    실운영은 미사용 → Optional. mode=백테스트일 때만 검증 강제. ──
     start_date: date | None = Field(
@@ -60,11 +76,6 @@ class TradeParams(ParamsBase):
     end_date: date | None = Field(
         default=None,
         description="[백테스트] 시뮬레이션 종료 영업일 (start_date 이상).",
-    )
-    max_positions: int | None = Field(
-        default=None,
-        ge=1,
-        description="[백테스트] 동시 보유 최대 종목 수. 초과 시 상위만 균등 매수.",
     )
     interval: int = Field(
         default=1,
@@ -99,11 +110,6 @@ class TradeParams(ParamsBase):
         default=True,
         description="[백테스트] 복리 여부. False면 매 진입 고정 규모.",
     )
-    commission_pct: float = Field(
-        default=0.00015,
-        ge=0,
-        description="[백테스트] 위탁수수료율(분수). 매수·매도 양방향.",
-    )
     tax_pct: float = Field(
         default=0.0020,
         ge=0,
@@ -112,17 +118,19 @@ class TradeParams(ParamsBase):
 
     @model_validator(mode="after")
     def _validate(self) -> "TradeParams":
+        # 공유 sizing 정책 — 백테스트·실테스트 모두 max_positions 필수
+        # (ADR 0005 §sizing: 자본/max_positions 균등 분할).
+        if self.mode in ("백테스트", "실테스트") and self.max_positions is None:
+            raise ValueError(
+                f"TradeParams(mode={self.mode}): max_positions 필수 "
+                "(sizing 정책: 자본/max_positions 균등 분할)"
+            )
         if self.mode != "백테스트":
             return self
         # 백테스트는 기존 BacktestParams와 동일 제약 (sim 어댑터 계약).
-        if (
-            self.start_date is None
-            or self.end_date is None
-            or self.max_positions is None
-        ):
+        if self.start_date is None or self.end_date is None:
             raise ValueError(
-                "TradeParams(mode=백테스트): start_date·end_date·"
-                "max_positions 필수"
+                "TradeParams(mode=백테스트): start_date·end_date 필수"
             )
         if (
             self.hold_days is None
@@ -224,6 +232,10 @@ class TradeNode(MetaNode):
         # Q4: 끝까지 완주한 뒤에만 거래일 마킹(시작 마킹 금지 — crash가
         # 거래일을 "처리됨"에 가둬 포지션 미관리·누락 은폐).
         ledger.mark_trade_day_processed(today)
+        # 라이브 모니터링 buffer flush — 1/1 일 progress가 마지막 emit 보장.
+        # 실테스트는 빈도가 낮아 throttle 무영향, 백테스트 sim_adapter는
+        # 자체 영업일 progress emit로 이미 flush.
+        report_progress(1, 1, label=today.isoformat(), unit="일")
         return pd.DataFrame(out_rows, columns=self._RESULT_COLS)
 
     def _dedup_already_ordered(self, ledger, tc, today, ticker: str) -> bool:
@@ -314,6 +326,19 @@ class TradeNode(MetaNode):
                     "reason": intent.reason,
                 }
             )
+            report_partial_trades(
+                [
+                    {
+                        "action": "청산",
+                        "ticker": ticker,
+                        "name": None,
+                        "date": today.isoformat(),
+                        "price": float(res["avg_price"]),
+                        "qty": int(pos["qty"]),
+                        "reason": intent.reason,
+                    }
+                ]
+            )
         return rows
 
     def _enter_top1(
@@ -322,6 +347,15 @@ class TradeNode(MetaNode):
     ) -> list[dict[str, Any]]:
         today = context.now()
         result = sub_runner.run_at(today)
+        # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
+        # (Trade Monitor 모달 "노드 카운트" 탭). 실테스트는 매일 1회.
+        report_daily_node_counts(
+            today.isoformat(),
+            [
+                {"node_id": nid, "count": len(rows)}
+                for nid, rows in result.node_results.items()
+            ],
+        )
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
             if result.terminal_node_ids
@@ -329,30 +363,108 @@ class TradeNode(MetaNode):
         )
         # 진입 선택 = 공유 규칙 엔진. 보유 종목(KIS 진실)은 엔진이
         # 구조적으로 배제 — sim/live 드리프트 0(ADR 0005 개정 S3).
+        # max_positions - 보유 수 만큼 슬롯 (백테스트와 동형).
+        slots = max(0, (params.max_positions or 1) - len(held))
         selected = select_entries(
             rows=rows,
             sort_by_column=params.sort_by_column,
-            slots=1,
+            slots=slots,
             exclude_tickers={str(p["ticker"]) for p in held},
         )
         if not selected:
             return []
-        ticker = str(selected[0]["ticker"])
-        if self._dedup_already_ordered(ledger, tc, today, ticker):
-            return []  # 그날 그 종목 이미 주문함 — 중복 발주 0
-        res = self._submit_and_record(
-            tc, ledger, today, ticker, "buy", params.order_qty,
-            tc.order_cash_buy,
-        )
-        return [
-            {
-                "action": "진입",
-                "ticker": ticker,
-                "ordered_qty": params.order_qty,
-                "filled_qty": res["filled_qty"],
-                "avg_price": res["avg_price"],
-                "order_no": res["order_no"],
-                "status": res["status"],
-                "reason": "",
-            }
-        ]
+        # 자본 출처 = KIS 모의계좌 잔고 (ADR 0005 §14: KIS=진실원본).
+        # sizing 정책 = 공유 decide_qty (백테스트와 동일 공식, ADR 0005 §sizing).
+        cash_summary = tc.inquire_cash_balance()
+        ds = context.data_source
+        if ds is None:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    "실테스트 진입 sizing은 ExecutionContext.data_source(D 종가 "
+                    "조회용)가 필요합니다."
+                ),
+            )
+        out_rows: list[dict[str, Any]] = []
+        for cand in selected:
+            ticker = str(cand["ticker"])
+            if self._dedup_already_ordered(ledger, tc, today, ticker):
+                continue  # 그날 그 종목 이미 주문함 — 중복 발주 0
+            # sizing 기준가 = D 종가 (발굴일 OHLCV close). 익일 시가 슬리피지는
+            # commission_pct 안전마진이 흡수 (ADR 0005 §sizing).
+            ohlcv = ds.get_ohlcv([ticker], today, today)
+            if len(ohlcv) == 0:
+                continue  # 발굴일 일봉 없음 (정지 등) — 다음 영업일 재시도
+            entry_price = float(ohlcv.iloc[0]["close"])
+            qty = decide_qty(
+                equity=cash_summary["equity"],
+                cash=cash_summary["cash"],
+                entry_price=entry_price,
+                max_positions=int(params.max_positions or 1),
+                commission_pct=params.commission_pct,
+            )
+            if qty < 1:
+                # 현금 부족 / 단가 너무 높음 — skip + 표면화 (은폐 금지).
+                skip_reason = (
+                    f"decide_qty=0 (cash={cash_summary['cash']:.0f}, "
+                    f"equity={cash_summary['equity']:.0f}, "
+                    f"price={entry_price:.0f})"
+                )
+                out_rows.append(
+                    {
+                        "action": "진입_skip",
+                        "ticker": ticker,
+                        "ordered_qty": 0,
+                        "filled_qty": 0,
+                        "avg_price": 0.0,
+                        "order_no": "",
+                        "status": "insufficient_cash",
+                        "reason": skip_reason,
+                    }
+                )
+                report_partial_trades(
+                    [
+                        {
+                            "action": "진입_skip",
+                            "ticker": ticker,
+                            "name": None,
+                            "date": today.isoformat(),
+                            "price": entry_price,
+                            "qty": 0,
+                            "reason": skip_reason,
+                        }
+                    ]
+                )
+                continue
+            res = self._submit_and_record(
+                tc, ledger, today, ticker, "buy", qty, tc.order_cash_buy,
+            )
+            out_rows.append(
+                {
+                    "action": "진입",
+                    "ticker": ticker,
+                    "ordered_qty": qty,
+                    "filled_qty": res["filled_qty"],
+                    "avg_price": res["avg_price"],
+                    "order_no": res["order_no"],
+                    "status": res["status"],
+                    "reason": "",
+                }
+            )
+            report_partial_trades(
+                [
+                    {
+                        "action": "진입",
+                        "ticker": ticker,
+                        "name": None,
+                        "date": today.isoformat(),
+                        "price": float(res["avg_price"]) or entry_price,
+                        "qty": qty,
+                        "reason": "",
+                    }
+                ]
+            )
+            # 다음 종목 sizing을 위해 현금 차감 (보수적 추정 — 실 체결과
+            # 미세 차이는 다음 거래일 재조회로 자가치유, ADR 0005 §14).
+            cash_summary["cash"] -= qty * entry_price * (1.0 + params.commission_pct)
+        return out_rows

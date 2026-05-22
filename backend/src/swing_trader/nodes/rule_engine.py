@@ -102,6 +102,27 @@ def decide_exit(
     return None
 
 
+def decide_qty(
+    *,
+    equity: float,
+    cash: float,
+    entry_price: float,
+    max_positions: int,
+    commission_pct: float,
+) -> int:
+    """진입 1건 사이징 — 자본/max_positions 균등 분할 - 가용 현금 제약 - 단가
+    /수수료 안전마진. ADR 0005(개정 2026-05-20): 백테스트·실테스트가 같은
+    함수를 호출해 sim/live sizing 드리프트 0. 0주 반환은 어댑터가 진입
+    skip(현금 부족 / 단가 너무 높음 / 잘못된 입력)으로 해석.
+    """
+    base_alloc = equity / max_positions if max_positions > 0 else 0.0
+    budget = min(base_alloc, cash)
+    unit = entry_price * (1.0 + commission_pct)
+    if unit <= 0 or budget <= 0:
+        return 0
+    return int(budget // unit)
+
+
 def select_entries(
     *,
     rows: list[dict[str, Any]],

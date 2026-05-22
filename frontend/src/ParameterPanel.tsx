@@ -1,8 +1,8 @@
-import type { ChangeEvent } from "react";
+import { useMemo, useState, type ChangeEvent } from "react";
 
 import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
-import { classifyField, type FieldShape } from "./schema-utils";
+import { classifyField, formatKoreanUnit, type FieldShape } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
 
 export interface ParameterPanelProps {
@@ -61,7 +61,7 @@ export function ParameterPanel({
         <form className={styles.form} onSubmit={(e) => e.preventDefault()}>
           {propEntries.map(([key, prop]) => (
             <ParamField
-              key={key}
+              key={`${selectedNodeId}-${key}`}
               fieldKey={key}
               prop={prop}
               value={selectedData.params[key]}
@@ -157,26 +157,7 @@ function FieldInput({
 
     case "integer":
     case "number":
-      return (
-        <input
-          type="number"
-          value={value === undefined || value === null ? "" : String(value)}
-          step={shape.kind === "integer" ? 1 : "any"}
-          min={shape.source.minimum}
-          max={shape.source.maximum}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === "") {
-              onChange(shape.nullable ? null : undefined);
-              return;
-            }
-            const n =
-              shape.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
-            onChange(Number.isNaN(n) ? raw : n);
-          }}
-          className={styles.input}
-        />
-      );
+      return <NumberInput shape={shape} value={value} onChange={onChange} />;
 
     case "array":
       return (
@@ -192,6 +173,9 @@ function FieldInput({
           className={styles.input}
         />
       );
+
+    case "dict":
+      return <DictEditor shape={shape} value={value} onChange={onChange} />;
 
     case "string":
       return (
@@ -217,6 +201,165 @@ function FieldInput({
         />
       );
   }
+}
+
+function NumberInput({
+  shape,
+  value,
+  onChange,
+}: {
+  shape: FieldShape;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  // raw text를 내부 state로 보유 — 매 keystroke 정규화로 '0.0' '0.05' 같은
+  // 중간 입력이 잘리는 버그 회피. 마운트 시 props value로 시드, 노드 전환은
+  // 상위 ParamField key remount로 재초기화.
+  const initialText = useMemo(
+    () => (value === undefined || value === null ? "" : String(value)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [text, setText] = useState(initialText);
+
+  const numericValue =
+    typeof value === "number" ? value : Number.parseFloat(text);
+  const hint = Number.isFinite(numericValue)
+    ? formatKoreanUnit(numericValue as number)
+    : null;
+
+  return (
+    <>
+      <input
+        // type="number" 대신 text+inputMode=decimal — 마우스 휠 ±step 동작
+        // 자동 제거 + raw 중간 입력 자유. 검증은 백엔드 pydantic이 권위.
+        type="text"
+        inputMode={shape.kind === "integer" ? "numeric" : "decimal"}
+        value={text}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setText(raw);
+          if (raw === "") {
+            onChange(shape.nullable ? null : undefined);
+            return;
+          }
+          const n =
+            shape.kind === "integer" ? parseInt(raw, 10) : parseFloat(raw);
+          onChange(Number.isNaN(n) ? raw : n);
+        }}
+        className={styles.input}
+      />
+      {hint && <span className={styles.koreanUnitHint}>{hint}</span>}
+    </>
+  );
+}
+
+function DictEditor({
+  shape,
+  value,
+  onChange,
+}: {
+  shape: FieldShape;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  const valueKind = shape.valueKind ?? "string";
+  const isNumeric = valueKind === "integer" || valueKind === "number";
+
+  const initialRows = useMemo<{ k: string; v: string }[]>(() => {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.entries(value as Record<string, unknown>).map(([k, v]) => ({
+        k,
+        v: v === undefined || v === null ? "" : String(v),
+      }));
+    }
+    return [];
+    // 마운트 시 한 번만 — 노드 전환은 상위 key로 remount되어 다시 초기화됨.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [rows, setRows] = useState(initialRows);
+
+  function emit(next: { k: string; v: string }[]) {
+    const dict: Record<string, unknown> = {};
+    for (const { k, v } of next) {
+      const key = k.trim();
+      if (!key) continue;
+      if (isNumeric) {
+        if (v === "") continue;
+        const n = valueKind === "integer" ? parseInt(v, 10) : parseFloat(v);
+        dict[key] = Number.isNaN(n) ? v : n;
+      } else if (valueKind === "boolean") {
+        dict[key] = v === "true";
+      } else {
+        dict[key] = v;
+      }
+    }
+    onChange(dict);
+  }
+
+  function update(i: number, patch: Partial<{ k: string; v: string }>) {
+    const next = rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r));
+    setRows(next);
+    emit(next);
+  }
+
+  function removeRow(i: number) {
+    const next = rows.filter((_, idx) => idx !== i);
+    setRows(next);
+    emit(next);
+  }
+
+  function addRow() {
+    setRows([...rows, { k: "", v: "" }]);
+  }
+
+  return (
+    <div className={styles.dictEditor}>
+      {rows.length === 0 && (
+        <p className={styles.dictEmpty}>(빈 dict — 아래 버튼으로 행 추가)</p>
+      )}
+      {rows.map((r, i) => (
+        <div key={i} className={styles.dictRow}>
+          <input
+            type="text"
+            value={r.k}
+            placeholder="키 (예: score_volume)"
+            onChange={(e) => update(i, { k: e.target.value })}
+            className={`${styles.input} ${styles.dictKey}`}
+          />
+          <input
+            // dict의 numeric value도 type=text+inputMode로 — 휠 ±step 방지 +
+            // 중간 입력(소수점) 보존 (이슈 02 부속 적용).
+            type="text"
+            inputMode={
+              valueKind === "integer"
+                ? "numeric"
+                : isNumeric
+                  ? "decimal"
+                  : undefined
+            }
+            value={r.v}
+            placeholder={isNumeric ? "값 (숫자)" : "값"}
+            onChange={(e) => update(i, { v: e.target.value })}
+            className={`${styles.input} ${styles.dictValue}`}
+          />
+          <button
+            type="button"
+            className={styles.dictRemove}
+            onClick={() => removeRow(i)}
+            title="행 삭제"
+            aria-label="행 삭제"
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <button type="button" className={styles.dictAdd} onClick={addRow}>
+        + 행 추가
+      </button>
+    </div>
+  );
 }
 
 function parseArrayInput(

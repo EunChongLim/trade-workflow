@@ -389,6 +389,22 @@ class KisDataSource(DataSource):
         ]
         return pd.DataFrame(rows, columns=["ticker", "cap_size"])
 
+    def get_listing_dates(self, tickers: list[str]) -> pd.DataFrame:
+        # 상장일자(.mst 내장) — KIS HTTP 호출 0회 (마스터는 1일 캐시).
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "listing_date"])
+        by_code = {
+            r.ticker: r.listing_date
+            for r in self._master()
+            if r.listing_date is not None
+        }
+        rows = [
+            {"ticker": t, "listing_date": by_code[t]}
+            for t in tickers
+            if t in by_code  # 마스터에 없거나 파싱 불가 ticker는 제외
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "listing_date"])
+
 
 def _normalize_ohlcv(
     acc: dict[str, tuple[float, float, float, float, int]], ticker: str

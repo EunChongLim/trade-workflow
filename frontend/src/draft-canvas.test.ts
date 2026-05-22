@@ -24,7 +24,7 @@ describe("draft canvas persistence", () => {
         id: "trade-2",
         type: "trade",
         position: { x: 500, y: 200 },
-        data: { params: { mode: "실테스트", order_qty: 1 } },
+        data: { params: { mode: "실테스트", max_positions: 1 } },
       },
     ];
     const edges: Edge[] = [

@@ -154,6 +154,22 @@ class DemandScoreNode(_PercentileScoreNode):
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
         investor = context.data_source.get_investor_net_buy(tickers, start, today)
+        # KIS inquire-investor는 요청 시점 기준 최근 ~20영업일만 응답(ADR 0004).
+        # 기준일이 그 범위 밖이면 모든 종목이 빈 결과 → score_demand 전부 NaN →
+        # TotalScore 가중합 NaN 전파 → ScoreThreshold 빈 결과로 *조용히 실패*.
+        # 사용자가 원인을 알 수 없으니 fail-fast로 표면화.
+        if len(investor) == 0:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    "수급 점수: 외국인/기관 순매수 데이터를 받지 못했습니다. "
+                    f"기준일 {today.isoformat()}이 KIS API 응답 범위 밖일 가능성이 "
+                    "큽니다. KIS inquire-investor는 요청 시점 기준 최근 ~20영업일만 "
+                    "제공 — 백테스트가 그보다 과거 시점이면 사용 불가합니다. 해결: "
+                    "(1) 기준일을 최근으로 옮기거나, "
+                    "(2) 종합점수(total_score) weights에서 score_demand 제외."
+                ),
+            )
 
         weighted: dict[str, float] = {}
         for ticker in tickers:

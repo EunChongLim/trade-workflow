@@ -20,17 +20,55 @@ import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
+import { TradeMonitorModal } from "./TradeMonitorModal";
 import { ResultPanel } from "./ResultPanel";
 import { buildPipelineSpec } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
+import { idbGet, idbPut } from "./idb";
 import type {
+  DailyNodeCountsEntry,
   NodeMeta,
   NodeRunStatus,
   PipelineResult,
+  TradeRow,
 } from "./types";
 import { validatePipelineForRun } from "./validate";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
+const TRADE_MONITOR_STATE_KEY = "tradeMonitorState";
+
+interface TradeMonitorState {
+  partialTrades: Record<string, TradeRow[]>;
+  dailyNodeCounts: Record<string, DailyNodeCountsEntry[]>;
+  nodeProgress: {
+    node_id: string;
+    done: number;
+    total: number;
+    label?: string | null;
+    unit?: string;
+  } | null;
+}
+
+const EMPTY_TRADE_MONITOR_STATE: TradeMonitorState = {
+  partialTrades: {},
+  dailyNodeCounts: {},
+  nodeProgress: null,
+};
+
+async function loadTradeMonitorState(): Promise<TradeMonitorState> {
+  const v = await idbGet<TradeMonitorState>(TRADE_MONITOR_STATE_KEY);
+  if (!v) return EMPTY_TRADE_MONITOR_STATE;
+  return {
+    partialTrades: v.partialTrades ?? {},
+    dailyNodeCounts: v.dailyNodeCounts ?? {},
+    nodeProgress: v.nodeProgress ?? null,
+  };
+}
+
+function persistTradeMonitorState(state: TradeMonitorState): void {
+  // 비동기 — await 안 함. 실패는 idbPut 내부에서 silent.
+  void idbPut(TRADE_MONITOR_STATE_KEY, state);
+}
 // 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
 // 캐시 대상에서 제외 — 새로고침 후 캔들 차트는 재실행 필요.
 const STORAGE_EXCLUDED_COLUMNS = new Set(["ohlcv"]);
@@ -104,6 +142,68 @@ export default function App() {
     label?: string | null;
     unit?: string;
   } | null>(null);
+  // Trade 라이브 모니터링 — 노드별 누적 거래 행. 실행 시작 시 해당 노드만 초기화.
+  // IndexedDB 비동기 load (이슈 04) — 첫 렌더에는 빈 state, load 완료 후 update.
+  const [partialTrades, setPartialTrades] = useState<Record<string, TradeRow[]>>(
+    {},
+  );
+  // Trade Monitor "노드 카운트" 탭 — Trade 메타 노드별로 영업일 카운트 entry 누적.
+  const [dailyNodeCounts, setDailyNodeCounts] = useState<
+    Record<string, DailyNodeCountsEntry[]>
+  >({});
+  const [tradeMonitorOpen, setTradeMonitorOpen] = useState(false);
+  // 사용자 입력 변경(setPartialTrades 등)이 일어났는지 추적 — load 완료 전
+  // 사용자가 새 실행을 시작해서 빈 state를 덮어 쓸 위험 → load skip 신호.
+  const _userInitiatedChangeRef = useRef(false);
+
+  // 마운트 시 IndexedDB에서 영속 상태 1회 load.
+  useEffect(() => {
+    let cancelled = false;
+    loadTradeMonitorState().then((state) => {
+      if (cancelled) return;
+      if (_userInitiatedChangeRef.current) return; // 새 실행 시작됨 — 덮어쓰지 않음
+      setPartialTrades(state.partialTrades);
+      setDailyNodeCounts(state.dailyNodeCounts);
+      setNodeProgress(state.nodeProgress);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // beforeunload 가드 — 실행 중 의도치 않은 새로고침/탭 닫기 방지.
+  // 백엔드 cancel-on-disconnect는 의도된 자가치유라 그대로(이슈 04).
+  // running일 때만 listener 활성, 종료(done/cancelled/fatal/error) 시 해제.
+  useEffect(() => {
+    if (!running) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [running]);
+
+  // 디바운스 persist — partialTrades가 빈번하게 변경, 1초/회 이하로 write.
+  // useRef로 타이머 유지(렌더 재생성 안 함).
+  const _persistTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (_persistTimerRef.current !== null) {
+      window.clearTimeout(_persistTimerRef.current);
+    }
+    _persistTimerRef.current = window.setTimeout(() => {
+      persistTradeMonitorState({
+        partialTrades,
+        dailyNodeCounts,
+        nodeProgress,
+      });
+    }, 600);
+    return () => {
+      if (_persistTimerRef.current !== null) {
+        window.clearTimeout(_persistTimerRef.current);
+      }
+    };
+  }, [partialTrades, dailyNodeCounts, nodeProgress]);
   // ISO YYYY-MM-DD. 빈 문자열이면 백엔드가 date.today() 사용 (Live 모드).
   const [referenceTime, setReferenceTime] = useState<string>("");
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
@@ -231,6 +331,22 @@ export default function App() {
       switch (event.type) {
         case "started":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "running" }));
+          // 새 실행 시작 — 영속 load와 race condition 방지 (사용자 의도 우선).
+          _userInitiatedChangeRef.current = true;
+          // 새 실행의 노드 시작 시점에 두 탭 데이터 모두 초기화 —
+          // 이전 실행 잔여가 모달에 섞이지 않도록.
+          setPartialTrades((cur) => {
+            if (!(event.node_id in cur)) return cur;
+            const next = { ...cur };
+            delete next[event.node_id];
+            return next;
+          });
+          setDailyNodeCounts((cur) => {
+            if (!(event.node_id in cur)) return cur;
+            const next = { ...cur };
+            delete next[event.node_id];
+            return next;
+          });
           break;
         case "node_progress":
           setNodeProgress({
@@ -240,6 +356,24 @@ export default function App() {
             label: event.label,
             unit: event.unit,
           });
+          if (event.partial_trades && event.partial_trades.length > 0) {
+            setPartialTrades((cur) => ({
+              ...cur,
+              [event.node_id]: [
+                ...(cur[event.node_id] ?? []),
+                ...(event.partial_trades ?? []),
+              ],
+            }));
+          }
+          if (event.daily_node_counts && event.daily_node_counts.length > 0) {
+            setDailyNodeCounts((cur) => ({
+              ...cur,
+              [event.node_id]: [
+                ...(cur[event.node_id] ?? []),
+                ...(event.daily_node_counts ?? []),
+              ],
+            }));
+          }
           break;
         case "finished":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "done" }));
@@ -370,6 +504,15 @@ export default function App() {
         onClose={() => setAutotradeOpen(false)}
         buildActivationSpec={buildActivationSpec}
       />
+      <TradeMonitorModal
+        open={tradeMonitorOpen}
+        onClose={() => setTradeMonitorOpen(false)}
+        partialTrades={partialTrades}
+        dailyNodeCounts={dailyNodeCounts}
+        canvasNodes={nodes}
+        canvasEdges={edges}
+        library={library}
+      />
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
         {running && (
@@ -429,6 +572,15 @@ export default function App() {
             aria-label="자동매매"
           >
             📡
+          </button>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={() => setTradeMonitorOpen(true)}
+            title="Trade Monitor — 진행 중 체결 거래"
+            aria-label="Trade Monitor"
+          >
+            📈
           </button>
           <button
             type="button"

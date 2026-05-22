@@ -326,3 +326,52 @@ class KisTradeClient:
                 }
             )
         return held
+
+    def inquire_cash_balance(self) -> dict[str, float]:
+        """모의계좌 자본 요약(VTTC8434R output2). 반환 {cash, equity}.
+
+        cash=dnca_tot_amt(예수금총금액, D+0 가용), equity=tot_evlu_amt
+        (총평가금액=현금+보유종목 평가). 실테스트 sizing(decide_qty)의
+        자본 입력 출처. ADR 0005(개정 2026-05-20) §sizing.
+        """
+        query = f"{_BALANCE_PATH} {_TR_BALANCE} cash-summary"
+        params = {
+            "CANO": self._cano,
+            "ACNT_PRDT_CD": self._prdt,
+            "AFHR_FLPR_YN": "N",
+            "OFL_YN": "",
+            "INQR_DVSN": "01",
+            "UNPR_DVSN": "01",
+            "FUND_STTL_ICLD_YN": "N",
+            "FNCG_AMT_AUTO_RDPT_YN": "N",
+            "PRCS_DVSN": "00",
+            "CTX_AREA_FK100": "",
+            "CTX_AREA_NK100": "",
+        }
+        try:
+            resp = self._get(
+                f"{self._base_url}{_BALANCE_PATH}",
+                headers=self._headers(_TR_BALANCE),
+                params=params,
+            )
+            status = resp.status_code
+            data = resp.json()
+        except Exception as e:
+            raise DataSourceError(
+                source="kis-trade", query=query, cause=e
+            ) from e
+        if status != 200 or str(data.get("rt_cd", "")) != "0":
+            raise DataSourceError(
+                source="kis-trade",
+                query=query,
+                cause=RuntimeError(
+                    f"{data.get('msg_cd', '')} {data.get('msg1', '')}".strip()
+                    or f"HTTP {status}"
+                ),
+            )
+        out2 = data.get("output2") or []
+        summary = out2[0] if out2 else {}
+        return {
+            "cash": float(summary.get("dnca_tot_amt", "0") or "0"),
+            "equity": float(summary.get("tot_evlu_amt", "0") or "0"),
+        }
