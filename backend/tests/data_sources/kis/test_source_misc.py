@@ -1,7 +1,6 @@
-"""KisDataSource.get_investor_net_buy / get_market_cap.
+"""KisDataSource.get_investor_net_buy — inquire-investor 기반.
 
-investor: inquire-investor (KRX 회원인증 불필요 — KRX_ID/PW 의존 제거).
-market_cap: inquire-price hts_avls(억원) → 원 환산.
+KRX 회원인증 불필요 (KRX_ID/PW 의존 제거).
 """
 
 from __future__ import annotations
@@ -93,36 +92,3 @@ def test_investor_cancel_mid_loop():
             )
     finally:
         restore_sink(prev)
-
-
-class _PriceClient:
-    def __init__(self, avls_by_ticker: dict[str, str]):
-        self._a = avls_by_ticker
-        self.calls: list[dict] = []
-
-    def get(self, path, tr_id, params):
-        self.calls.append({"path": path, "tr_id": tr_id, "params": dict(params)})
-        tk = params["FID_INPUT_ISCD"]
-        if tk not in self._a:
-            return {"rt_cd": "0", "output": {}}
-        return {"rt_cd": "0", "output": {"hts_avls": self._a[tk]}}
-
-
-def test_market_cap_converts_eokwon_to_won():
-    cl = _PriceClient({"005930": "5000000", "000660": "800000"})
-    out = _ds(cl).get_market_cap(["005930", "000660"], date(2026, 1, 2))
-    assert list(out.columns) == ["ticker", "market_cap"]
-    # hts_avls 단위 억원 → 원 (×1e8)
-    m = dict(zip(out["ticker"], out["market_cap"]))
-    assert m["005930"] == 5000000 * 10**8
-    assert m["000660"] == 800000 * 10**8
-    assert cl.calls[0]["tr_id"] == "FHKST01010100"
-    assert "inquire-price" in cl.calls[0]["path"]
-
-
-def test_market_cap_missing_ticker_skipped_and_empty_input():
-    cl = _PriceClient({"A": "100"})
-    out = _ds(cl).get_market_cap(["A", "ZZZ"], date(2026, 1, 2))
-    assert set(out["ticker"]) == {"A"}
-    empty = _ds(cl).get_market_cap([], None)
-    assert len(empty) == 0 and list(empty.columns) == ["ticker", "market_cap"]

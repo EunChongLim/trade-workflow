@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -32,14 +32,46 @@ class DataSource(ABC):
         금액 단위는 원. 매수 > 매도면 양수, 반대면 음수.
         """
 
-    @abstractmethod
     def get_market_cap(
         self, tickers: list[str], reference_date: date | None = None
     ) -> pd.DataFrame:
-        """N개 종목의 기준일 시가총액을 반환.
+        """N개 종목의 기준일 시가총액을 반환. 컬럼: ``ticker``, ``market_cap`` (원).
 
-        컬럼: ``ticker``, ``market_cap``. 단위는 원. ``reference_date=None``이면 최신.
+        시가총액 = (``reference_date`` 이하 마지막 거래일의) 수정종가 × 발행주식수.
+        ``reference_date=None``이면 최신. 그 시점 가격 데이터가 없는 종목(상장 전·
+        장기 거래정지)은 결과에서 제외한다.
+
+        Template Method — ``get_ohlcv``와 ``get_listed_shares``의 합성이라 구현체가
+        그 둘만 제공하면 동작한다(``CachedDataSource``는 캐시된 ``get_ohlcv``를
+        자동 재활용). 발행주식수는 *현재* 값 — 수정주가가 흡수하는 액면분할·
+        무상증자는 정확히 복원되고, 유상증자·자사주 등 비-분할 주식수 변동만
+        잔차 오차로 남는다 (ADR 0004 "추가 — 2026-05-22").
         """
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "market_cap"])
+        ref = reference_date if reference_date is not None else date.today()
+        ohlcv = self.get_ohlcv(tickers, ref - timedelta(days=14), ref)
+        shares = self.get_listed_shares(tickers)
+        shares_by = dict(zip(shares["ticker"], shares["listed_shares"]))
+        rows: list[dict] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker]
+            n_shares = shares_by.get(ticker)
+            if len(group) == 0 or n_shares is None:
+                continue
+            last_close = float(group.sort_values("date").iloc[-1]["close"])
+            rows.append({"ticker": ticker, "market_cap": int(last_close * n_shares)})
+        return pd.DataFrame(rows, columns=["ticker", "market_cap"])
+
+    def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
+        """N개 종목의 발행주식수를 반환. 컬럼: ``ticker``, ``listed_shares``.
+
+        ``get_market_cap`` Template Method가 시가총액 합성에 쓴다. KIS 어댑터는
+        .mst 종목 마스터 내장 필드에서 조회(KIS HTTP 0회). 마스터에 없는 ticker는
+        결과에서 제외. 기본 구현은 ``NotImplementedError`` — ``get_listing_dates``와
+        동일하게, 시총을 쓰지 않는 테스트 mock의 일괄 파손을 피하기 위함.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:

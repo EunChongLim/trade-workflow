@@ -31,8 +31,6 @@ _OHLCV_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 _OHLCV_TR = "FHKST03010100"
 _INVESTOR_PATH = "/uapi/domestic-stock/v1/quotations/inquire-investor"
 _INVESTOR_TR = "FHKST01010900"
-_PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
-_PRICE_TR = "FHKST01010100"
 _PAGE_MAX = 100
 
 # 영업일 유도용 기준종목 (ADR 0004): 광범위 프록시.
@@ -259,42 +257,6 @@ class KisDataSource(DataSource):
             return pd.DataFrame(columns=_INVESTOR_COLUMNS)
         return pd.concat(frames, ignore_index=True)
 
-    def get_market_cap(
-        self, tickers: list[str], reference_date: date | None = None
-    ) -> pd.DataFrame:
-        if not tickers:
-            return pd.DataFrame(columns=["ticker", "market_cap"])
-        # KIS inquire-price는 현재 스냅샷만 제공(과거 시점 시총 없음) —
-        # reference_date는 호출 의미상 받지만 값은 현재가 기준(ADR 0004 함의).
-        query = f"get_market_cap(tickers=[{len(tickers)} items])"
-        total = len(tickers)
-        rows: list[dict[str, Any]] = []
-        for i, ticker in enumerate(tickers, 1):
-            report_progress(i, total, label="시총")
-            try:
-                body = self._c.get(
-                    _PRICE_PATH,
-                    _PRICE_TR,
-                    {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": ticker},
-                )
-            except PipelineCancelledError:
-                raise
-            except DataSourceError:
-                raise_if_cancelled()
-                raise
-            except Exception as ex:
-                raise_if_cancelled()
-                raise DataSourceError(source="kis", query=query, cause=ex) from ex
-            out = body.get("output") or {}
-            avls = out.get("hts_avls")
-            if avls in (None, "", "0"):
-                continue  # 미존재/응답없음 ticker는 결과에서 제외
-            # hts_avls 단위는 억원 → 원 환산(기존 pykrx 시총=원 의미 유지)
-            rows.append(
-                {"ticker": ticker, "market_cap": int(_f(avls) * 10**8)}
-            )
-        return pd.DataFrame(rows, columns=["ticker", "market_cap"])
-
     def get_business_days(self, start: date, end: date) -> list[date]:
         cached = self._read_bdays_cache()
         if (
@@ -404,6 +366,23 @@ class KisDataSource(DataSource):
             if t in by_code  # 마스터에 없거나 파싱 불가 ticker는 제외
         ]
         return pd.DataFrame(rows, columns=["ticker", "listing_date"])
+
+    def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
+        # 발행주식수(.mst 내장) — KIS HTTP 호출 0회. get_market_cap Template
+        # Method가 시가총액 합성에 쓴다 (ADR 0004 "추가 — 2026-05-22").
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "listed_shares"])
+        by_code = {
+            r.ticker: r.listed_shares
+            for r in self._master()
+            if r.listed_shares is not None
+        }
+        rows = [
+            {"ticker": t, "listed_shares": by_code[t]}
+            for t in tickers
+            if t in by_code  # 마스터 부재·발행주식수 파싱 불가 ticker는 제외
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "listed_shares"])
 
 
 def _normalize_ohlcv(

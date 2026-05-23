@@ -21,14 +21,14 @@ class _CountingDataSource(DataSource):
         self,
         ohlcv: pd.DataFrame | None = None,
         investor: pd.DataFrame | None = None,
-        market_cap: pd.DataFrame | None = None,
+        listed_shares: dict[str, int] | None = None,
         ticker_names: pd.DataFrame | None = None,
         all_tickers: pd.DataFrame | None = None,
         business_days: list[date] | None = None,
     ):
         self._ohlcv = ohlcv
         self._investor = investor
-        self._market_cap = market_cap
+        self._listed_shares = listed_shares
         self._ticker_names = ticker_names
         self._all_tickers = all_tickers
         self._business_days = business_days
@@ -54,13 +54,18 @@ class _CountingDataSource(DataSource):
         mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
         return df[mask]
 
-    def get_market_cap(
-        self, tickers: list[str], reference_date: date | None = None
-    ) -> pd.DataFrame:
-        self.calls.append(("get_market_cap", tuple(tickers), reference_date))
-        if self._market_cap is None:
+    def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
+        self.calls.append(("get_listed_shares", tuple(tickers)))
+        if self._listed_shares is None:
             raise NotImplementedError
-        return self._market_cap[self._market_cap["ticker"].isin(tickers)].copy()
+        return pd.DataFrame(
+            [
+                {"ticker": t, "listed_shares": self._listed_shares[t]}
+                for t in tickers
+                if t in self._listed_shares
+            ],
+            columns=["ticker", "listed_shares"],
+        )
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
         self.calls.append(("get_ticker_names", tuple(tickers)))
@@ -118,6 +123,24 @@ def test_ohlcv_caches_repeated_call_with_same_range(tmp_path: Path):
     assert len(base_ohlcv_calls) == 1
     assert len(df1) == 3
     assert len(df2) == 3
+
+
+def test_market_cap_reuses_cached_ohlcv(tmp_path: Path):
+    # get_market_cap(베이스 Template Method)은 캐시된 get_ohlcv를 재활용한다 —
+    # OHLCV를 미리 캐시하면 get_market_cap이 base.get_ohlcv를 다시 부르지 않는다.
+    ohlcv = _make_ohlcv("005930", ["2022-06-02"])  # close=102.0
+    base = _CountingDataSource(ohlcv=ohlcv, listed_shares={"005930": 1_000_000})
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    # get_market_cap의 OHLCV 윈도우 [기준일-14, 기준일]을 미리 캐시에 적재
+    cached.get_ohlcv(["005930"], date(2022, 5, 19), date(2022, 6, 2))
+    ohlcv_calls_before = sum(c[0] == "get_ohlcv" for c in base.calls)
+
+    out = cached.get_market_cap(["005930"], date(2022, 6, 2))
+
+    assert out.iloc[0]["market_cap"] == 102_000_000  # 102.0 × 1,000,000
+    # 캐시 재활용 — base.get_ohlcv 추가 호출 없음
+    assert sum(c[0] == "get_ohlcv" for c in base.calls) == ohlcv_calls_before
 
 
 def test_ohlcv_hits_cache_for_narrower_range(tmp_path: Path):

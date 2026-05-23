@@ -998,3 +998,73 @@ def test_market_cap_range_params_validation():
     # 음수 ge=0
     with pytest.raises(Exception):
         MarketCapRangeFilterNode.Params(min_marketcap=-1)
+
+
+class _PointInTimeDataSource(DataSource):
+    """get_ohlcv·get_listed_shares만 제공 — get_market_cap은 베이스 Template Method.
+
+    같은 종목이 reference_time에 따라 다른 시총을 갖는지(point-in-time) 검증용.
+    """
+
+    def __init__(self, ohlcv: pd.DataFrame, shares: dict[str, int]):
+        self._ohlcv = ohlcv
+        self._shares = shares
+
+    def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
+        df = self._ohlcv[self._ohlcv["ticker"].isin(tickers)]
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].copy()
+
+    def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {"ticker": t, "listed_shares": self._shares[t]}
+                for t in tickers
+                if t in self._shares
+            ],
+            columns=["ticker", "listed_shares"],
+        )
+
+    def get_investor_net_buy(self, tickers, start, end):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_ticker_names(self, tickers):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_market_cap_size(self, tickers):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_all_tickers(self, include_kosdaq, reference_date=None):  # pragma: no cover
+        raise NotImplementedError
+
+    def get_business_days(self, start, end):  # pragma: no cover
+        raise NotImplementedError
+
+
+def test_market_cap_range_uses_point_in_time_value():
+    # 같은 종목·같은 필터인데 reference_time 시점의 시총으로 판정 (look-ahead 수정 검증).
+    # 발행주식수 100만주 고정 — 2022 종가 100만원→시총 1조, 2024 종가 500만원→시총 5조.
+    ohlcv = pd.DataFrame(
+        [
+            {"ticker": "005930", "date": pd.Timestamp("2022-06-02"),
+             "open": 1.0, "high": 1.0, "low": 1.0, "close": 1_000_000.0, "volume": 1},
+            {"ticker": "005930", "date": pd.Timestamp("2024-06-03"),
+             "open": 1.0, "high": 1.0, "low": 1.0, "close": 5_000_000.0, "volume": 1},
+        ]
+    )
+    fake = _PointInTimeDataSource(ohlcv, shares={"005930": 1_000_000})
+    df_in = pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}])
+    node = MarketCapRangeFilterNode(
+        MarketCapRangeFilterNode.Params(min_marketcap=3_000_000_000_000)  # 3조
+    )
+
+    out_2022 = node.run(
+        [df_in], ExecutionContext(data_source=fake, reference_time=date(2022, 6, 2))
+    )
+    out_2024 = node.run(
+        [df_in], ExecutionContext(data_source=fake, reference_time=date(2024, 6, 3))
+    )
+
+    # 2022 시총 1조 < 3조 → 탈락 / 2024 시총 5조 ≥ 3조 → 통과
+    assert list(out_2022["ticker"]) == []
+    assert list(out_2024["ticker"]) == ["005930"]

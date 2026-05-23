@@ -18,24 +18,32 @@ def _kospi_line(
     group: str = "S",
     size: str = "0",
     listing: str = "        ",
+    shares: str = "0",
 ) -> str:
     # part1: code(0:9) + 표준코드(9:21) + name(21:) ; part2: 228자.
-    # part2[0:2]=그룹코드, part2[3]=시총규모, part2[106:114]=상장일자(YYYYMMDD).
+    # part2[0:2]=그룹코드, part2[3]=시총규모, part2[106:114]=상장일자(YYYYMMDD),
+    # part2[114:129]=상장주수(천 단위).
     part1 = code.ljust(9) + "X" * 12 + name
     part2 = list(" " * 228)
     part2[0:2] = list(group.ljust(2))
     part2[3] = size
     part2[106:114] = list(listing.ljust(8))
+    part2[114:129] = list(shares.rjust(15, "0"))
     return part1 + "".join(part2)
 
 
 def _kosdaq_line(
-    code: str, name: str, group: str = "S", listing: str = "        "
+    code: str,
+    name: str,
+    group: str = "S",
+    listing: str = "        ",
+    shares: str = "0",
 ) -> str:
-    # part2[101:109]=상장일자
+    # part2[101:109]=상장일자, part2[109:124]=상장주수(천 단위)
     part2 = list(" " * 222)
     part2[0:2] = list(group.ljust(2))
     part2[101:109] = list(listing.ljust(8))
+    part2[109:124] = list(shares.rjust(15, "0"))
     return code.ljust(9) + "X" * 12 + name + "".join(part2)
 
 
@@ -218,3 +226,53 @@ def test_build_index_error_when_no_cache_and_download_fails(tmp_path):
     except DataSourceError:
         raised = True
     assert raised
+
+
+def test_parse_kospi_listed_shares_thousands_unit_at_offset_114():
+    # .mst 상장주수 필드는 천(千) 단위 → listed_shares는 실제 주식수(필드 × 1000)
+    rows = _master.parse_master_lines(
+        [
+            _kospi_line("005930", "삼성전자", shares="5846278"),
+            _kospi_line("000660", "SK하이닉스", shares="712702"),
+        ],
+        "KOSPI",
+    )
+    by = {r.ticker: r.listed_shares for r in rows}
+    assert by["005930"] == 5_846_278_000
+    assert by["000660"] == 712_702_000
+
+
+def test_parse_kosdaq_listed_shares_thousands_unit_at_offset_109():
+    rows = _master.parse_master_lines(
+        [_kosdaq_line("247540", "에코프로비엠", shares="97830")],
+        "KOSDAQ",
+    )
+    assert rows[0].listed_shares == 97_830_000
+
+
+def test_parse_listed_shares_blank_or_zero_yields_none():
+    rows = _master.parse_master_lines(
+        [_kospi_line("AAAAA", "상장주수미상", shares="0")],
+        "KOSPI",
+    )
+    assert rows[0].listed_shares is None
+
+
+def test_cache_roundtrip_preserves_listed_shares(tmp_path):
+    def dl(market):
+        return (
+            [_kospi_line("005930", "삼성전자", shares="5846278")]
+            if market == "KOSPI"
+            else []
+        )
+
+    _master.build_master_index(tmp_path, download=dl, today=lambda: "20260522")
+
+    def boom(market):
+        raise AssertionError("should read from cache")
+
+    idx = _master.build_master_index(
+        tmp_path, download=boom, today=lambda: "20260522"
+    )
+    by = {r.ticker: r.listed_shares for r in idx}
+    assert by["005930"] == 5_846_278_000

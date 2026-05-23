@@ -115,3 +115,22 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 4. **에러 정보성**: 소진 시 `DataSourceError`의 `cause`로 원 transport 예외 보존.
 
 **거부한 대안**: ① 모든 `RequestException` 재시도 — InvalidURL/SSLError 등 영구 설정오류까지 5회 지연 후 실패, "그 외 즉시 raise" 위배·진짜 버그 은폐. ② `ConnectTimeout/ReadTimeout`만 — 보고된 에러가 generic `ConnectionError`("Max retries exceeded")로도 와 동일 버그 잔존. ③ 전송용 별도 재시도 예산 — 상태·복잡도↑, 현 필요 대비 과설계. ④ ADR 미작성 — ADR 0004가 retryable 패밀리·"그 외 즉시 raise"를 명시 소유 → transport만 코드에 두면 미래 독자 맥락 유실.
+
+## 추가 — 2026-05-22: `get_market_cap` point-in-time 산출 (시가총액 범위 백테스트 look-ahead 수정)
+
+**상태**: 본 ADR이 여러 곳에서 전제한 *"KIS `get_market_cap`은 현재 스냅샷만 제공(과거 시총 없음)"* 을 **대체(supersede)**한다 — `get_market_cap`은 이제 과거 시점 시총을 보유 primitive의 합성으로 *근사 산출*한다. `시가총액 규모`(.mst 분류)의 look-ahead 캐비엇("재개정" 결정 5)은 별개 메서드라 그대로 유효. KIS 단독·자격증명 분리·수정주가 등 본 ADR 나머지 전부 유효. 이슈: `.scratch/backtest-marketcap-lookahead/issues/01-marketcap-range-filter-backtest-lookahead.md`.
+
+**근거 — 수용된 캐비엇이 거짓 correctness 주석을 낳았다**: `MarketCapRangeFilterNode`(`시가총액 범위`)는 `get_market_cap(reference_date=context.now())`를 올바르게 호출하지만 KIS 어댑터가 `reference_date`를 무시하고 현재 스냅샷(`inquire-price` `hts_avls`)을 반환 → 백테스트 전 시점이 *오늘 시총*으로 필터링(look-ahead, CONTEXT.md 1번 원칙 위반). 더하여 노드 내부에 "Look-ahead bias 방지 (ADR 0001)"라는 **사실과 반대인 주석**이 위반을 가렸다. 그릴링 결론: KIS가 과거 시총을 *직접* 못 줘도 — 보유한 수정주가 OHLCV와 마스터 발행주식수로 **합성 산출이 가능**하다(능력 갭이 아니라 미합성).
+
+**새 결정**:
+
+1. **`get_market_cap`은 point-in-time을 근사 산출한다**: 시가총액 = `수정종가(reference_date 이하 마지막 거래일) × 현재 발행주식수`.
+2. **정확도 모델 (정직 문서화)**: KIS OHLCV는 수정주가(본 ADR 본문 결정)이므로 액면분할·무상증자는 가격 조정과 주식수 변화가 상쇄돼 *정확히* 복원된다. 잔차 오차는 유상증자·자사주 등 **비-분할 주식수 변동** 이력 종목에 한해 그 비율만큼 발생 — 어느 경우든 "현재 스냅샷"(전 종목이 가격 표류만큼 오류)보다 압도적으로 정확. 이 모델을 `get_market_cap`·`MarketCapRangeFilterNode` docstring에 명시하고 거짓 NOTE 주석은 제거한다.
+3. **발행주식수는 `.mst` 종목 마스터에서** (KIS HTTP 0회) — 신규 `DataSource.get_listed_shares`. `get_market_cap_size`(cap_size)·`get_listing_dates`(listing_date)의 .mst 패턴과 동형. per-ticker `inquire-price`로 주식수를 받는 대안은 "재개정"이 폐기한 per-ticker 시총 호출의 반복이라 거부.
+4. **종가는 `get_ohlcv` 경유** — `CachedDataSource`의 디스크 캐시 재활용(콜드 1회 외 빠름; implementation-plan의 `market_cap_range_filter` ~75s 콜드 한계도 부수 해소).
+5. **합성 위치 = `DataSource` 베이스 Template Method**: `get_market_cap`을 ABC 구체 메서드로 두어 `self.get_ohlcv` + `self.get_listed_shares`를 호출. `CachedDataSource`는 override 없이 상속 → `self.get_ohlcv`가 캐시본이라 캐시 이득 자동, 구현 한 곳. `get_listing_dates` 선례와 동형.
+6. **Live(`reference_date=None`)도 동일 경로로 통일** — 최근 거래일 수정종가 × 발행주식수. KIS `hts_avls` 스냅샷 경로(및 전용 `inquire-price` 코드)는 폐기. 두 값은 사실상 동일하고 모든 OHLCV 필터가 "마지막 종가" 방식이라 일관.
+
+**거부한 대안**: ① 현재 스냅샷 유지 + 거짓 주석만 정직화 — 원(₩) 단위 정밀 시총은 구간 분류보다 look-ahead 편차가 커 "문서화하고 수용"이 부적절. ② 백테스트에서 `시가총액 범위` 차단(가드) — 과거 시총 합성이 실제 가능하므로 불필요한 기능 상실. ③ KIS 재무제표(대차대조표 자본금)로 분기별 발행주식수 역산 — ①보다 정확하나 분기 granularity + 우선주/액면가 근사 + KIS 신규 엔드포인트라 작업량 대비 이득 작음. ④ KRX/pykrx 외부 소스 재도입 — 본 ADR이 두 번 못 박은 anti-scraping 폐기를 역전(동일 신뢰성 취약성 복귀). (①~④는 사용자와 그릴링으로 합의해 "수정종가 × 현재 발행주식수" 채택.)
+
+**교훈**: 데이터소스가 *직접* 못 주는 값도 보유 primitive(수정주가 OHLCV + 마스터 발행주식수)의 합성으로 산출될 수 있다 — "데이터소스 능력 갭"으로 수용·문서화하기 전에 합성 가능성을 점검한다.

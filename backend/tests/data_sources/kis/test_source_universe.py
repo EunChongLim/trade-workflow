@@ -8,11 +8,11 @@ from swing_trader.data_sources.kis._master import MasterRow
 from swing_trader.data_sources.kis.source import KisDataSource
 
 _IDX = [
-    MasterRow("005930", "삼성전자", "KOSPI", "S", "large", date(1975, 6, 11)),
-    MasterRow("000660", "SK하이닉스", "KOSPI", "S", "large", date(1996, 12, 26)),
-    MasterRow("123450", "코스피기타", "KOSPI", "S", "small", date(2010, 1, 4)),
-    MasterRow("069500", "KODEX200", "KOSPI", "E", "", date(2002, 10, 14)),  # ETF — 유니버스 제외
-    MasterRow("035720", "카카오", "KOSDAQ", "S", "mid", date(2017, 7, 10)),
+    MasterRow("005930", "삼성전자", "KOSPI", "S", "large", date(1975, 6, 11), 5_846_278_000),
+    MasterRow("000660", "SK하이닉스", "KOSPI", "S", "large", date(1996, 12, 26), 712_702_000),
+    MasterRow("123450", "코스피기타", "KOSPI", "S", "small", date(2010, 1, 4), 50_000_000),
+    MasterRow("069500", "KODEX200", "KOSPI", "E", "", date(2002, 10, 14), None),  # ETF — 유니버스 제외
+    MasterRow("035720", "카카오", "KOSDAQ", "S", "mid", date(2017, 7, 10), 440_000_000),
 ]
 
 
@@ -56,6 +56,15 @@ def test_market_cap_size_from_master_excludes_unknown():
     }
     assert list(out.columns) == ["ticker", "cap_size"]
     assert len(ds.get_market_cap_size([])) == 0
+
+
+def test_listed_shares_from_master_excludes_none_and_unknown():
+    ds, _ = _ds()
+    out = ds.get_listed_shares(["005930", "069500", "ZZZZZZ"])
+    # 069500은 listed_shares=None(파싱 불가) → 제외, ZZZZZZ는 마스터 부재 → 제외
+    assert dict(zip(out["ticker"], out["listed_shares"])) == {"005930": 5_846_278_000}
+    assert list(out.columns) == ["ticker", "listed_shares"]
+    assert len(ds.get_listed_shares([])) == 0
 
 
 def test_master_loaded_once_per_instance():

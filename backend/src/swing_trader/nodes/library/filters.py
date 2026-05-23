@@ -328,10 +328,13 @@ class ScoreThresholdFilterNode(FilterNode):
 
 
 class MarketCapRangeFilterNode(FilterNode):
-    """기준일 시가총액이 [min_marketcap, max_marketcap] 범위 내인 종목을 통과시킨다.
+    """기준일(reference_time) 시가총액이 [min_marketcap, max_marketcap] 범위 내인
+    종목을 통과시킨다.
 
-    시가총액은 ``DataSource.get_market_cap``으로 조회. 시총 데이터가 없는 종목
-    (가령 신규 상장/거래정지)은 skip.
+    시가총액은 ``DataSource.get_market_cap``으로 조회 — 그 시점 기준 point-in-time
+    값이라 백테스트에서도 look-ahead가 없다(정확도 모델은 ``get_market_cap`` docstring·
+    ADR 0004 "추가 — 2026-05-22" 참조). 시총 데이터가 없는 종목(신규 상장 전·장기
+    거래정지)은 skip.
     """
 
     type_name = "market_cap_range_filter"
@@ -350,8 +353,6 @@ class MarketCapRangeFilterNode(FilterNode):
 
         today = context.now()
         market_cap = context.data_source.get_market_cap(tickers, reference_date=today)
-        # NOTE: market_cap의 reference_date도 ExecutionContext.now() 기준 — Backtest 모드의
-        # Look-ahead bias 방지 ([ADR 0001]).
         cap_lookup = dict(zip(market_cap["ticker"], market_cap["market_cap"]))
 
         passed: list[str] = []

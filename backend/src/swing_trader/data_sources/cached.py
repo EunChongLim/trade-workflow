@@ -4,7 +4,8 @@
 
 - OHLCV / investor: ``cache_dir/ohlcv/<ticker>.parquet`` 등 ticker별 누적 Parquet.
   요청 범위가 캐시 범위에 포함되면 hit, 아니면 base 호출 후 merge.
-- 메타 (ticker_names/market_cap/all_tickers): SQLite (이후 작업).
+- 메타(ticker_names/market_cap_size/listing_dates/listed_shares/all_tickers):
+  마스터 기반 0 KIS콜 passthrough. market_cap은 캐시된 get_ohlcv 기반 베이스 Template Method.
 - ``reference_date=None``(최신)은 캐시 hit 안 함 — 매일 변경될 수 있으므로.
 """
 
@@ -62,10 +63,8 @@ class CachedDataSource(DataSource):
 
     # ---- 일단 passthrough — 후속 단위에서 캐싱 추가 ----
 
-    def get_market_cap(
-        self, tickers: list[str], reference_date: date | None = None
-    ) -> pd.DataFrame:
-        return self._base.get_market_cap(tickers, reference_date)
+    def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
+        return self._base.get_listed_shares(tickers)
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_ticker_names(tickers)
