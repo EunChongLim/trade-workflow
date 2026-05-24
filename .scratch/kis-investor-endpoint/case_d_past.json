@@ -1,0 +1,8 @@
+{
+  "nodes": [
+    {"id": "src", "type": "custom_tickers_source", "params": {"tickers": ["005930"]}},
+    {"id": "f", "type": "foreign_net_buy_filter", "params": {"consecutive_days": 1, "min_amount": 0}}
+  ],
+  "edges": [{"source": "src", "target": "f"}],
+  "reference_time": "2025-06-01"
+}

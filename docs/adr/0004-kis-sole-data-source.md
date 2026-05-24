@@ -134,3 +134,23 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 **거부한 대안**: ① 현재 스냅샷 유지 + 거짓 주석만 정직화 — 원(₩) 단위 정밀 시총은 구간 분류보다 look-ahead 편차가 커 "문서화하고 수용"이 부적절. ② 백테스트에서 `시가총액 범위` 차단(가드) — 과거 시총 합성이 실제 가능하므로 불필요한 기능 상실. ③ KIS 재무제표(대차대조표 자본금)로 분기별 발행주식수 역산 — ①보다 정확하나 분기 granularity + 우선주/액면가 근사 + KIS 신규 엔드포인트라 작업량 대비 이득 작음. ④ KRX/pykrx 외부 소스 재도입 — 본 ADR이 두 번 못 박은 anti-scraping 폐기를 역전(동일 신뢰성 취약성 복귀). (①~④는 사용자와 그릴링으로 합의해 "수정종가 × 현재 발행주식수" 채택.)
 
 **교훈**: 데이터소스가 *직접* 못 주는 값도 보유 primitive(수정주가 OHLCV + 마스터 발행주식수)의 합성으로 산출될 수 있다 — "데이터소스 능력 갭"으로 수용·문서화하기 전에 합성 가능성을 점검한다.
+
+## 추가 — 2026-05-25: investor endpoint를 FHPTJ04160001로 교체 + 백만원→원 단위 변환
+
+**상태**: 본 ADR 본문 함의 *"`get_investor_net_buy`가 KIS `inquire-investor`로 동작하여 KRX 회원 인증 의존이 완전히 제거된다"* 의 endpoint 선택을 **대체(supersede)**한다 — `FHKST01010900 inquire-investor`에서 `FHPTJ04160001 investor-trade-by-stock-daily`로 교체. KIS 단독·자격증명 분리·KRX 회원 인증 의존 제거는 그대로 유효. 이슈: `.scratch/kis-investor-endpoint/issues/01-investor-endpoint-historical-fetch.md`.
+
+**근거 — 기존 endpoint는 과거 시점 조회 불가, 단위 미통일**:
+
+1. `FHKST01010900 inquire-investor`는 Request Query Parameter에 날짜가 없다. 스펙상 "tr_cont를 이용한 다음조회 불가 API"이며 라이브 호출 결과(005930, 2026-05-25) 호출 시점 기준 *최근 30영업일치(20260409~20260522)*만 반환. 따라서 backtest(과거 reference_time)에서 어댑터가 `start_s <= d <= end_s` string 비교로 필터링하면 *현재 시점* 범위뿐인 응답이 *과거* 윈도우와 매칭 0건 → 외국인/기관 필터를 쓰는 모든 backtest가 *항상 거래 0건*(라이브 가설 2번 백테스트로 실증; reference_time=2025-06-01 진단에서 KOSPI200·custom 005930 모두 0건 재현).
+2. KIS 응답 단위는 *백만원*이다(FHPTJ04160001 스펙 "단위 : 금액(백만원) 수량(주)" 명시; FHKST01010900은 스펙에 단위 미기재이나 동일 종목 동일자 응답값과 라이브 비교로 백만원 일치 확인 — 005930 20260522 `frgn_ntby_tr_pbmn=-1007516`은 -1조 75억원으로만 현실적). 어댑터는 받은 숫자를 그대로 저장하고, `_InvestorNetBuyFilterParams.min_amount` description은 "(원)"이라 표기 → default 100억원 가정이 실제론 100억 *백만원*=1경원 임계가 되어 어떤 종목도 통과 못 함. min=0 진단에선 표면화 안 됐을 뿐 의도 파괴.
+
+**새 결정**:
+
+1. **`_INVESTOR_TR`/`_INVESTOR_PATH`를 `FHPTJ04160001`/`/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily`로 교체.** 신 endpoint는 `FID_INPUT_DATE_1`(YYYYMMDD) 입력 — 입력일 기준 과거 30영업일치 일별 반환. backtest 과거 reference_time이 정상 동작. 신 endpoint 모의(mock) 미지원이나 본 ADR 본문 "Phase 1은 실전 데이터 키 전용" 결정과 정합하여 영향 없음.
+2. **30일 초과 lookback은 `FID_INPUT_DATE_1` 페이지네이션** — OHLCV `cur_end` 페이지 패턴과 동형. 첫 호출은 `FID_INPUT_DATE_1 = end`, 응답 가장 오래된 일자 `earliest` 받으면 다음 호출은 `FID_INPUT_DATE_1 = earliest - 1영업일`(달력일 -1로 근사, KIS가 영업일 정렬해 줌). 응답 가장 오래된 일자 ≤ `start_s`이거나 응답 행 수 < 30이면 종료. 응답 키는 `output2`(일별 배열) + `output1`(헤더, 미사용). 라이브 검증으로 `FID_INPUT_DATE_1` 입력만으로 과거 페이지 도달 확인하여 `tr_cont` 헤더 메커니즘은 미사용(`KisClient.get` 시그니처 변경 회피).
+3. **응답값을 백만원→원으로 변환** (× 1,000,000). 어댑터 출력 `foreign_net_buy`/`institution_net_buy` 컬럼은 원 단위로 통일 — 시가총액·거래대금 등 다른 도메인 값과 일관, 필터 default `min_amount=10_000_000_000`(100억원)도 의도대로 동작. 노드 description "(원)"은 그대로 유효.
+4. **`CachedDataSource._investor_dir`을 `investor` → `investor_v2`로 bump** (.mst 스키마 v2→v3 bump 선례 동형). 옛 디렉토리(`backend/.cache/investor/`)에는 옛 endpoint 응답(백만원 단위 미변환 + 옛 fetched 범위 메타)이 잔존해, bump 없이는 동일 ticker 동일 범위 호출이 *cache hit으로 옛 데이터 반환* → 새 endpoint/단위 변환이 라이브에서 무효화됨(라이브 검증 중 case C/D `/pipeline/run` 0건 발견으로 root cause 확정). 옛 디렉토리는 자연 잔존 후 사용자가 수동 정리(자동 삭제는 안전 마진 외).
+
+**거부한 대안**: ① 단일 호출 30일치만, 페이지네이션 보류 — backtest 기간이 30일을 넘으면 데이터 부족으로 종목이 조용히 false-negative 탈락이라 거부, MVP라도 backtest 정확성 우선. ② 백만원 단위 유지 + description "(백만원)" 재정의 — 다른 도메인(시총·거래대금) 원 단위와 비일관, 입력 직관 깨짐, 사용자도 명시 거부. ③ 옛 endpoint 유지하고 backtest에서 외국인 필터 차단 — KIS가 *직접 줄 수 있는* 데이터를 못 쓰게 막는 불필요한 기능 상실(2026-05-22 `get_market_cap` 합성 결정과 동일 정신, 능력 갭이 아니라 endpoint 미스매치). ④ 단위 변환 안 하고 default·docs를 일치 — *원 단위로 의도된* min_amount가 잘못된 임계로 누적되는 위험 잔존.
+
+**교훈**: 외부 API endpoint를 처음 도입할 때 *Request 파라미터에 시점/날짜 입력이 없으면 과거 조회 불가*다 (시점 가변성의 명시적 입력이 없으면 endpoint는 호출 시점 기준이라 봐야 함). 어댑터 함수 시그니처(`start`, `end`)와 endpoint 능력의 미스매치는 단위 테스트(fake) 시점엔 못 잡고 *과거 reference_time으로 backtest해야* 비로소 드러나는 클래스 버그. → 신규 KIS endpoint 도입 시 (a) 스펙 시트의 Request Query Parameter에 시점 입력이 있는지 확인, (b) 어댑터 첫 라이브 검증을 *과거 일자*로 한 번 더 한다.

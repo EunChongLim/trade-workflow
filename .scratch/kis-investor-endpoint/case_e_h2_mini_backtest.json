@@ -1,0 +1,34 @@
+{
+  "nodes": [
+    {"id": "src", "type": "all_market_source", "params": {"include_kosdaq": false}},
+    {"id": "size", "type": "market_cap_size_filter", "params": {"sizes": ["large"]}},
+    {"id": "gc", "type": "golden_cross_filter", "params": {"short": 5, "long": 20, "within_days": 3}},
+    {"id": "foreign", "type": "foreign_net_buy_filter", "params": {"consecutive_days": 3, "min_amount": 1000000000}},
+    {"id": "mom", "type": "momentum_score", "params": {"period": 20}},
+    {"id": "threshold", "type": "score_threshold_filter", "params": {"column": "score_momentum", "threshold": 50.0}},
+    {"id": "bt", "type": "trade", "params": {
+      "mode": "백테스트",
+      "start_date": "2026-05-01",
+      "end_date": "2026-05-22",
+      "max_positions": 5,
+      "entry_rule": "next_day_open",
+      "hold_days": 7,
+      "stop_loss_pct": 0.04,
+      "sort_by_column": "score_momentum",
+      "initial_capital": 1000000,
+      "interval": 1,
+      "compounding": true,
+      "tax_pct": 0.002,
+      "commission_pct": 0.00015
+    }}
+  ],
+  "edges": [
+    {"source": "src", "target": "size"},
+    {"source": "size", "target": "gc"},
+    {"source": "gc", "target": "foreign"},
+    {"source": "foreign", "target": "mom"},
+    {"source": "mom", "target": "threshold"},
+    {"source": "threshold", "target": "bt"}
+  ],
+  "reference_time": null
+}
