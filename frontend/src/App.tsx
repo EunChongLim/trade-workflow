@@ -923,6 +923,7 @@ export default function App() {
                 selectedId !== null &&
                 nodeStatus[selectedId] === "skipped"
               }
+              workspaceName={currentWorkspace?.name ?? null}
             />
           </ResultErrorBoundary>
         </div>

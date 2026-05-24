@@ -4,6 +4,30 @@
   padding: 12px;
 }
 
+.panelHeader {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid #e5e5e7;
+  background: #fafafa;
+}
+
+.downloadButton {
+  background: #f0f0f2;
+  border: 1px solid #d0d0d2;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #1a1a1a;
+  cursor: pointer;
+}
+
+.downloadButton:hover {
+  background: #e5e5e7;
+}
+
 .error {
   color: #ff3b30;
   background: #ffebee;
