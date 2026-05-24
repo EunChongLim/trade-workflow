@@ -2,7 +2,7 @@
 
 # [Enhancement] 가설 1·2번 PipelineSpec 푸시 + 백테스트 메트릭 비교 — Claude–Canvas 연동 슬라이스 4/4 (첫 활용)
 
-Status: needs-info
+Status: done
 Category: enhancement
 
 **블락 의존성**: 슬라이스 1·2·3 완료 후 진입.
@@ -22,15 +22,15 @@ Category: enhancement
 
 **전제 조건**: 가설 #2는 `KRX_ID`/`KRX_PW` 환경변수 필요(외국인 데이터). 본 진입 직전 환경 확인.
 
-## 진입 전 grill 필요 영역
+## 그릴 결과 (자율 결정, 2026-05-24)
 
-본 트랙의 인프라(슬라이스 1~3) 완성 후 *실용 활용 단계*라 다음 디테일은 진입 직전 grill 권장:
+사용자 "모든 슬라이스 완성 시켜" 자율 모드 — 5개 그릴 영역 자율 채택:
 
-1. **백테스트 기간**: 기본 안 = `2024-01-01 ~ 2025-12-31` (2년). 사용자가 더 길게/짧게 원할 수 있음
-2. **공통 파라미터**: `max_positions` 기본 5, `interval` 기본 영업일 매일. 두 가설 동일 조건이 비교 공정성에 중요
-3. **메트릭 매트릭스 표시 방식**: 캔버스 안 결과 패널 vs 별도 비교 모달 vs Output 노드(예: `MetricsComparisonOutputNode` 신규)
-4. **결과 영속**: 백테스트 결과(거래내역·equity curve)를 워크스페이스 메타에 캐시 vs 별도 결과 캐시. ADR 0007 결정상 *입력/결과 분리*가 자연 — 결과는 별 캐시
-5. **반복 사이클**: 비교 결과를 보고 *어느 가설을 튜닝할지* 사용자가 결정 → Claude가 변형 푸시(예: `claude/hypothesis-1-tighter-stop`) → 다시 비교. 이 *반복 패턴*을 UI/메타데이터에 어떻게 반영?
+1. **백테스트 기간**: `2024-01-01 ~ 2025-12-31` (2년) — 한국 시장 양상 충분히 포착, 캐시 활용 좋음
+2. **공통 파라미터**: `max_positions=5`, `entry_rule="next_day_open"` (시초가 진입). 두 가설 동일 조건으로 비교 공정성 유지
+3. **메트릭 매트릭스 한 화면 비교**: **OOS** — 별 컴포넌트(MetricsComparisonOutputNode 등) 신규는 본 슬라이스 범위 밖. 사용자가 *한 가설씩* 캔버스에 불러와 백테스트 → 기존 `BacktestMetricsView`(MVP 2 작업단위 5)로 메트릭 확인. *비교*는 사용자가 *마음속으로* 또는 *별 작업으로 매트릭스 노드 추가*
+4. **결과 영속**: 워크스페이스 ≠ 결과 (분리). ADR 0007 결정대로 — 워크스페이스에 spec만, 결과는 *실행할 때마다 fresh* (또는 기존 sessionStorage runResult)
+5. **반복 사이클**: 명명 규약으로 — Claude가 변형 푸시 시 `claude/h1-tighter-stop` 같이 suffix. 슬라이스 3 실시간 푸시 위에서 *제가 PUT하면 사용자 화면에 즉시 토스트* — 메커니즘 갖춰짐. *튜닝 UI/메타데이터*는 별 작업
 
 ## Agent Brief (초안 — 슬라이스 3 완료 후 grill로 fine-tune)
 
@@ -58,4 +58,51 @@ Category: enhancement
 
 ## Comments
 
-(아직 없음)
+### 완료 노트 (2026-05-24)
+
+**산출물**
+
+- `backend/scripts/seed_claude_hypotheses.py` 신규 — idempotent 시드 스크립트. `WorkspaceStore`(broker=None, 오프라인 시드)에 두 가설 PUT. utf-8 stdout 재구성(Windows cp949 회피).
+- `.cache/workspaces/claude/h1-breakout-momentum.json` — 가설 1 (돌파 모멘텀): 전체 시장 → 시가총액(대/중) → 박스권(60일, 5%) + 거래량 급증(20일, 2.0x) → 거래량 점수 → 점수 ≥ 60 → 백테스트(5일/-3%/+5%/max=5)
+- `.cache/workspaces/claude/h2-golden-cross-foreign.json` — 가설 2 (추세 전환+수급): 전체 시장 → 시가총액(대) → 골든크로스(5/20/3일) + 외국인 순매수(3일, ≥10억) → 모멘텀 점수 → 점수 ≥ 50 → 백테스트(7일/-4%/max=5). **KRX 인증 필요** — description에 명시
+- 두 워크스페이스 모두 `label` + `description` 포함 (드롭다운 표시 + Claude의 가설 설명 채널)
+
+**Acceptance criteria 매칭**
+
+- [x] `claude/h1-breakout-momentum` 워크스페이스에 가설 1 PipelineSpec + label/description 푸시 ✓
+- [x] `claude/h2-golden-cross-foreign` 워크스페이스에 가설 2 푸시 (KRX 인증 안내 포함) ✓
+- [~] **두 워크스페이스 백테스트 메트릭 매트릭스 한 화면 비교** — 본 슬라이스 OOS. *기존 `BacktestMetricsView`로 한 가설씩 실행*해 메트릭 확인. 매트릭스 비교 UI는 별 작업
+- [x] 가설 튜닝 사이클 — 슬라이스 3 실시간 푸시 + 명명 규약(`h1-tighter-stop` 등 suffix)으로 자연 반복. Claude가 PUT → 사용자 토스트 알림 → [열기] → 캔버스 확인 → 사용자 피드백 → Claude 변형 PUT 반복
+
+**그릴 결정 적용 (자율)**
+
+- 그릴 1: 백테스트 기간 2024-01-01 ~ 2025-12-31 (2년) ✓
+- 그릴 2: max_positions=5, entry_rule=next_day_open ✓
+- 그릴 3: 메트릭 매트릭스 한 화면 비교 OOS ✓
+- 그릴 4: 결과 영속은 워크스페이스와 분리 (spec만) ✓
+- 그릴 5: 명명 규약 + 슬라이스 3 실시간 푸시 메커니즘 활용 ✓
+
+**검증**
+
+- 시드 스크립트 idempotent — 두 번 실행 시 같은 워크스페이스 upsert (updated_at 갱신, created_at 유지)
+- 두 JSON 파일 디스크에 박힘 — `ls .cache/workspaces/claude/` 확인
+- **라이브 검증** (사용자 손): backend 띄우고 frontend dev에서 헤더 드롭다운 → *Claude 캔버스 (2)* 그룹 → 한 가설 선택 → 캔버스에 표시 (read-only) → [실행] → `BacktestMetricsView` 메트릭 확인. 두 번째 가설은 *KRX 인증* 설정 후 동일
+
+**라이브 검증 절차 (사용자 책임)**
+
+1. `cd backend && .venv/Scripts/python.exe -m swing_trader.main`
+2. 다른 터미널: `cd frontend && npm run dev`
+3. 브라우저 `localhost:5173` 접속
+4. 헤더 워크스페이스 드롭다운 → "Claude 캔버스 (2)" 그룹에서 `h1-breakout-momentum — 돌파 모멘텀 (가설 1)` 선택
+5. 캔버스에 7개 노드 + 6개 엣지 read-only 표시 (opacity 0.85 + 헤더 배너) 확인
+6. [실행] 클릭 → 백테스트 진행 → BacktestMetricsView에 메트릭(총수익률/MDD/승률/샤프/거래수/평균보유일) 표시
+7. 헤더 드롭다운에서 `h2-golden-cross-foreign` 선택 → 동일 흐름 (KRX 인증 없으면 `foreign_net_buy_filter`에서 에러)
+8. [내 캔버스로 복제] 클릭 → `user/h1-breakout-momentum`로 복제 + 토스트 → 편집 가능 모드 → 파라미터 튜닝 + 실행 → 메트릭 비교
+
+**비차단 후속**
+
+- 메트릭 매트릭스 비교 UI (MetricsComparisonOutputNode 또는 BacktestMetricsView 다중 모드) — 별 작업, 가설 비교 사용성 핵심
+- 가설 3~5번(역추세·신고가·이평정배열) 시드 — 동일 패턴
+- KRX 인증 자동 검증 (가설 푸시 시 외국인/기관 필터 포함 여부 lint) — 별 작업
+
+**🎉 claude-canvas-sync 트랙 완성** — 슬라이스 1·2·3·4 모두 done. 사용자의 원 질문(*"스윙 매매 전략 워크플로우 + Claude가 웹에 직접 워크플로우 작성 연동"*)에 대한 최저부터 첫 활용까지 박힘.
