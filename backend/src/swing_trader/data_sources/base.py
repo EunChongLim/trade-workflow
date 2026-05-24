@@ -122,3 +122,20 @@ class DataSource(ABC):
         """
         raise NotImplementedError
 
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        """KOSPI/KOSDAQ 등 *지수* 일별 OHLCV.
+
+        컬럼: ``date``, ``open``, ``high``, ``low``, ``close``, ``volume``.
+        ``ticker`` 컬럼 없음(지수는 단일). KIS 어댑터는 FHKUP03500100
+        ``inquire-daily-indexchartprice``를 호출하며 ``index_code``는 KIS
+        업종 코드(KOSPI=``"0001"``, KOSDAQ=``"1001"``). 시장 와이드 추세
+        필터(``MarketTrendFilterNode``)가 사용한다.
+
+        기본 구현은 ``NotImplementedError`` — ``get_listing_dates``와 동일한
+        trade-off로 abstractmethod 미지정. 시장 추세 필터를 쓰지 않는 mock은
+        override 불필요.
+        """
+        raise NotImplementedError
+

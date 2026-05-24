@@ -29,9 +29,17 @@ _INVESTOR_COLUMNS = [
 ]
 _OHLCV_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 _OHLCV_TR = "FHKST03010100"
-_INVESTOR_PATH = "/uapi/domestic-stock/v1/quotations/inquire-investor"
-_INVESTOR_TR = "FHKST01010900"
-_PAGE_MAX = 100
+# ADR 0004 "추가 — 2026-05-25": investor endpoint를 과거 조회 가능한 FHPTJ04160001로
+# 교체 (FHKST01010900은 호출 시점 기준 최근 30영업일치만 반환해 backtest 불가).
+_INVESTOR_PATH = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
+_INVESTOR_TR = "FHPTJ04160001"
+_INVESTOR_PAGE_MAX = 30  # FHPTJ04160001 응답 페이지 최대 30영업일
+_OHLCV_PAGE_MAX = 100
+# 지수 OHLCV — Sheet 71 (FHKUP03500100). 모의/실전 둘 다 지원.
+_INDEX_OHLCV_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+_INDEX_OHLCV_TR = "FHKUP03500100"
+_INDEX_OHLCV_PAGE_MAX = 50
+_INDEX_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 # 영업일 유도용 기준종목 (ADR 0004): 광범위 프록시.
 # KODEX 200 ETF는 상장(2002-10-14) 이후만 커버 → 그 이전 범위는 장수명
@@ -203,7 +211,60 @@ class KisDataSource(DataSource):
                     int(_f(r.get("acml_vol"))),
                 )
             earliest = min(r["stck_bsop_date"] for r in out2)
-            if len(out2) < _PAGE_MAX or earliest <= start_s:
+            if len(out2) < _OHLCV_PAGE_MAX or earliest <= start_s:
+                break
+            cur_end = (
+                date(int(earliest[:4]), int(earliest[4:6]), int(earliest[6:8]))
+                - timedelta(days=1)
+            )
+        return acc
+
+    # ---- 지수 OHLCV ----
+
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        query = f"get_index_ohlcv(index_code={index_code}, start={start}, end={end})"
+        try:
+            acc = self._fetch_index_ohlcv_paged(index_code, start, end)
+        except DataSourceError:
+            raise
+        except Exception as e:
+            raise DataSourceError(source="kis", query=query, cause=e) from e
+        return _normalize_index_ohlcv(acc)
+
+    def _fetch_index_ohlcv_paged(
+        self, index_code: str, start: date, end: date
+    ) -> dict[str, tuple[float, float, float, float, int]]:
+        acc: dict[str, tuple[float, float, float, float, int]] = {}
+        cur_end = end
+        start_s = _ymd(start)
+        while cur_end >= start:
+            body = self._c.get(
+                _INDEX_OHLCV_PATH,
+                _INDEX_OHLCV_TR,
+                {
+                    "FID_COND_MRKT_DIV_CODE": "U",  # 업종
+                    "FID_INPUT_ISCD": index_code,
+                    "FID_INPUT_DATE_1": start_s,
+                    "FID_INPUT_DATE_2": _ymd(cur_end),
+                    "FID_PERIOD_DIV_CODE": "D",
+                },
+            )
+            out2 = [r for r in (body.get("output2") or []) if r.get("stck_bsop_date")]
+            if not out2:
+                break
+            for r in out2:
+                d = r["stck_bsop_date"]
+                acc[d] = (
+                    _f(r.get("bstp_nmix_oprc")),
+                    _f(r.get("bstp_nmix_hgpr")),
+                    _f(r.get("bstp_nmix_lwpr")),
+                    _f(r.get("bstp_nmix_prpr")),
+                    int(_f(r.get("acml_vol"))),
+                )
+            earliest = min(r["stck_bsop_date"] for r in out2)
+            if len(out2) < _INDEX_OHLCV_PAGE_MAX or earliest <= start_s:
                 break
             cur_end = (
                 date(int(earliest[:4]), int(earliest[4:6]), int(earliest[6:8]))
@@ -222,17 +283,13 @@ class KisDataSource(DataSource):
             f"get_investor_net_buy(tickers=[{len(tickers)} items], "
             f"start={start}, end={end})"
         )
-        s, e = _ymd(start), _ymd(end)
+        s = _ymd(start)
         total = len(tickers)
         frames: list[pd.DataFrame] = []
         for i, ticker in enumerate(tickers, 1):
             report_progress(i, total, label="수급")  # 상단(try 밖) — 중지 우선
             try:
-                body = self._c.get(
-                    _INVESTOR_PATH,
-                    _INVESTOR_TR,
-                    {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": ticker},
-                )
+                acc = self._fetch_investor_paged(ticker, start, end, s)
             except PipelineCancelledError:
                 raise
             except DataSourceError:
@@ -241,21 +298,61 @@ class KisDataSource(DataSource):
             except Exception as ex:
                 raise_if_cancelled()
                 raise DataSourceError(source="kis", query=query, cause=ex) from ex
-            rows = [
-                {
-                    "ticker": ticker,
-                    "date": pd.Timestamp(d),
-                    "foreign_net_buy": int(_f(r.get("frgn_ntby_tr_pbmn"))),
-                    "institution_net_buy": int(_f(r.get("orgn_ntby_tr_pbmn"))),
-                }
-                for r in (body.get("output") or [])
-                if (d := r.get("stck_bsop_date")) and s <= d <= e
-            ]
-            if rows:
+            if acc:
+                # ADR 0004 결정 3: 백만원 → 원 단위 변환 (× 1,000,000)
+                rows = [
+                    {
+                        "ticker": ticker,
+                        "date": pd.Timestamp(d),
+                        "foreign_net_buy": int(_f(f)) * 1_000_000,
+                        "institution_net_buy": int(_f(o)) * 1_000_000,
+                    }
+                    for d, (f, o) in sorted(acc.items())
+                ]
                 frames.append(pd.DataFrame(rows, columns=_INVESTOR_COLUMNS))
         if not frames:
             return pd.DataFrame(columns=_INVESTOR_COLUMNS)
         return pd.concat(frames, ignore_index=True)
+
+    def _fetch_investor_paged(
+        self, ticker: str, start: date, end: date, start_s: str
+    ) -> dict[str, tuple[str, str]]:
+        # OHLCV `_fetch_ohlcv_paged`와 동형 — FID_INPUT_DATE_1을 줄여가며 페이지.
+        # 응답 가장 오래된 일자 ≤ start_s 또는 행<30이면 종료. (ADR 0004 결정 2)
+        acc: dict[str, tuple[str, str]] = {}
+        cur_end = end
+        while cur_end >= start:
+            raise_if_cancelled()
+            body = self._c.get(
+                _INVESTOR_PATH,
+                _INVESTOR_TR,
+                {
+                    "FID_COND_MRKT_DIV_CODE": "J",
+                    "FID_INPUT_ISCD": ticker,
+                    "FID_INPUT_DATE_1": _ymd(cur_end),
+                    "FID_ORG_ADJ_PRC": "",
+                    "FID_ETC_CLS_CODE": "1",
+                },
+            )
+            out2 = [r for r in (body.get("output2") or []) if r.get("stck_bsop_date")]
+            if not out2:
+                break
+            for r in out2:
+                d = r["stck_bsop_date"]
+                if d < start_s:
+                    continue
+                acc[d] = (
+                    r.get("frgn_ntby_tr_pbmn", "0"),
+                    r.get("orgn_ntby_tr_pbmn", "0"),
+                )
+            earliest = min(r["stck_bsop_date"] for r in out2)
+            if len(out2) < _INVESTOR_PAGE_MAX or earliest <= start_s:
+                break
+            cur_end = (
+                date(int(earliest[:4]), int(earliest[4:6]), int(earliest[6:8]))
+                - timedelta(days=1)
+            )
+        return acc
 
     def get_business_days(self, start: date, end: date) -> list[date]:
         cached = self._read_bdays_cache()
@@ -405,3 +502,24 @@ def _normalize_ohlcv(
             }
         )
     return pd.DataFrame(rows, columns=_OHLCV_COLUMNS)
+
+
+def _normalize_index_ohlcv(
+    acc: dict[str, tuple[float, float, float, float, int]],
+) -> pd.DataFrame:
+    if not acc:
+        return pd.DataFrame(columns=_INDEX_COLUMNS)
+    rows = []
+    for d in sorted(acc):
+        o, h, lo, c, v = acc[d]
+        rows.append(
+            {
+                "date": pd.Timestamp(d),
+                "open": o,
+                "high": h,
+                "low": lo,
+                "close": c,
+                "volume": v,
+            }
+        )
+    return pd.DataFrame(rows, columns=_INDEX_COLUMNS)

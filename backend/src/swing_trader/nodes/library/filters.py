@@ -106,6 +106,64 @@ class VolumeSurgeFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
+class MarketTrendFilterParams(ParamsBase):
+    index: Literal["KOSPI", "KOSDAQ"] = Field(
+        default="KOSPI", description="추세 판단 기준 지수"
+    )
+    ma_period: int = Field(default=50, ge=2, description="직전 N영업일 이동평균 기간")
+    direction: Literal["above", "below"] = Field(
+        default="above",
+        description="기준일 지수 close가 MA *위*(above)/*아래*(below)일 때 입력 통과",
+    )
+
+
+_INDEX_LABEL_TO_KIS_CODE = {"KOSPI": "0001", "KOSDAQ": "1001"}
+
+
+class MarketTrendFilterNode(FilterNode):
+    """*시장 와이드* 추세 조건이 충족되면 입력을 그대로 통과, 아니면 전부 차단.
+
+    KOSPI/KOSDAQ 지수의 기준일 close와 직전 ``ma_period``영업일 close 평균을
+    비교한다. 종목 단위 분기 없음 — 시장 전체 진입을 막거나 여는 게이트.
+    *시장 함정*(2024 강세장에서 진입 시그널 0건) 해소가 동기 (가설 1·3 분석).
+    """
+
+    type_name = "market_trend_filter"
+    display_name = "시장 추세"
+    Params = MarketTrendFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        if len(df) == 0:
+            return df.iloc[0:0].copy()
+
+        index_code = _INDEX_LABEL_TO_KIS_CODE[self.params.index]
+        today = context.now()
+        # ma_period영업일 보장: 주말·공휴일 여유로 calendar 기준 2배 + buffer
+        lookback_days = self.params.ma_period * 2 + 14
+        start = today - timedelta(days=lookback_days)
+        idx = context.data_source.get_index_ohlcv(index_code, start, today)
+
+        if len(idx) < self.params.ma_period + 1:
+            # 데이터 부족 — 안전 기본값: 차단 (의심스러운 신호로 진입 금지)
+            return df.iloc[0:0].copy()
+
+        idx = idx.sort_values("date")
+        current_close = float(idx.iloc[-1]["close"])
+        prior = idx.iloc[-(self.params.ma_period + 1) : -1]
+        ma = float(prior["close"].mean())
+
+        if self.params.direction == "above":
+            passes = current_close > ma
+        else:
+            passes = current_close < ma
+
+        return df.copy() if passes else df.iloc[0:0].copy()
+
+
 class _InvestorNetBuyFilterParams(ParamsBase):
     consecutive_days: int = Field(default=3, ge=1, description="기준일 포함 직전 N일 연속 순매수")
     min_amount: int = Field(default=0, ge=0, description="일별 최소 순매수 금액 (원)")

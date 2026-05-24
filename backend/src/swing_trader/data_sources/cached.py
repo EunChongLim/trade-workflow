@@ -22,6 +22,7 @@ from .base import DataSource
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
+_INDEX_OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 
 class CachedDataSource(DataSource):
@@ -36,8 +37,15 @@ class CachedDataSource(DataSource):
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._ohlcv_dir = self._cache_dir / "ohlcv"
         self._ohlcv_dir.mkdir(parents=True, exist_ok=True)
-        self._investor_dir = self._cache_dir / "investor"
+        # ADR 0004 "추가 — 2026-05-25": investor endpoint 교체(FHKST01010900→
+        # FHPTJ04160001) + 백만원→원 단위 변환에 따른 cache 무효화. 옛 디렉토리
+        # `.cache/investor/`(백만원 단위 + 옛 endpoint 응답)는 자연 잔존하지만
+        # 미사용. .mst 스키마 bump 선례(ADR 재개정) 동형.
+        self._investor_dir = self._cache_dir / "investor_v2"
         self._investor_dir.mkdir(parents=True, exist_ok=True)
+        # 지수 OHLCV 캐시 — index_code별 단일 long parquet
+        self._index_ohlcv_dir = self._cache_dir / "index_ohlcv"
+        self._index_ohlcv_dir.mkdir(parents=True, exist_ok=True)
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         return self._fetch_timeseries_with_cache(
@@ -83,6 +91,22 @@ class CachedDataSource(DataSource):
     def get_business_days(self, start: date, end: date) -> list[date]:
         # 영업일 캘린더는 작아서 별도 디스크 캐시 불필요 — base의 메모리 캐시 위임
         return self._base.get_business_days(start, end)
+
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        path = self._index_ohlcv_dir / f"{index_code}.parquet"
+        with self._io_lock:
+            cached = self._read_index_cache_slice(path, start, end)
+        if cached is not None:
+            return cached
+        new_data = self._base.get_index_ohlcv(index_code, start, end)
+        if len(new_data) > 0:
+            new_data = new_data.copy()
+            new_data["date"] = pd.to_datetime(new_data["date"])
+        with self._io_lock:
+            self._merge_index_into_cache(path, new_data, start, end)
+        return new_data
 
     # ---- 내부 ----
 
@@ -188,6 +212,45 @@ class CachedDataSource(DataSource):
         elif len(new_data) > 0:
             new_data.to_parquet(path, index=False)
         # 데이터가 비어도 fetched 범위는 메타에 기록 (재호출 방지)
+        cls._write_meta(path, fetched_start, fetched_end)
+
+    @classmethod
+    def _read_index_cache_slice(
+        cls, path: Path, start: date, end: date
+    ) -> pd.DataFrame | None:
+        """``_read_cache_slice``의 index 전용 변형 — ticker 컬럼 없음."""
+        meta = cls._read_meta(path)
+        if meta is None:
+            return None
+        if meta["fetched_start"] > start or meta["fetched_end"] < end:
+            return None
+        if not path.exists():
+            return pd.DataFrame(columns=_INDEX_OHLCV_COLUMNS)
+        df = pd.read_parquet(path)
+        if len(df) == 0:
+            return df
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].copy()
+
+    @classmethod
+    def _merge_index_into_cache(
+        cls,
+        path: Path,
+        new_data: pd.DataFrame,
+        fetched_start: date,
+        fetched_end: date,
+    ) -> None:
+        if path.exists() and len(new_data) > 0:
+            existing = pd.read_parquet(path)
+            existing["date"] = pd.to_datetime(existing["date"])
+            combined = pd.concat([existing, new_data], ignore_index=True)
+            combined = combined.drop_duplicates(
+                subset=["date"], keep="last"
+            ).sort_values("date")
+            combined.to_parquet(path, index=False)
+        elif len(new_data) > 0:
+            new_data.to_parquet(path, index=False)
         cls._write_meta(path, fetched_start, fetched_end)
 
     @staticmethod

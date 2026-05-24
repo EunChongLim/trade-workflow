@@ -25,6 +25,7 @@ class _CountingDataSource(DataSource):
         ticker_names: pd.DataFrame | None = None,
         all_tickers: pd.DataFrame | None = None,
         business_days: list[date] | None = None,
+        index_ohlcv: dict[str, pd.DataFrame] | None = None,
     ):
         self._ohlcv = ohlcv
         self._investor = investor
@@ -32,6 +33,7 @@ class _CountingDataSource(DataSource):
         self._ticker_names = ticker_names
         self._all_tickers = all_tickers
         self._business_days = business_days
+        self._index_ohlcv = index_ohlcv
         self.calls: list[tuple] = []
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
@@ -91,6 +93,19 @@ class _CountingDataSource(DataSource):
         if self._business_days is None:
             raise NotImplementedError
         return [d for d in self._business_days if start <= d <= end]
+
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        self.calls.append(("get_index_ohlcv", index_code, start, end))
+        if self._index_ohlcv is None or index_code not in self._index_ohlcv:
+            return pd.DataFrame(
+                columns=["date", "open", "high", "low", "close", "volume"]
+            )
+        df = self._index_ohlcv[index_code].copy()
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].copy()
 
 
 def _make_ohlcv(ticker: str, dates: list[str]) -> pd.DataFrame:
@@ -233,6 +248,89 @@ def test_empty_response_is_still_cached(tmp_path: Path):
 
     base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
     assert len(base_calls) == 1
+
+
+def _make_index_ohlcv(dates: list[str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp(d),
+                "open": 2500.0,
+                "high": 2520.0,
+                "low": 2480.0,
+                "close": 2510.0,
+                "volume": 100000,
+            }
+            for d in dates
+        ]
+    )
+
+
+def test_index_ohlcv_caches_repeated_call_with_same_range(tmp_path: Path):
+    base = _CountingDataSource(
+        index_ohlcv={"0001": _make_index_ohlcv(["2025-01-02", "2025-01-03"])}
+    )
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    df1 = cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 10))
+    df2 = cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 10))
+
+    base_calls = [c for c in base.calls if c[0] == "get_index_ohlcv"]
+    assert len(base_calls) == 1
+    assert len(df1) == 2
+    assert len(df2) == 2
+    assert list(df1.columns) == ["date", "open", "high", "low", "close", "volume"]
+
+
+def test_index_ohlcv_hits_cache_for_narrower_range(tmp_path: Path):
+    base = _CountingDataSource(
+        index_ohlcv={
+            "0001": _make_index_ohlcv(["2025-01-02", "2025-01-03", "2025-01-06"])
+        }
+    )
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 10))
+    df2 = cached.get_index_ohlcv("0001", date(2025, 1, 3), date(2025, 1, 6))
+
+    base_calls = [c for c in base.calls if c[0] == "get_index_ohlcv"]
+    assert len(base_calls) == 1
+    assert len(df2) == 2  # 2025-01-03, 2025-01-06만 슬라이스
+
+
+def test_index_ohlcv_misses_cache_for_wider_range(tmp_path: Path):
+    base = _CountingDataSource(
+        index_ohlcv={
+            "0001": _make_index_ohlcv(["2025-01-02", "2025-01-15"])
+        }
+    )
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 10))
+    cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 20))
+
+    base_calls = [c for c in base.calls if c[0] == "get_index_ohlcv"]
+    assert len(base_calls) == 2
+
+
+def test_index_ohlcv_caches_per_index_code_independently(tmp_path: Path):
+    # KOSPI 캐시 후 KOSDAQ 요청 → KOSDAQ만 base 호출
+    base = _CountingDataSource(
+        index_ohlcv={
+            "0001": _make_index_ohlcv(["2025-01-02"]),
+            "1001": _make_index_ohlcv(["2025-01-02"]),
+        }
+    )
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_index_ohlcv("0001", date(2025, 1, 1), date(2025, 1, 5))
+    base.calls.clear()
+
+    cached.get_index_ohlcv("1001", date(2025, 1, 1), date(2025, 1, 5))
+
+    base_calls = [c for c in base.calls if c[0] == "get_index_ohlcv"]
+    assert len(base_calls) == 1
+    assert base_calls[0][1] == "1001"
 
 
 def test_get_business_days_passthrough(tmp_path: Path):

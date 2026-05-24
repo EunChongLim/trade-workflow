@@ -43,6 +43,7 @@ swing-trader의 노드 라이브러리 초기 세트. 그릴링과 [ADR](adr/) �
 | **박스권 돌파** | 0 | 직전 N일 박스권을 X% 이상 돌파한 종목 | `box_period`, `breakout_pct` |
 | **이평선 정배열** | 1 | 단기 > 중기 > 장기 이평선 정렬된 종목 | `short`, `mid`, `long` |
 | **N일 신고가** | 1 | 직전 N일 신고가 또는 신고가 대비 X% 이내 | `period`, `tolerance_pct` |
+| **시장 추세** | 1 | KOSPI/KOSDAQ 지수 close가 직전 N영업일 MA 위/아래일 때 입력 통과 (시장 와이드 게이트) | `index`, `ma_period`, `direction` |
 | 골든크로스 | 후반 | 단기 이평선이 장기 이평선 상향 돌파 직후 | `short`, `long`, `within_days` |
 
 ### 거래량/수급
