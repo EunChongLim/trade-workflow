@@ -2,7 +2,7 @@
 
 # [Enhancement] 프론트 워크스페이스 import 토글 + `claude/*` read-only — Claude–Canvas 연동 슬라이스 2/4
 
-Status: needs-info
+Status: done
 Category: enhancement
 
 **블락 의존성**: 슬라이스 1 ([01-backend-workspaces-storage-api.md](01-backend-workspaces-storage-api.md)) 완료 후 진입. 슬라이스 1 구현에서 발견된 사항(예: 응답 페이로드 fine-tune, 에러 시그널 형식)이 본 슬라이스 디자인에 영향 가능.
@@ -13,36 +13,127 @@ Category: enhancement
 
 슬라이스 1이 완성된 워크스페이스 저장소 API 위에, 사용자가 헤더 드롭다운에서 워크스페이스를 *불러와* 캔버스로 띄울 수 있게 한다. `claude/*` 워크스페이스는 *읽기 전용으로 렌더링*되고 *"내 캔버스로 복제(`user/<name>-from-claude`)"* 액션만 제공한다 — `claude/*`의 *Claude가 푸시한 진실* 의미를 보존하고 슬라이스 3 실시간 푸시 충돌을 자연 회피.
 
-## 진입 전 grill 필요 영역
+## 진입 전 grill 결과 (2026-05-24)
 
-본 ADR이 모든 결정의 권위지만, 슬라이스 1 결과 + UI 디테일은 진입 직전 grill 한 사이클 권장:
+기존 프론트 코드 점검 발견:
+- `draft-canvas.ts` 이미 작동 — localStorage `swing-trader.draftCanvas` 익명 1개 드래프트 자동저장 (400ms 디바운스). *워크스페이스 = 명명된 영속*과 직교
+- `buildPipelineSpec(nodes, edges)` 재활용 가능 (저장 경로). *반대 변환* (PipelineSpec → nodes/edges)은 *불러오기* 위해 신규 필요
+- `runResult` sessionStorage 결과 캐시 — 워크스페이스 불러올 때 *stale*하므로 자동 비움
 
-1. **드롭다운 UI 구조**: `user/* | claude/*` 두 그룹 vs 평탄 리스트 + filter chip. 헤더 공간·시각적 구분
-2. **불러오기 후 캔버스 동기화 정책**: 현재 캔버스가 dirty(편집 중) 상태일 때 — 모달 confirm? 자동 폐기? 두 캔버스 비교?
-3. **read-only 시각 표현**: 노드/엣지 흐림 처리 vs 별도 배지 vs 캔버스 헤더 배너
-4. **"내 캔버스로 복제" 액션 위치**: 헤더 버튼 vs 캔버스 우상단 토글 vs 노드 우클릭 메뉴
-5. **이름 자동 제안**: `claude/h1` → `user/h1-from-claude` 자동? 사용자 입력? 충돌 회피 규칙
+**그릴 1 결과 (드롭다운 UI + 드래프트 관계)**: 두 그룹 (`내 캔버스 user/...` / `Claude 캔버스 claude/...`) + 상단 현재 워크스페이스 라벨. 드래프트는 *익명 1개 유지* (기존 패턴 보존) — 워크스페이스와 직교, 사용자 *"내 캔버스로 저장"* 액션이 드래프트 → `user/<name>` 워크스페이스화 트리거.
 
-## Agent Brief (초안 — 슬라이스 1 완료 후 grill로 fine-tune)
+**그릴 2 결과 (dirty 정책 + 결과 캐시)**: 워크스페이스 불러올 때 — 드래프트 빈 캔버스면 즉시 로드, 드래프트 노드 ≥1개면 2-옵션 modal confirm `[폐기하고 불러오기 / 취소]`. *3-옵션 "저장 후 진행"은 거부* — 저장 의도면 *사전 명시*가 명확. `runResult` sessionStorage 결과 캐시는 *항상 자동 비움* (이전 캔버스 결과는 stale, 오해 방지). 사용자가 드래프트 보존 원하면 *불러오기 전*에 헤더 *"내 캔버스로 저장"* 액션으로 미리 워크스페이스화.
+
+**그릴 3 결과 (read-only 시각 표현)**: `claude/*` 워크스페이스가 캔버스에 띄워졌을 때 풀 패키지 — (a) 노드/엣지 opacity 0.85 약한 흐림, (b) 캔버스 헤더 배너 *"Claude 워크스페이스 (read-only)"* + in-line [내 캔버스로 복제] 액션 버튼, (c) React Flow 편집 props 비활성(`nodesDraggable={false}`, `nodesConnectable={false}`, 파라미터 폼 disabled, Delete/Backspace 무효). **실행은 여전히 허용** — 결과 확인이 협업 채널의 큰 가치. 노드 상태 색(running/done/error)은 0.85 흐림 위에 보임.
+
+**그릴 4 결과 (복제 이름 자동 제안)**: 헤더 배너 in-line [내 캔버스로 복제] 클릭 시 — 새 워크스페이스 이름은 **동일 이름** (`claude/h1` → `user/h1`), `user/h1` 충돌 시 **자동 suffix** (`user/h1-2`, `user/h1-3`...). prompt 모달 없음 — 마찰 0. 복제 직후 토스트 *"`user/h1-2`로 복제했습니다 [열기]"* — *어디로 갔는지* 명시 + 즉시 열기 액션. *rename 액션은 본 슬라이스 범위 외* (별 작업).
+
+## 권위 출처 정리
+
+본 슬라이스 모든 디자인 결정의 권위는:
+- **상위 협업 모델**: [ADR 0007](../../../docs/adr/0007-claude-canvas-workspace-sync.md) 결정 4번(`claude/*` UI read-only + 사본 강제)
+- **본 슬라이스 UX 정책 세부**: 본 이슈의 위 그릴 1~4 결과 절
+
+ADR 0007은 *큰 결정*만 박고, *프론트 UX 세부 정책*은 본 이슈가 권위. 새 ADR 0008 작성 불요 — UX 정책은 *비교적 역전 가능*, ADR 3조건(hard to reverse / surprising / real trade-off) 중 1번 약함.
+
+## Agent Brief
 
 **Category:** enhancement
 
-**Summary:** 프론트 헤더에 워크스페이스 드롭다운 + 불러오기 버튼 추가. 캔버스 상태↔PipelineSpec 컨버터(기존 실행 경로에서 이미 작동 — 재활용) 연결. `claude/*` 워크스페이스는 read-only로 렌더링 + "내 캔버스로 복제" 액션만 노출.
+**Summary:** 프론트 헤더에 워크스페이스 드롭다운(두 그룹 `user/*` / `claude/*` + 상단 현재 라벨) + [내 캔버스로 저장] / [불러오기] 액션. `claude/*` 워크스페이스는 read-only로 렌더링(흐림 + 헤더 배너 + 편집 props 비활성) + 헤더 배너 in-line [내 캔버스로 복제] 액션. 캔버스 상태 ↔ PipelineSpec 컨버터는 기존 `buildPipelineSpec`(저장) 재활용 + *역변환*(`PipelineSpec → nodes/edges`) 신규.
 
-**Key interfaces (잠정):**
+**Current behavior:**
 
-- `frontend/src/api/workspaces.ts` 신규 — REST 클라이언트(`listWorkspaces`/`getWorkspace`/`putWorkspace`/`deleteWorkspace`)
-- `frontend/src/components/Header/WorkspaceMenu.tsx` 신규 — 드롭다운(`user/*`/`claude/*` 그룹) + 불러오기 + 저장 액션
-- `frontend/src/canvas/PipelineCanvasHandle` 확장 — `loadFromPipelineSpec(spec, opts: {readOnly: boolean})` 메서드
-- React Flow 노드 readOnly 모드 — `nodesDraggable={false}`, `nodesConnectable={false}`, 파라미터 폼 비활성화 + visual hint
-- 사용자 캔버스 dirty 상태 트래킹 — 불러오기 시 confirm
+- 캔버스는 익명 단일 드래프트만 (localStorage `swing-trader.draftCanvas`, 400ms 디바운스 자동저장)
+- 명명된 워크스페이스 개념·UI 없음 — Claude가 PipelineSpec을 만들어도 사용자가 손으로 다시 짜야 함
+- `runResult`는 sessionStorage 캐시 — 새로고침 후 복원
+
+**Desired behavior:**
+
+- 헤더에 워크스페이스 드롭다운 — 두 그룹 (`내 캔버스 (user/...)` / `Claude 캔버스 (claude/...)`) + 상단에 *현재 보고 있는 워크스페이스 라벨* 또는 *"드래프트 (저장 안 됨)"*
+- [내 캔버스로 저장] 액션 — 현재 드래프트를 `user/<name>` 워크스페이스로 PUT (이름 입력 prompt)
+- 드롭다운 항목 클릭 시 *불러오기* — 드래프트 빈 캔버스면 즉시 로드, 노드 ≥1개면 2-옵션 modal confirm `[폐기하고 불러오기 / 취소]`. 결과 캐시(`runResult`)는 *항상 자동 비움* (stale)
+- `claude/*` 워크스페이스 로드 시 read-only 풀 패키지:
+  - 노드/엣지 opacity 0.85 흐림 + React Flow 편집 props 비활성(`nodesDraggable`/`nodesConnectable=false`, 파라미터 폼 disabled, Delete/Backspace 무효)
+  - 캔버스 헤더 배너 *"Claude 워크스페이스 (read-only)"* + in-line [내 캔버스로 복제] 액션 버튼
+  - **실행은 여전히 허용** — 노드 상태 색(running/done/error)은 흐림 위에 보임
+- [내 캔버스로 복제] 액션 — `claude/h1` → `user/h1` PUT (충돌 시 자동 suffix `user/h1-2`, `user/h1-3`...) + 토스트 *"`user/h1-2`로 복제했습니다 [열기]"*
+
+**Key interfaces:**
+
+- `frontend/src/api.ts` 또는 `frontend/src/workspaces-api.ts` 신규 — REST 클라이언트 (`listWorkspaces(prefix)` / `getWorkspace(ns, name)` / `putWorkspace(ns, name, body)` / `deleteWorkspace(ns, name)`)
+- `frontend/src/pipeline-spec.ts` 확장 — 역변환 `pipelineSpecToCanvas(spec): {nodes, edges}` 추가 (기존 `buildPipelineSpec`의 역). React Flow 노드 position을 자동 레이아웃(또는 grid 단순 배치)으로 산정. 그래프 위상은 spec.edges로부터.
+- `frontend/src/WorkspaceMenu.tsx` 신규 — 헤더 드롭다운 컴포넌트. 두 그룹 표시 + LIST 호출 (prefix별) + 액션 callbacks.
+- `frontend/src/App.tsx` 갱신 — 현재 워크스페이스 상태(`currentWorkspace: {namespace, name} | null`) + 헤더 드롭다운/액션 배선. 불러오기 시 `setNodes`/`setEdges` 갱신 + `runResult` clear. 드래프트 자동저장은 *read-only 모드에서는 stop* (편집 props 비활성이라 변경 0이지만 추가 가드).
+- `frontend/src/PipelineCanvas.tsx` 확장 — `readOnly: boolean` prop 추가. true면 React Flow 편집 props 비활성 + 컨테이너 opacity 0.85 + 헤더 배너 슬롯.
+- `frontend/src/ParameterPanel.tsx` 확장 — `readOnly: boolean` prop. true면 input/select disabled.
+- 단위 테스트 (vitest) — workspace API 클라이언트 / pipelineSpecToCanvas 역변환 / dirty modal 로직 / read-only state 전파.
+
+**Acceptance criteria:**
+
+- [ ] 헤더 워크스페이스 드롭다운 — 두 그룹 표시(`user/*` / `claude/*`) + 상단 현재 라벨 (드래프트면 *"드래프트 (저장 안 됨)"*)
+- [ ] [내 캔버스로 저장] — 이름 prompt 후 `PUT /workspaces/user/<name>` 호출 + 드롭다운 갱신
+- [ ] 드롭다운에서 user 항목 클릭 → 드래프트 빈 캔버스면 즉시 로드, 노드 ≥1개면 modal confirm
+- [ ] 드롭다운에서 claude 항목 클릭 → 동일 confirm 흐름 + 로드 후 read-only 모드 활성
+- [ ] read-only 모드 — opacity 0.85 + 편집 props 비활성 + 헤더 배너 + [내 캔버스로 복제] 버튼
+- [ ] [내 캔버스로 복제] — `user/<claude-name>` PUT (충돌 시 suffix `-2`/`-3`...) + 토스트
+- [ ] read-only 모드에서 실행은 허용 — 노드 상태 색 정상 표시
+- [ ] 워크스페이스 불러올 때 `runResult` sessionStorage clear
+- [ ] vitest 단위 테스트 green, `tsc -b --force` clean ([reference_tsc_incremental_cache](C:\Users\ecLim\.claude\projects\C--Users-ecLim-Desktop-ToyProject-swing-trader\memory\reference_tsc_incremental_cache.md) — stale `.tsbuildinfo` 우회), eslint 변경 파일 clean
 
 **Out of scope:**
 
 - WebSocket 실시간 푸시 — 슬라이스 3
-- 백엔드 워크스페이스 API — 슬라이스 1 (완료된 상태에서 활용만)
+- 백엔드 워크스페이스 API — 슬라이스 1 (완료)
 - 가설 1·2번 첫 활용 — 슬라이스 4
+- 워크스페이스 rename / 메타 편집 / 정렬 옵션 — 별 작업
+- 노드 position 자동 레이아웃 정밀화 — 단순 grid 배치로 시작, 정밀 dagre 등은 별 작업
+- Drag-and-drop 드롭다운 reorder — 별 작업
 
 ## Comments
 
-(아직 없음)
+### 완료 노트 (2026-05-24)
+
+**산출물**
+
+- `frontend/src/workspaces.ts` 신규 — `Workspace`/`WorkspaceMeta`/`WorkspaceUpsert`/`WorkspaceNamespace` 타입 + REST 클라이언트 4함수 (`listWorkspaces(prefix)`/`getWorkspace(ns,name)`/`putWorkspace(ns,name,body)`/`deleteWorkspace(ns,name)`) + `nextAvailableName(base, existingNames)` 순수 헬퍼 (복제 충돌 회피 — `h1` → `h1` / 충돌 시 `h1-2`/`h1-3`/...)
+- `frontend/src/workspaces.test.ts` 신규 — 8 vitest: `nextAvailableName` 4 (base/conflict/sequential/gap) + API 클라이언트 4 (각 라우트별 URL/method/body 검증, fetch mock)
+- `frontend/src/pipeline-spec.ts` 확장 — `pipelineSpecToCanvas(spec, library)` 역변환. NodeMeta로 type→label/category 조회, 위상정렬 longest-path 깊이 기반 자동 grid 배치 (X_BASE=80, DX=220, DY=120). 사이클 노드는 depth=0 fallback (DAG 가정).
+- `frontend/src/pipeline-spec.test.ts` 신규 — 3 vitest: 단일 노드 tracer bullet / 다중 노드 DAG depth 위치 / `buildPipelineSpec`↔`pipelineSpecToCanvas` round-trip invariant
+- `frontend/src/WorkspaceMenu.tsx` + `.module.css` 신규 — 헤더 드롭다운 컴포넌트. 두 `<optgroup>` (`내 캔버스 (N)` / `Claude 캔버스 (N)`) + 상단 *"드래프트 (저장 안 됨)"* 옵션. `[💾 저장]` 버튼 → 이름 prompt + 정규식 검증(`[a-zA-Z0-9_-]+`). LIST는 mount + `refreshKey` 변경 시 재호출.
+- `frontend/src/PipelineCanvas.tsx` — `readOnly?: boolean` prop 추가. true 시: opacity 0.85, `nodesDraggable=false`, `nodesConnectable=false`, `edgesReconnectable=false`, `deleteKeyCode=null`, drag-and-drop handler noop.
+- `frontend/src/ParameterPanel.tsx` — `readOnly?: boolean` prop. true 시 삭제 버튼 숨김 + `<fieldset disabled>`로 모든 form control 자동 비활성 (HTML 표준).
+- `frontend/src/App.tsx` — `currentWorkspace: WorkspaceRef | null` state + `isReadOnly = namespace === "claude"` 파생. 콜백 3개: `handleLoadWorkspace(ref)` (dirty `window.confirm` modal + `getWorkspace` + `setNodes/setEdges` + `runResult` clear) / `handleSaveDraft(name)` (`buildPipelineSpec` + `putWorkspace("user", name)` + `refreshKey++`) / `handleCloneFromClaude` (`listWorkspaces("user")` + `nextAvailableName` + PUT + `window.alert` 토스트). 드래프트 자동저장은 `currentWorkspace?.namespace === "claude"`면 skip. 헤더에 `<WorkspaceMenu>` 삽입 (기준일 좌측), 캔버스 main에 read-only 배너(absolute top:12 center) + [내 캔버스로 복제] in-line 액션.
+- `frontend/src/App.module.css` — `.readOnlyBanner` (warm yellow, absolute top-center, border-left accent) + `.readOnlyCloneButton` + `.canvas { position: relative }` (배너 absolute 컨테이너).
+
+**TDD 사이클 (vertical slice)**
+
+| # | 행동 | 결과 |
+|---|---|---|
+| 1 | `pipelineSpecToCanvas` 단일 노드 — library로 label/category 조회 | GREEN |
+| 2 | 다중 노드 DAG — 위상정렬 깊이로 upstream이 왼쪽 + `buildPipelineSpec` round-trip invariant | GREEN |
+| 3 | `nextAvailableName` 순수 — base / 충돌 / 연속 suffix / 빈 자리 fill | GREEN |
+| 4 | API 클라이언트 4 라우트 — fetch mock으로 URL/method/body 검증 | GREEN |
+| UI 코드 | PipelineCanvas/ParameterPanel readOnly prop + WorkspaceMenu 신규 + App.tsx 배선 | 단위 테스트 X (React Flow는 jsdom 측정 한계 — 라이브 검증 책임) |
+
+**검증**
+
+- `vitest run`: **40 passed** (기존 29 + 신규 11 워크스페이스 테스트). 회귀 0.
+- `tsc -b --force`: **clean** (stale `.tsbuildinfo` 우회).
+- `eslint` 변경 파일: **clean**.
+- `npm run build` (tsc + vite prod): **OK** — 563KB chunk warning은 기존 부채 (React Flow + lightweight-charts).
+
+**그릴링 결정 적용 (slice 2)**
+
+- 그릴 1 (드롭다운 + 드래프트 관계): 두 그룹 `<optgroup>` + 상단 *"드래프트 (저장 안 됨)"* + 드래프트 독립 유지 ✓
+- 그릴 2 (dirty + 결과 캐시): `nodes.length > 0` 시 `window.confirm` + `setRunResult(null)` ✓
+- 그릴 3 (read-only 풀 패키지): opacity 0.85 + 헤더 배너 + 편집 props 비활성 ✓
+- 그릴 4 (이름 자동 제안): 동일 이름 + `nextAvailableName` suffix + `window.alert` 토스트 ✓
+
+**비차단 후속**
+
+- **라이브 검증** — `cd backend && python -m swing_trader.main` + `cd frontend && npm run dev` 띄워 브라우저에서 손으로 PUT(저장)/GET(불러오기)/clone 동작 확인. 본 자동화 단위 + build 통과로 *코드 정합성*은 박혔으나 *시각 정확성*은 사용자 손 영역
+- 토스트 — `window.alert` → 정식 toast 컴포넌트 (UX 개선, 별 작업)
+- 노드 자동 레이아웃 — 단순 grid → dagre 등 정밀화 (별 작업)
+- 워크스페이스 rename / delete 액션 UI (별 작업)
+- 슬라이스 3 (`/ws/workspaces` 실시간 푸시) 진입 가능 — 본 슬라이스 결과 기반

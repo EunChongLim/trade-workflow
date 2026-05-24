@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+
+import { buildPipelineSpec, pipelineSpecToCanvas } from "./pipeline-spec";
+import type { NodeMeta, PipelineSpec } from "./types";
+
+const META_SOURCE: NodeMeta = {
+  type: "custom_tickers_source",
+  category: "source",
+  display_name: "사용자 정의 종목",
+  description: "",
+  params_schema: { type: "object", properties: {} },
+};
+const META_FILTER: NodeMeta = {
+  type: "box_breakout_filter",
+  category: "filter",
+  display_name: "박스권 돌파",
+  description: "",
+  params_schema: { type: "object", properties: {} },
+};
+
+describe("pipelineSpecToCanvas", () => {
+  it("converts a single-node spec to a canvas Node with library-resolved label/category", () => {
+    const spec: PipelineSpec = {
+      nodes: [
+        {
+          id: "n1",
+          type: "custom_tickers_source",
+          params: { tickers: ["005930"] },
+        },
+      ],
+      edges: [],
+    };
+
+    const { nodes, edges } = pipelineSpecToCanvas(spec, [META_SOURCE]);
+
+    expect(edges).toHaveLength(0);
+    expect(nodes).toHaveLength(1);
+    const n = nodes[0];
+    expect(n.id).toBe("n1");
+    expect(n.data).toMatchObject({
+      type: "custom_tickers_source",
+      label: "사용자 정의 종목",
+      category: "source",
+      params: { tickers: ["005930"] },
+    });
+    // position은 자동 부여 — 정확한 값은 implementation detail
+    expect(n.position).toBeDefined();
+    expect(typeof n.position.x).toBe("number");
+    expect(typeof n.position.y).toBe("number");
+  });
+
+  it("places upstream nodes left of downstream nodes (topological depth)", () => {
+    const spec: PipelineSpec = {
+      nodes: [
+        { id: "src", type: "custom_tickers_source", params: {} },
+        {
+          id: "flt",
+          type: "box_breakout_filter",
+          params: { box_period: 60 },
+        },
+      ],
+      edges: [{ source: "src", target: "flt" }],
+    };
+
+    const { nodes, edges } = pipelineSpecToCanvas(spec, [
+      META_SOURCE,
+      META_FILTER,
+    ]);
+
+    expect(nodes).toHaveLength(2);
+    expect(edges).toHaveLength(1);
+    const src = nodes.find((n) => n.id === "src")!;
+    const flt = nodes.find((n) => n.id === "flt")!;
+    expect(src.position.x).toBeLessThan(flt.position.x);
+    expect(edges[0].source).toBe("src");
+    expect(edges[0].target).toBe("flt");
+  });
+
+  it("round-trips through buildPipelineSpec preserving id/type/params and topology", () => {
+    const original: PipelineSpec = {
+      nodes: [
+        {
+          id: "a",
+          type: "custom_tickers_source",
+          params: { tickers: ["005930"] },
+        },
+        {
+          id: "b",
+          type: "box_breakout_filter",
+          params: { box_period: 60, breakout_pct: 5 },
+        },
+      ],
+      edges: [{ source: "a", target: "b" }],
+    };
+
+    const { nodes, edges } = pipelineSpecToCanvas(original, [
+      META_SOURCE,
+      META_FILTER,
+    ]);
+    const rebuilt = buildPipelineSpec(nodes, edges);
+
+    expect(rebuilt.nodes).toEqual([
+      {
+        id: "a",
+        type: "custom_tickers_source",
+        params: { tickers: ["005930"] },
+      },
+      {
+        id: "b",
+        type: "box_breakout_filter",
+        params: { box_period: 60, breakout_pct: 5 },
+      },
+    ]);
+    expect(rebuilt.edges).toEqual([{ source: "a", target: "b" }]);
+  });
+});

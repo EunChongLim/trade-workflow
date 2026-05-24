@@ -11,6 +11,9 @@ export interface ParameterPanelProps {
   selectedData: CanvasNodeData | null;
   onParamChange: (nodeId: string, key: string, value: unknown) => void;
   onDeleteNode: (nodeId: string) => void;
+  /** ``claude/*`` 워크스페이스 로드 시 true — 삭제 버튼 숨김 + 모든 입력 disabled
+   *  (ADR 0007 결정 4번, .scratch/claude-canvas-sync/issues/02 그릴 3). */
+  readOnly?: boolean;
 }
 
 export function ParameterPanel({
@@ -19,6 +22,7 @@ export function ParameterPanel({
   selectedData,
   onParamChange,
   onDeleteNode,
+  readOnly = false,
 }: ParameterPanelProps) {
   if (!selectedNodeId || !selectedData) {
     return <p className={styles.empty}>노드를 선택하세요</p>;
@@ -38,14 +42,16 @@ export function ParameterPanel({
       <div className={styles.header}>
         <div className={styles.headerRow}>
           <div className={styles.nodeName}>{selectedData.label}</div>
-          <button
-            type="button"
-            className={styles.deleteButton}
-            onClick={() => onDeleteNode(selectedNodeId)}
-            title="선택 노드 삭제 (Delete / Backspace)"
-          >
-            삭제
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              className={styles.deleteButton}
+              onClick={() => onDeleteNode(selectedNodeId)}
+              title="선택 노드 삭제 (Delete / Backspace)"
+            >
+              삭제
+            </button>
+          )}
         </div>
         <div className={styles.nodeMeta}>
           {selectedData.type} · {selectedNodeId}
@@ -59,15 +65,21 @@ export function ParameterPanel({
         <p className={styles.empty}>이 노드는 파라미터가 없습니다</p>
       ) : (
         <form className={styles.form} onSubmit={(e) => e.preventDefault()}>
-          {propEntries.map(([key, prop]) => (
-            <ParamField
-              key={`${selectedNodeId}-${key}`}
-              fieldKey={key}
-              prop={prop}
-              value={selectedData.params[key]}
-              onChange={(v) => onParamChange(selectedNodeId, key, v)}
-            />
-          ))}
+          {/* fieldset disabled — 모든 자식 form control이 자동 비활성화 (HTML 표준) */}
+          <fieldset
+            disabled={readOnly}
+            style={{ border: "none", padding: 0, margin: 0 }}
+          >
+            {propEntries.map(([key, prop]) => (
+              <ParamField
+                key={`${selectedNodeId}-${key}`}
+                fieldKey={key}
+                prop={prop}
+                value={selectedData.params[key]}
+                onChange={(v) => onParamChange(selectedNodeId, key, v)}
+              />
+            ))}
+          </fieldset>
         </form>
       )}
     </div>

@@ -37,6 +37,9 @@ export interface PipelineCanvasProps {
   onAddNode: (node: Node<CanvasNodeData>) => void;
   onConnect: (edge: Edge) => void;
   onSelectionChange: (selectedId: string | null) => void;
+  /** ``claude/*`` 워크스페이스 로드 시 true — 편집 props 비활성 + opacity 0.85
+   *  (ADR 0007 결정 4번, .scratch/claude-canvas-sync/issues/02 그릴 3). 실행은 허용. */
+  readOnly?: boolean;
 }
 
 export interface PipelineCanvasHandle {
@@ -61,6 +64,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       onAddNode,
       onConnect,
       onSelectionChange,
+      readOnly = false,
     },
     ref,
   ) {
@@ -115,13 +119,18 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     [onConnect],
   );
 
-  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  }, []);
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (readOnly) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    [readOnly],
+  );
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
+      if (readOnly) return;
       event.preventDefault();
       const nodeType = event.dataTransfer.getData(NODE_MIME);
       if (!nodeType) return;
@@ -143,7 +152,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         },
       });
     },
-    [libraryByType, screenToFlowPosition, onAddNode],
+    [libraryByType, screenToFlowPosition, onAddNode, readOnly],
   );
 
   const handleSelectionChange = useCallback(
@@ -168,7 +177,11 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
   return (
     <div
       ref={wrapperRef}
-      style={{ width: "100%", height: "100%" }}
+      style={{
+        width: "100%",
+        height: "100%",
+        opacity: readOnly ? 0.85 : 1,
+      }}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
     >
@@ -182,7 +195,10 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         }
         onSelectionChange={handleSelectionChange}
         nodeTypes={nodeTypes}
-        deleteKeyCode={["Backspace", "Delete"]}
+        deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
+        nodesDraggable={!readOnly}
+        nodesConnectable={!readOnly}
+        edgesReconnectable={!readOnly}
         connectionRadius={70}
         fitView
       >

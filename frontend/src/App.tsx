@@ -22,7 +22,7 @@ import { SettingsModal } from "./SettingsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { TradeMonitorModal } from "./TradeMonitorModal";
 import { ResultPanel } from "./ResultPanel";
-import { buildPipelineSpec } from "./pipeline-spec";
+import { buildPipelineSpec, pipelineSpecToCanvas } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
 import { idbGet, idbPut } from "./idb";
 import type {
@@ -33,6 +33,13 @@ import type {
   TradeRow,
 } from "./types";
 import { validatePipelineForRun } from "./validate";
+import { WorkspaceMenu, type WorkspaceRef } from "./WorkspaceMenu";
+import {
+  getWorkspace,
+  listWorkspaces,
+  nextAvailableName,
+  putWorkspace,
+} from "./workspaces";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
 const TRADE_MONITOR_STATE_KEY = "tradeMonitorState";
@@ -208,6 +215,12 @@ export default function App() {
   const [referenceTime, setReferenceTime] = useState<string>("");
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
   const canvasRef = useRef<PipelineCanvasHandle | null>(null);
+  // ── Claude–Canvas 워크스페이스 동기화 (ADR 0007) ──
+  // 일찍 선언 — persistDraft useEffect가 currentWorkspace를 참조하므로.
+  const [currentWorkspace, setCurrentWorkspace] = useState<WorkspaceRef | null>(
+    null,
+  );
+  const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
 
   useEffect(() => {
     getNodes()
@@ -230,10 +243,12 @@ export default function App() {
 
   // 드래프트 캔버스(노드+엣지+파라미터)를 변경 시 디바운스 자동저장.
   // localStorage 단독 — S5 활성 스펙 서버 영속과는 별개 (다른 생애주기).
+  // claude/* 워크스페이스 보기 중에는 *드래프트가 덮어씌워지지 않도록* skip.
   const persistDraft = useMemo(() => makeDebouncedDraftPersist(400), []);
   useEffect(() => {
+    if (currentWorkspace?.namespace === "claude") return;
     persistDraft({ nodes, edges });
-  }, [nodes, edges, persistDraft]);
+  }, [nodes, edges, persistDraft, currentWorkspace]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node>[]) =>
@@ -492,6 +507,69 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
+  const isReadOnly = currentWorkspace?.namespace === "claude";
+
+  // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
+  const handleLoadWorkspace = useCallback(
+    async (ref: WorkspaceRef) => {
+      if (nodes.length > 0) {
+        const ok = window.confirm(
+          `현재 드래프트가 사라집니다 (저장 안 됨).\n\n` +
+            `${ref.namespace}/${ref.name}를 불러올까요?`,
+        );
+        if (!ok) return;
+      }
+      try {
+        const ws = await getWorkspace(ref.namespace, ref.name);
+        const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
+          ws.spec,
+          library,
+        );
+        setNodes(newNodes);
+        setEdges(newEdges);
+        setSelectedId(null);
+        setRunResult(null); // stale
+        setNodeStatus({});
+        setCurrentWorkspace(ref);
+      } catch (e) {
+        setRunError(`워크스페이스 불러오기 실패: ${(e as Error).message}`);
+      }
+    },
+    [nodes.length, library],
+  );
+
+  // 현재 드래프트 → user/<name> 워크스페이스로 저장 (이름 prompt).
+  const handleSaveDraft = useCallback(
+    async (name: string) => {
+      try {
+        const spec = buildPipelineSpec(nodes, edges);
+        await putWorkspace("user", name, { spec });
+        setCurrentWorkspace({ namespace: "user", name });
+        setWorkspaceRefreshKey((k) => k + 1);
+      } catch (e) {
+        setRunError(`워크스페이스 저장 실패: ${(e as Error).message}`);
+      }
+    },
+    [nodes, edges],
+  );
+
+  // [내 캔버스로 복제] — 현재 claude/* 워크스페이스를 user/<auto-name>으로 복제.
+  // 충돌 시 자동 suffix (-2, -3 ...) + alert로 결과 이름 안내.
+  const handleCloneFromClaude = useCallback(async () => {
+    if (currentWorkspace?.namespace !== "claude") return;
+    try {
+      const userEntries = await listWorkspaces("user");
+      const userNames = userEntries.map((w) => w.name);
+      const newName = nextAvailableName(currentWorkspace.name, userNames);
+      const spec = buildPipelineSpec(nodes, edges);
+      await putWorkspace("user", newName, { spec });
+      setCurrentWorkspace({ namespace: "user", name: newName });
+      setWorkspaceRefreshKey((k) => k + 1);
+      window.alert(`user/${newName}로 복제했습니다. 이제 편집 가능합니다.`);
+    } catch (e) {
+      setRunError(`복제 실패: ${(e as Error).message}`);
+    }
+  }, [currentWorkspace, nodes, edges]);
 
   return (
     <div className={styles.layout}>
@@ -564,6 +642,12 @@ export default function App() {
           </div>
         )}
         <div className={styles.headerActions}>
+          <WorkspaceMenu
+            currentWorkspace={currentWorkspace}
+            onLoad={handleLoadWorkspace}
+            onSave={handleSaveDraft}
+            refreshKey={workspaceRefreshKey}
+          />
           <button
             type="button"
             className={styles.settingsButton}
@@ -636,6 +720,24 @@ export default function App() {
       </aside>
 
       <main className={styles.canvas}>
+        {isReadOnly && (
+          <div className={styles.readOnlyBanner}>
+            <span>
+              📖 Claude 워크스페이스 (read-only) ·{" "}
+              <strong>
+                {currentWorkspace?.namespace}/{currentWorkspace?.name}
+              </strong>
+            </span>
+            <button
+              type="button"
+              className={styles.readOnlyCloneButton}
+              onClick={handleCloneFromClaude}
+              title="user 네임스페이스로 복제하면 편집 가능"
+            >
+              내 캔버스로 복제
+            </button>
+          </div>
+        )}
         {libraryError ? (
           <p style={{ padding: 16, color: "#ff3b30" }}>
             라이브러리 로드 실패: {libraryError}
@@ -653,6 +755,7 @@ export default function App() {
               onAddNode={onAddNode}
               onConnect={onConnect}
               onSelectionChange={setSelectedId}
+              readOnly={isReadOnly}
             />
           </ReactFlowProvider>
         )}
@@ -667,6 +770,7 @@ export default function App() {
             selectedData={selectedData}
             onParamChange={onParamChange}
             onDeleteNode={onDeleteNode}
+            readOnly={isReadOnly}
           />
         </div>
         <div className={styles.sidebarSection}>
