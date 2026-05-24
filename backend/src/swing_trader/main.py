@@ -16,7 +16,7 @@ from .data_sources.errors import DataSourceError
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
-from .workspaces import WorkspaceStore
+from .workspaces import WorkspaceBroker, WorkspaceStore
 
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
 # 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
@@ -58,8 +58,11 @@ async def lifespan(app: FastAPI):
     # 동시 in-flight 캡 (ADR 0004 "추가") — 영속 설정을 시작 시 공유
     # KisClient에 적용. 설정 PUT이 같은 클라이언트에 라이브 반영.
     app.state.settings = SettingsStore(cache_dir / "settings.json")
-    # Claude–Canvas 협업 워크스페이스 저장소 (ADR 0007) — JSON 파일 트리.
-    app.state.workspaces = WorkspaceStore(cache_dir / "workspaces")
+    # Claude–Canvas 협업 워크스페이스 저장소 + WS push broker (ADR 0007 결정 3·5번).
+    app.state.broker = WorkspaceBroker()
+    app.state.workspaces = WorkspaceStore(
+        cache_dir / "workspaces", broker=app.state.broker
+    )
     app.state.kis_client = base.client
     base.client.set_limit(
         app.state.settings.get("max_inflight", DEFAULT_MAX_INFLIGHT)

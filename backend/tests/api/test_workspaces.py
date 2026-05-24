@@ -12,10 +12,16 @@ from swing_trader.api.workspaces import router as workspaces_router
 from swing_trader.workspaces import WorkspaceStore
 
 
-def _app(tmp_path):
+def _app(tmp_path, *, with_broker: bool = False):
+    from swing_trader.workspaces import WorkspaceBroker
+
     app = FastAPI()
     app.include_router(workspaces_router)
-    app.state.workspaces = WorkspaceStore(tmp_path / "workspaces")
+    broker = WorkspaceBroker() if with_broker else None
+    app.state.broker = broker
+    app.state.workspaces = WorkspaceStore(
+        tmp_path / "workspaces", broker=broker
+    )
     return app
 
 
@@ -139,6 +145,44 @@ def test_delete_invalid_namespace_returns_422(tmp_path):
     app = _app(tmp_path)
     c = TestClient(app)
     assert c.delete("/workspaces/foo/h1").status_code == 422
+
+
+def test_ws_workspaces_pushes_upsert_event_to_subscriber(tmp_path):
+    """WS /ws/workspaces?prefix=claude 구독 후 claude/h1 PUT 시 이벤트 수신.
+    ADR 0007 결정 5번 — broker → WS 채널 push.
+    """
+    app = _app(tmp_path, with_broker=True)
+    c = TestClient(app)
+
+    with c.websocket_connect("/ws/workspaces?prefix=claude") as ws:
+        # 별 thread로 PUT (WS receive는 같은 스레드 block)
+        import threading
+
+        def do_put() -> None:
+            c.put(
+                "/workspaces/claude/h1",
+                json={"spec": {"nodes": [], "edges": []}, "label": "test"},
+            )
+
+        threading.Thread(target=do_put, daemon=True).start()
+
+        event = ws.receive_json()
+        assert event["type"] == "workspace_upserted"
+        assert event["namespace"] == "claude"
+        assert event["name"] == "h1"
+        assert "updated_at" in event
+
+
+def test_ws_workspaces_invalid_prefix_closes(tmp_path):
+    """ADR 0007 — namespace 화이트리스트(`user`/`claude`) 외 prefix는 close (1008)."""
+    app = _app(tmp_path, with_broker=True)
+    c = TestClient(app)
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect("/ws/workspaces?prefix=foo") as ws:
+            ws.receive_text()
 
 
 def test_lifespan_wires_workspaces_route_and_store(client):

@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..nodes import PipelineSpec
+from .broker import WorkspaceBroker, WorkspaceEvent
 
 
 class Workspace(BaseModel):
@@ -56,6 +57,7 @@ class WorkspaceStore:
         root: Path,
         *,
         now_fn: Callable[[], datetime] | None = None,
+        broker: WorkspaceBroker | None = None,
     ) -> None:
         self._root = Path(root)
         self._lock = threading.Lock()
@@ -63,6 +65,8 @@ class WorkspaceStore:
         self._now: Callable[[], datetime] = now_fn or (
             lambda: datetime.now(timezone.utc)
         )
+        # ADR 0007 결정 5번 — put/delete 후 broker.publish 호출 (None이면 skip).
+        self._broker = broker
 
     def _path(self, namespace: str, name: str) -> Path:
         return self._root / namespace / f"{name}.json"
@@ -91,7 +95,17 @@ class WorkspaceStore:
                 updated_at=now,
             )
             self._write(path, ws)
-            return ws
+        # publish는 lock 밖에서 — broker는 자체 lock, 잠금 중첩 회피.
+        if self._broker is not None:
+            self._broker.publish(
+                WorkspaceEvent(
+                    type="workspace_upserted",
+                    namespace=namespace,
+                    name=name,
+                    updated_at=ws.updated_at,
+                )
+            )
+        return ws
 
     def get(self, namespace: str, name: str) -> Workspace | None:
         with self._lock:
@@ -101,9 +115,19 @@ class WorkspaceStore:
         with self._lock:
             try:
                 self._path(namespace, name).unlink()
-                return True
+                deleted = True
             except FileNotFoundError:
-                return False
+                deleted = False
+        if deleted and self._broker is not None:
+            self._broker.publish(
+                WorkspaceEvent(
+                    type="workspace_deleted",
+                    namespace=namespace,
+                    name=name,
+                    updated_at=self._now(),
+                )
+            )
+        return deleted
 
     def list(self, namespace: str) -> list[WorkspaceMeta]:
         """주어진 namespace의 워크스페이스 메타 반환 — 정렬은 파일명 오름차순.

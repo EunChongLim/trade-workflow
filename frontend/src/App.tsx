@@ -34,11 +34,14 @@ import type {
 } from "./types";
 import { validatePipelineForRun } from "./validate";
 import { WorkspaceMenu, type WorkspaceRef } from "./WorkspaceMenu";
+import { WorkspaceToast, type ToastVariant } from "./WorkspaceToast";
 import {
   getWorkspace,
   listWorkspaces,
   nextAvailableName,
   putWorkspace,
+  subscribeWorkspaces,
+  type WorkspaceEvent,
 } from "./workspaces";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
@@ -553,6 +556,82 @@ export default function App() {
     [nodes, edges],
   );
 
+  // ── slice 3: 워크스페이스 실시간 push (ADR 0007 결정 5번) ──
+  // 토스트 — 단일 슬롯 (다중 갱신은 최근만 표시, 1인용 도구 노이즈 회피).
+  const [toast, setToast] = useState<{
+    event: WorkspaceEvent;
+    variant: ToastVariant;
+  } | null>(null);
+
+  // 현재 워크스페이스 그대로 재로드 — dirty confirm skip (이미 보고 있던 것이라).
+  const reloadCurrentWorkspaceSilently = useCallback(
+    async (ref: WorkspaceRef) => {
+      try {
+        const ws = await getWorkspace(ref.namespace, ref.name);
+        const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
+          ws.spec,
+          library,
+        );
+        setNodes(newNodes);
+        setEdges(newEdges);
+        setRunResult(null);
+        setNodeStatus({});
+      } catch (e) {
+        setRunError(`외부 갱신 재로드 실패: ${(e as Error).message}`);
+      }
+    },
+    [library],
+  );
+
+  // 이벤트 핸들러 — 현재 보고 있는 워크스페이스인지에 따라 분기 (그릴 5).
+  const handleWorkspaceEvent = useCallback(
+    (event: WorkspaceEvent) => {
+      const isCurrent =
+        currentWorkspace?.namespace === event.namespace &&
+        currentWorkspace?.name === event.name;
+      // LIST 새로고침 — 드롭다운 표시 항상 최신화
+      setWorkspaceRefreshKey((k) => k + 1);
+      if (event.type === "workspace_deleted") {
+        // 삭제 — 현재 보던 거면 캔버스 비우고 알림, 아니면 토스트만
+        if (isCurrent) {
+          setNodes([]);
+          setEdges([]);
+          setRunResult(null);
+          setCurrentWorkspace(null);
+        }
+        setToast({ event, variant: "open" });
+        return;
+      }
+      // upsert
+      if (isCurrent) {
+        if (event.namespace === "user") {
+          // 사용자 편집 중일 가능성 — 자동 덮어쓰기 X, 토스트 "다시 로드"
+          setToast({ event, variant: "reload" });
+        } else {
+          // claude/* — read-only라 사용자 편집 없음, 자동 갱신
+          void reloadCurrentWorkspaceSilently({
+            namespace: event.namespace,
+            name: event.name,
+          });
+        }
+      } else {
+        // 다른 ns/워크스페이스 — 토스트 (열기 클릭으로 로드 가능)
+        setToast({ event, variant: "open" });
+      }
+    },
+    [currentWorkspace, reloadCurrentWorkspaceSilently],
+  );
+
+  // 두 namespace 모두 구독 — 어느 ns의 어느 워크스페이스가 갱신됐는지 즉시 인지.
+  useEffect(() => {
+    const subUser = subscribeWorkspaces("user", handleWorkspaceEvent);
+    const subClaude = subscribeWorkspaces("claude", handleWorkspaceEvent);
+    return () => {
+      subUser.close();
+      subClaude.close();
+    };
+  }, [handleWorkspaceEvent]);
+
   // [내 캔버스로 복제] — 현재 claude/* 워크스페이스를 user/<auto-name>으로 복제.
   // 충돌 시 자동 suffix (-2, -3 ...) + alert로 결과 이름 안내.
   const handleCloneFromClaude = useCallback(async () => {
@@ -760,6 +839,23 @@ export default function App() {
           </ReactFlowProvider>
         )}
       </main>
+
+      {toast && (
+        <WorkspaceToast
+          event={toast.event}
+          variant={toast.variant}
+          onAction={() => {
+            const ref = { namespace: toast.event.namespace, name: toast.event.name };
+            setToast(null);
+            if (toast.variant === "reload") {
+              void reloadCurrentWorkspaceSilently(ref);
+            } else {
+              void handleLoadWorkspace(ref);
+            }
+          }}
+          onDismiss={() => setToast(null)}
+        />
+      )}
 
       <aside className={styles.sidebar}>
         <div className={styles.sidebarSection}>

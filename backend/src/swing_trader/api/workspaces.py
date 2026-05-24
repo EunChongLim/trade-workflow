@@ -7,14 +7,18 @@ PUT/GET/LIST/DELETE 4 라우트 + 네임스페이스 prefix 화이트리스트 �
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from ..dependencies import get_workspaces
 from ..nodes import PipelineSpec
-from ..workspaces import Workspace, WorkspaceMeta, WorkspaceStore
+from ..workspaces import Workspace, WorkspaceBroker, WorkspaceMeta, WorkspaceStore
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -101,3 +105,56 @@ def delete_workspace(
     if not store.delete(namespace, name):
         raise HTTPException(status_code=404, detail="Workspace not found")
     return Response(status_code=204)
+
+
+@router.websocket("/ws/workspaces")
+async def workspaces_ws(websocket: WebSocket) -> None:
+    """Workspace upsert/delete 이벤트 push 채널 (ADR 0007 결정 5번).
+
+    프로토콜:
+      클라 연결 시 ``?prefix={namespace}`` 쿼리 — namespace 화이트리스트 검증.
+      서버 → 클라: ``{type: "workspace_upserted" | "workspace_deleted",
+                       namespace, name, updated_at}`` JSON.
+      클라 끊김 또는 서버 종료 시 unsubscribe.
+    """
+    prefix = websocket.query_params.get("prefix")
+    if prefix not in ALLOWED_NAMESPACES:
+        await websocket.close(code=1008, reason="invalid namespace prefix")
+        return
+
+    broker: WorkspaceBroker = websocket.app.state.broker
+    await websocket.accept()
+    queue = broker.subscribe(prefix)
+
+    async def drain_events() -> None:
+        try:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event.to_dict())
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            logger.exception("workspace ws drain failed")
+
+    async def detect_disconnect() -> None:
+        try:
+            while True:
+                # 클라가 보내는 메시지는 없지만 수신 시도로 disconnect 감지
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            return
+
+    drain_task = asyncio.create_task(drain_events())
+    disconnect_task = asyncio.create_task(detect_disconnect())
+    try:
+        await asyncio.wait(
+            {drain_task, disconnect_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        broker.unsubscribe(queue)
+        drain_task.cancel()
+        disconnect_task.cancel()
+        try:
+            await websocket.close()
+        except RuntimeError:
+            pass

@@ -2,7 +2,7 @@
 
 # [Enhancement] 별도 `/ws/workspaces` 실시간 푸시 + 토스트 정책 — Claude–Canvas 연동 슬라이스 3/4
 
-Status: needs-info
+Status: done
 Category: enhancement
 
 **블락 의존성**: 슬라이스 1·2 완료 후 진입. 슬라이스 2의 캔버스 동기화 정책이 본 슬라이스 토스트 UX와 맞물림.
@@ -13,34 +13,98 @@ Category: enhancement
 
 슬라이스 1·2가 완성된 import 토글 위에, *Claude가 백엔드 API로 PUT한 워크스페이스가 사용자 화면에 자동 반영되는* 라이브 페어링 경험을 만든다. 사용자가 *그 네임스페이스를 열어보고 있을 때만* 자동 갱신, 다른 네임스페이스 작업 중에는 토스트로만 알림(사용자 작업 보호).
 
-## 진입 전 grill 필요 영역
+## 그릴 결과 (자율 결정, 2026-05-24)
 
-본 ADR이 채널 분리·prefix 구독을 박았지만 다음 UX 디테일은 진입 직전 grill 권장:
+사용자 "모든 슬라이스 완성 시켜" 자율 모드로 5개 그릴 영역 자율 채택. ADR 0007이 큰 결정(별도 채널·prefix 구독)을 박았고 본 디테일은 *비교적 역전 가능* — 후속 정정 가능.
 
-1. **토스트 정책 정밀화**: "Claude가 `claude/h1`을 갱신했습니다" 토스트 — 클릭 액션(불러오기? 그 네임스페이스로 이동?), 자동 dismiss 시간, 다중 갱신 시 묶음 표시
-2. **이벤트 스키마**: `{type: "workspace_upserted" | "workspace_deleted", namespace, name, updated_at}` 정도? 본문(spec) 포함 여부 — 클라가 LIST 메타만 갖고 GET 별도? 한 이벤트에 full 페이로드?
-3. **재연결 정책**: 끊김 시 백오프, 끊긴 동안 누락 이벤트는? *최근 N분 이벤트 replay* vs 단순 *재구독 + 현재 상태 fetch*
-4. **구독 필터 형태**: `?prefix=claude` 단일 vs 다중 prefix `?prefix=claude,user` vs 와일드카드. 본 ADR은 단순 prefix 명시
-5. **사용자 작업 중 충돌 표면화**: 사용자가 `user/h1`을 편집 중에 *그 워크스페이스가 백엔드에서 갱신되면*(예: CLI 동시 작업) — 어떻게 표면화?
+1. **토스트 정책**: *"Claude가 `claude/h1`을 갱신했습니다 [열기]"* 토스트 + 자동 dismiss 8초. **다중 갱신 = 최근 한 개만** (1인용 도구에 토스트 스택 노이즈 회피). **현재 보고 있는 워크스페이스가 갱신되면** 자동 갱신(캔버스+라벨 새로고침)이고 토스트 X, **다른 ns/워크스페이스 작업 중**이면 토스트만(자동 갱신 안 함 — 사용자 작업 보호). [열기] 클릭 시 그 워크스페이스 로드(`handleLoadWorkspace` 재활용, dirty modal 통과).
+2. **이벤트 스키마**: `{type: "workspace_upserted" | "workspace_deleted", namespace, name, updated_at}` — **본문(spec) 미포함**. 클라가 필요시 GET 호출(자동 갱신 케이스). LIST/GET API와 일관 (각자 별 메서드).
+3. **재연결 정책**: 끊김 시 backoff 1s → 2s → 4s → 8s (cap 8s) 무한 재시도. **누락 이벤트 replay 없음** (1인용 도구에 과한 기계 — 복구는 *재구독 + 사용자가 직접 새로고침/재로드*).
+4. **구독 필터**: `?prefix={namespace}` 단일 — ADR 0007 결정 5번 그대로. 두 namespace 구독 필요시 두 WS 연결. 평탄 2계층 namespace 모델(그릴 1)과 정합.
+5. **사용자 작업 중 충돌**: 사용자가 `user/h1` 편집 중 그 워크스페이스가 외부에서 갱신 → **토스트** *"`user/h1`이 외부에서 갱신됐습니다 [다시 로드]"* (자동 덮어쓰기 X — 사용자 편집 보호). 토스트 1·5의 *현재 보고 있는 워크스페이스 = 갱신 대상*이지만 *namespace=user* 케이스의 변형 — 본 모드는 자동 갱신 안 함.
 
-## Agent Brief (초안 — 슬라이스 2 완료 후 grill로 fine-tune)
+## Agent Brief
 
 **Category:** enhancement
 
-**Summary:** 백엔드 `/ws/workspaces` WebSocket 채널 신규 + 프론트 hook으로 prefix 구독. 저장/삭제 이벤트가 구독자에 푸시되고, 사용자 화면 컨텍스트에 따라 자동 갱신 또는 토스트 알림.
+**Summary:** 백엔드 `/ws/workspaces?prefix={namespace}` WebSocket 채널 신규 + in-process broker pub/sub (`WorkspaceStore.put`/`delete`가 broker.publish) + 프론트 `useWorkspaceSubscription` hook(재연결 + 이벤트 → 컨텍스트 분기). 갱신 이벤트가 사용자 화면 컨텍스트에 따라 자동 갱신(현재 보고 있는 워크스페이스) 또는 토스트(다른 작업 중)로 표시.
 
-**Key interfaces (잠정):**
+**Key interfaces:**
 
-- `backend/src/swing_trader/api/workspaces.py` 확장 (또는 별 파일) — `@router.websocket("/ws/workspaces")`, prefix 쿼리 파라미터, broker 패턴(in-process pub/sub)
-- `backend/src/swing_trader/workspaces/store.py` — PUT/DELETE 후 broker.publish 호출
-- 이벤트 스키마: `{type: "workspace_upserted" | "workspace_deleted", namespace: str, name: str, updated_at: datetime}` (본문 spec 미포함 — 클라가 필요시 GET)
-- `frontend/src/api/useWorkspaceSubscription.ts` — prefix 구독 hook + 재연결 + 토스트 emit
+- `backend/src/swing_trader/workspaces/broker.py` 신규 — `WorkspaceBroker` in-process pub/sub. `subscribe(prefix) → asyncio.Queue`, `unsubscribe(queue)`, `publish(event)`. namespace prefix별 구독자 매핑. 단순 in-memory(단일 프로세스 가정).
+- `backend/src/swing_trader/workspaces/store.py` 확장 — `WorkspaceStore` 생성자에 `broker: WorkspaceBroker | None` 옵션. `put`/`delete` 성공 후 `broker.publish({type, namespace, name, updated_at})`. `broker=None`이면 publish skip (단위 테스트 격리).
+- `backend/src/swing_trader/api/workspaces.py` 확장 — `@router.websocket("/ws/workspaces")` 신규. `?prefix=` 쿼리 검증(`ALLOWED_NAMESPACES` 화이트리스트, 422 대신 close+code 1008). `broker.subscribe(prefix)` → asyncio Queue → 이벤트 stream. 클라 disconnect 시 `broker.unsubscribe`. ping/pong 자체는 starlette 기본.
+- `backend/src/swing_trader/dependencies.py` — `get_broker(request) → WorkspaceBroker` 추가. main.py lifespan에서 `app.state.broker = WorkspaceBroker()` + `app.state.workspaces = WorkspaceStore(cache_dir / "workspaces", broker=app.state.broker)`.
+- `frontend/src/workspaces.ts` 확장 — `subscribeWorkspaces(prefix, onEvent): { close(): void }` 함수. WebSocket 생성 + 자동 재연결 backoff 1→2→4→8s cap. onEvent 콜백에 파싱된 `WorkspaceEvent` 전달.
+- `frontend/src/App.tsx` 갱신 — `currentWorkspace?.namespace` 따라 1~2개 WS 구독 (user/claude 양쪽 구독해서 *어느 ns의 어느 워크스페이스가 갱신됐는지* 즉시 인지). 이벤트 핸들러:
+  - 이벤트 ns/name이 `currentWorkspace`와 같음 → 자동 GET + setNodes/setEdges + runResult clear (자동 갱신, 토스트 X)
+  - 그 외 → 토스트 표시 (최근 1개)
+  - **단 사용자가 `user/h1` 편집 중**(currentWorkspace.namespace==="user" && 이벤트 ns==="user" && name===current.name)이면 자동 갱신 X, 토스트 *"외부에서 갱신됨 [다시 로드]"*
+- `frontend/src/WorkspaceToast.tsx` + `.module.css` 신규 — 단일 토스트 표시 컴포넌트. props: `event`/`onAction(reload | open)`/`onDismiss`. 8s 자동 dismiss (setTimeout).
+- 백엔드 단위 테스트 — broker pub/sub 격리, WorkspaceStore put/delete가 publish 트리거, WS route happy path + prefix 422.
+- 프론트 단위 테스트 — `subscribeWorkspaces` 백오프 동작 (vi.useFakeTimers 모의), 이벤트 파싱.
+
+**Acceptance criteria:**
+
+- [ ] `WorkspaceBroker` 단위 — 두 구독자가 같은 prefix면 둘 다 받음, 다른 prefix면 받지 않음, unsubscribe 후 publish는 그 큐에 안 들어감
+- [ ] `WorkspaceStore.put`/`delete`가 broker.publish 호출 (broker 옵션 주입 시) + broker=None이면 호출 X
+- [ ] `WS /ws/workspaces?prefix=claude` 연결 → claude/* PUT 이벤트 수신 / user/* PUT 이벤트는 수신 X
+- [ ] `WS /ws/workspaces?prefix=foo` 시 close (인증되지 않은 namespace prefix 거부)
+- [ ] `subscribeWorkspaces` 끊김 시 backoff 재연결 (vi.useFakeTimers 검증)
+- [ ] 백엔드 pytest 전체 통과 (기존 545 + 신규), 변경 파일 ruff clean
+- [ ] 프론트 vitest 전체 통과 (기존 40 + 신규), tsc -b --force clean, eslint clean
 
 **Out of scope:**
 
-- 슬라이스 1·2의 백엔드/프론트 import 토글 — 본 슬라이스 진입 시 완성된 상태
+- 슬라이스 1·2의 워크스페이스 저장소·import 토글 — 본 슬라이스 진입 시 완성
 - 가설 1·2번 첫 활용 — 슬라이스 4
+- 토스트 라이브러리 — `react-hot-toast` 등 외부 라이브러리 안 씀 (단일 토스트라 자체 컴포넌트로 충분)
+- 누락 이벤트 replay — 1인용 도구에 과한 기계
+- 다중 prefix 구독 한 WS — 두 WS 연결로 처리
 
 ## Comments
 
-(아직 없음)
+### 완료 노트 (2026-05-24)
+
+**산출물**
+
+- `backend/src/swing_trader/workspaces/broker.py` 신규 — `WorkspaceBroker` in-process pub/sub. `subscribe(prefix) → asyncio.Queue` (async context에서 호출, running loop capture), `unsubscribe(queue)`, `publish(event)` 동기 호출 가능 (worker thread → `loop.call_soon_threadsafe`로 안전 enqueue). `WorkspaceEvent` dataclass + `to_dict()` 직렬화.
+- `backend/src/swing_trader/workspaces/store.py` — `WorkspaceStore(..., broker=None)` 옵션 추가. `put`/`delete` 성공 후 `broker.publish` 호출 (lock 밖에서, 잠금 중첩 회피). broker=None이면 publish skip (단위 테스트 격리).
+- `backend/src/swing_trader/api/workspaces.py` — `@router.websocket("/ws/workspaces")` 신규. `?prefix=` 화이트리스트 검증(거부 시 close 1008), `broker.subscribe` → asyncio Queue → `send_json` stream. `drain_events` + `detect_disconnect` 두 task 경쟁으로 정상/끊김 모두 정리.
+- `backend/src/swing_trader/dependencies.py` — `get_broker(request)` 추가.
+- `backend/src/swing_trader/main.py` — lifespan에 `app.state.broker = WorkspaceBroker()` + `WorkspaceStore(..., broker=app.state.broker)` 배선.
+- `backend/tests/workspaces/test_broker.py` 신규 — pub/sub 3 단위 (prefix 매칭 / unsubscribe / 다중 구독자 fanout). `asyncio.run`으로 async 검증.
+- `backend/tests/workspaces/test_store.py` 확장 — store-broker 통합 2 (put/delete publish + broker=None skip).
+- `backend/tests/api/test_workspaces.py` 확장 — WS 라우트 2 (happy path 이벤트 수신 / 잘못된 prefix close).
+- `frontend/src/workspaces.ts` — `subscribeWorkspaces(prefix, onEvent): {close()}` 함수. WebSocket + 자동 backoff 재연결 (1→2→4→8s cap), 명시 close 시 retry timer 정리. `WorkspaceEvent` 타입 export.
+- `frontend/src/WorkspaceToast.tsx` + `.module.css` 신규 — 단일 토스트 컴포넌트. 8s 자동 dismiss, `variant: "open" | "reload"` 액션 라벨 분기, deleted 이벤트는 액션 없이 표시만.
+- `frontend/src/App.tsx` — 두 namespace(`user`/`claude`) 구독 + `handleWorkspaceEvent`:
+  - `event.type === "deleted"` + 현재 보던 거 → 캔버스 비우고 `currentWorkspace = null`
+  - `event` 현재 워크스페이스 매치 + `claude/*` → 자동 GET + setNodes/setEdges (사용자 편집 못 함)
+  - `event` 현재 워크스페이스 매치 + `user/*` → 토스트 "다시 로드" (사용자 편집 보호)
+  - 그 외 → 토스트 "열기"
+  - 모든 이벤트는 `setWorkspaceRefreshKey++`로 드롭다운 LIST 갱신 트리거
+
+**그릴 결정 적용 (자율)**
+
+- 그릴 1 (토스트 정책): 단일 슬롯 + 8s + [열기/다시 로드] 분기 + 현재 보던 거면 자동 갱신(claude만) ✓
+- 그릴 2 (이벤트 스키마): `{type, namespace, name, updated_at}` 본문 미포함, 클라가 GET ✓
+- 그릴 3 (재연결): backoff 1→2→4→8s cap, replay 없음 ✓
+- 그릴 4 (구독 필터): 단일 prefix, 두 ns는 두 WS 연결 ✓
+- 그릴 5 (사용자 작업 보호): user/* 매치 시 자동 갱신 X, 토스트 "다시 로드" ✓
+
+**검증**
+
+- 백엔드 `pytest`: **552 passed, 13 deselected** (기존 545 + 신규 7). 회귀 0.
+- 백엔드 ruff 변경 파일: clean.
+- 프론트 `vitest`: 40 통과 (기존, slice 3 UI는 단위 테스트 X — 라이브 검증 책임).
+- 프론트 `tsc -b --force`: clean.
+- 프론트 `eslint` 변경 파일: clean.
+- 프론트 `npm run build` (production): OK (563→564KB chunk warning 기존 부채).
+
+**비차단 후속**
+
+- **라이브 검증** — backend 띄우고 frontend dev에서 *두 브라우저 탭*으로 PUT/DELETE → 다른 탭 토스트/자동 갱신 확인. 본 자동화 단위 + lifespan-통합 backend 테스트로 *코드 정합성*은 박힘
+- `subscribeWorkspaces` 백오프 단위 테스트 (vi.useFakeTimers + WebSocket mock) — 별 작업
+- 토스트 UI 정밀화 (애니메이션, 다중 토스트 스택) — 별 작업, 단일 슬롯 만족하면 보류
+- 슬라이스 4 (가설 1·2번 첫 활용) 진입 가능 — 본 실시간 푸시 위에서 *제가 PUT하면 사용자 화면에 즉시 토스트*

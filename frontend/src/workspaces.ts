@@ -92,3 +92,79 @@ export async function deleteWorkspace(
   });
   if (!res.ok) throw new Error(`deleteWorkspace failed: HTTP ${res.status}`);
 }
+
+// ── WebSocket push (ADR 0007 결정 5번, slice 3) ──
+
+export interface WorkspaceEvent {
+  type: "workspace_upserted" | "workspace_deleted";
+  namespace: WorkspaceNamespace;
+  name: string;
+  updated_at: string;
+}
+
+export interface WorkspaceSubscription {
+  /** 명시 종료 — 재연결 timer도 정리, onEvent 더 이상 호출 안 함. */
+  close(): void;
+}
+
+const BACKOFF_MS = [1000, 2000, 4000, 8000];
+
+/** `/ws/workspaces?prefix={namespace}` 구독 + 끊김 시 자동 backoff 재연결.
+ *  ADR 0007 결정 5번 (별도 채널, 누락 이벤트 replay 없음, 단순 재구독).
+ *
+ *  @param prefix 구독 namespace ("user" | "claude")
+ *  @param onEvent 이벤트 콜백 — 파싱된 WorkspaceEvent
+ *  @returns close() — 명시 종료 핸들
+ */
+export function subscribeWorkspaces(
+  prefix: WorkspaceNamespace,
+  onEvent: (event: WorkspaceEvent) => void,
+): WorkspaceSubscription {
+  let attempt = 0;
+  let ws: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+
+  const connect = (): void => {
+    if (closed) return;
+    const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${scheme}//${window.location.host}/ws/workspaces?prefix=${prefix}`;
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      attempt = 0; // 성공 — backoff 초기화
+    };
+    ws.onmessage = (e) => {
+      try {
+        const parsed = JSON.parse(e.data) as WorkspaceEvent;
+        onEvent(parsed);
+      } catch {
+        /* malformed event — silently drop */
+      }
+    };
+    ws.onclose = () => {
+      if (closed) return;
+      const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+      attempt += 1;
+      retryTimer = setTimeout(connect, delay);
+    };
+    ws.onerror = () => {
+      // onclose가 자동으로 따라옴 — 별도 처리 불요
+    };
+  };
+
+  connect();
+
+  return {
+    close: () => {
+      closed = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (ws !== null) {
+        ws.close();
+        ws = null;
+      }
+    },
+  };
+}

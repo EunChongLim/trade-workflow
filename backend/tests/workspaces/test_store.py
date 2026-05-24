@@ -136,3 +136,34 @@ def test_list_skips_corrupted_json_file(tmp_path):
     # 단일 GET도 손상 파일에 대해 None 반환 (다른 워크스페이스 영향 없음)
     assert store.get("claude", "broken") is None
     assert store.get("claude", "h1") is not None
+
+
+def test_put_and_delete_publish_to_broker_when_provided(tmp_path):
+    """ADR 0007 결정 5번 — Store가 broker 옵션을 받으면 put/delete 후 publish."""
+    import asyncio
+
+    from swing_trader.workspaces import WorkspaceBroker
+
+    async def run() -> None:
+        broker = WorkspaceBroker()
+        store = WorkspaceStore(tmp_path / "workspaces", broker=broker)
+        q = broker.subscribe("claude")
+
+        store.put("claude", "h1", spec=PipelineSpec(nodes=[], edges=[]))
+        upserted = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert upserted.type == "workspace_upserted"
+        assert upserted.namespace == "claude"
+        assert upserted.name == "h1"
+
+        store.delete("claude", "h1")
+        deleted = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert deleted.type == "workspace_deleted"
+
+    asyncio.run(run())
+
+
+def test_no_broker_means_no_publish_calls(tmp_path):
+    """broker=None 시 put/delete가 publish 호출 없이 정상 동작."""
+    store = WorkspaceStore(tmp_path / "workspaces")  # broker 옵션 없음
+    store.put("claude", "h1", spec=PipelineSpec(nodes=[], edges=[]))
+    assert store.delete("claude", "h1") is True

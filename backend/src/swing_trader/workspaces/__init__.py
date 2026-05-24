@@ -4,6 +4,13 @@
 단방향 협업 채널 의미 강제.
 """
 
+from .broker import WorkspaceBroker, WorkspaceEvent
 from .store import Workspace, WorkspaceMeta, WorkspaceStore
 
-__all__ = ["Workspace", "WorkspaceMeta", "WorkspaceStore"]
+__all__ = [
+    "Workspace",
+    "WorkspaceBroker",
+    "WorkspaceEvent",
+    "WorkspaceMeta",
+    "WorkspaceStore",
+]

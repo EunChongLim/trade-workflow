@@ -4,7 +4,7 @@ from fastapi import Request
 
 from .data_sources import DataSource
 from .settings import SettingsStore
-from .workspaces import WorkspaceStore
+from .workspaces import WorkspaceBroker, WorkspaceStore
 
 
 def get_data_source(request: Request) -> DataSource:
@@ -47,3 +47,11 @@ def get_workspaces(request: Request) -> WorkspaceStore:
     Claude–Canvas 협업 워크스페이스 API ([ADR 0007]) 의존성.
     """
     return request.app.state.workspaces
+
+
+def get_broker(request: Request) -> WorkspaceBroker:
+    """lifespan이 세팅한 ``app.state.broker`` 워크스페이스 pub/sub broker.
+
+    `/ws/workspaces` push 채널 의존성 ([ADR 0007] 결정 5번).
+    """
+    return request.app.state.broker
