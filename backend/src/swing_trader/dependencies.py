@@ -4,6 +4,7 @@ from fastapi import Request
 
 from .data_sources import DataSource
 from .settings import SettingsStore
+from .workspaces import WorkspaceStore
 
 
 def get_data_source(request: Request) -> DataSource:
@@ -38,3 +39,11 @@ def get_ledger(request: Request):
     S3). trade_client와 대칭 — 로컬 SQLite라 항상 가용.
     """
     return getattr(request.app.state, "ledger", None)
+
+
+def get_workspaces(request: Request) -> WorkspaceStore:
+    """lifespan이 세팅한 ``app.state.workspaces`` 단일 저장소를 반환.
+
+    Claude–Canvas 협업 워크스페이스 API ([ADR 0007]) 의존성.
+    """
+    return request.app.state.workspaces

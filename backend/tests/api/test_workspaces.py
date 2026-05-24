@@ -1,0 +1,163 @@
+"""워크스페이스 API — Claude–Canvas 협업 채널 (ADR 0007).
+
+settings API와 동일하게 작은 fake app으로 라우터를 격리 검증 — lifespan과 독립.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from swing_trader.api.workspaces import router as workspaces_router
+from swing_trader.workspaces import WorkspaceStore
+
+
+def _app(tmp_path):
+    app = FastAPI()
+    app.include_router(workspaces_router)
+    app.state.workspaces = WorkspaceStore(tmp_path / "workspaces")
+    return app
+
+
+def test_put_then_get_round_trips(tmp_path):
+    """첫 API tracer bullet — PUT한 워크스페이스를 GET으로 라운드트립."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+
+    spec = {"nodes": [], "edges": []}
+    r = c.put(
+        "/workspaces/claude/h1",
+        json={"spec": spec, "label": "test", "description": "hello"},
+    )
+
+    assert r.status_code == 200
+    saved = r.json()
+    assert saved["namespace"] == "claude"
+    assert saved["name"] == "h1"
+    assert saved["label"] == "test"
+    assert saved["description"] == "hello"
+    assert saved["spec"]["nodes"] == []
+    assert saved["spec"]["edges"] == []
+    assert saved["created_at"] is not None
+    assert saved["updated_at"] is not None
+
+    r = c.get("/workspaces/claude/h1")
+    assert r.status_code == 200
+    assert r.json()["label"] == "test"
+
+
+def test_get_missing_returns_404(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.get("/workspaces/claude/nonexistent").status_code == 404
+
+
+def test_namespace_outside_whitelist_returns_422(tmp_path):
+    """ADR 0007 결정 2번 — namespace ∈ {user, claude} 화이트리스트.
+    그 외 namespace는 PUT/GET 모두 422 (1인용 신뢰 모델 하에 코드 차원 prefix 가드).
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+
+    for bad in ("foo", "system", "admin"):
+        r = c.put(f"/workspaces/{bad}/x", json={"spec": spec})
+        assert r.status_code == 422, f"PUT {bad!r}: {r.status_code}"
+        r = c.get(f"/workspaces/{bad}/x")
+        assert r.status_code == 422, f"GET {bad!r}: {r.status_code}"
+
+
+def test_invalid_name_returns_422(tmp_path):
+    """이름 규약 ``[a-zA-Z0-9_-]+`` — dot/공백/특수문자 금지.
+    path-traversal(`..`/`.env`) 차단. ADR 0007 — 1인용 신뢰 모델 하의 가드.
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+
+    # 단일 `.` / `..` / `a/b`는 HTTP path normalize에 잡혀 404 (라우터 자체 차단).
+    # 가드는 *라우터를 통과한* 의심스러운 이름을 잡는다.
+    for bad in (".env", "a b", "a.b", "a@b", "name;rm"):
+        r = c.put(f"/workspaces/claude/{bad}", json={"spec": spec})
+        assert r.status_code == 422, f"PUT {bad!r}: {r.status_code}"
+
+
+def test_list_with_prefix_filter(tmp_path):
+    """LIST는 ``?prefix=<namespace>`` 필수. 해당 namespace의 ``WorkspaceMeta``만 반환
+    (spec 페이로드 없음). ADR 0007 결정 2번.
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+
+    c.put("/workspaces/claude/h1", json={"spec": spec, "label": "L1"})
+    c.put("/workspaces/claude/h2", json={"spec": spec})
+    c.put("/workspaces/user/draft", json={"spec": spec})
+
+    r = c.get("/workspaces?prefix=claude")
+    assert r.status_code == 200
+    entries = r.json()
+    assert {e["name"] for e in entries} == {"h1", "h2"}
+    assert all("spec" not in e for e in entries)  # WorkspaceMeta
+
+    r = c.get("/workspaces?prefix=user")
+    assert {e["name"] for e in r.json()} == {"draft"}
+
+
+def test_list_missing_prefix_returns_422(tmp_path):
+    """prefix 쿼리 필수 — 미지정 시 422 (FastAPI required query 동작)."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.get("/workspaces").status_code == 422
+
+
+def test_list_invalid_prefix_returns_422(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.get("/workspaces?prefix=foo").status_code == 422
+
+
+def test_delete_existing_then_get_404(tmp_path):
+    """DELETE 후 GET은 404. 성공 응답은 204 No Content."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+    c.put("/workspaces/claude/h1", json={"spec": {"nodes": [], "edges": []}})
+
+    r = c.delete("/workspaces/claude/h1")
+    assert r.status_code == 204
+
+    assert c.get("/workspaces/claude/h1").status_code == 404
+
+
+def test_delete_missing_returns_404(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.delete("/workspaces/claude/nonexistent").status_code == 404
+
+
+def test_delete_invalid_namespace_returns_422(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.delete("/workspaces/foo/h1").status_code == 422
+
+
+def test_lifespan_wires_workspaces_route_and_store(client):
+    """정직검증 — 실제 ``lifespan``이 ``app.state.workspaces``를 부착하고
+    workspaces 라우트가 등록되어 PUT/GET/DELETE 라운드트립한다. ``.cache/workspaces/``
+    잔재가 남지 않도록 마지막 DELETE로 정리.
+    """
+    spec = {"nodes": [], "edges": []}
+    name = "__lifespan_smoke__"
+
+    r = client.put(
+        f"/workspaces/claude/{name}",
+        json={"spec": spec, "label": "lifespan smoke"},
+    )
+    assert r.status_code == 200
+
+    r = client.get(f"/workspaces/claude/{name}")
+    assert r.status_code == 200
+    assert r.json()["label"] == "lifespan smoke"
+
+    r = client.delete(f"/workspaces/claude/{name}")
+    assert r.status_code == 204

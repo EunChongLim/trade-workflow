@@ -1,0 +1,43 @@
+# Claude–Canvas 워크스페이스 동기화 (디자인-타임 협업 채널)
+
+지금까지 swing-trader의 캔버스는 *사용자가* 노드를 드래그·연결해 짜는 단방향 도구다 — AI(이 도구의 협업 파트너인 Claude)가 PipelineSpec을 만들어내도 사용자가 그것을 *손으로* 다시 캔버스에 옮겨야 한다. 협업의 마지막 한 걸음(*시각적 동기화*)이 빠져 있다. 본 ADR은 그 걸음을 채우는 **디자인-타임 협업 채널**의 도메인 모델·저장소 모델·UI 정책·전송 채널 모델을 한 번에 박는다.
+
+본 트랙은 4슬라이스로 나뉜 tracer-bullet 수직 슬라이스로 구현된다(슬라이스 1=백엔드 저장소 / 2=프론트 import / 3=실시간 푸시 / 4=가설 1·2번 첫 활용). 본 ADR은 그 모든 슬라이스가 공유하는 설계의 권위 출처다. 본 ADR이 **자동매매 활성 스펙**(`Trade.mode=실테스트`, [ADR 0005])과 직교한다는 점에 주의 — 워크스페이스는 *디자인-타임* 협업 단위이고 자동매매 활성 스펙은 *런타임* 실행 단위다. 두 추상화는 우연히 모두 "한 PipelineSpec을 영속화"하지만 의도·생명주기·정책이 다르며 본 트랙은 후자를 건드리지 않는다.
+
+결정:
+
+1. **워크스페이스 = PipelineSpec + 메타** 영속 추상화. `Workspace = {namespace, name, spec: PipelineSpec, label: str | None, description: str | None, created_at: datetime, updated_at: datetime}` — 한 워크스페이스가 정확히 한 PipelineSpec을 1:1로 담는다. `label`/`description`은 사용자/Claude가 선택적으로 채우고 *드롭다운 표시*·*Claude의 가설 설명 채널* 두 역할을 한다. `created_at`/`updated_at`은 정렬·캐시 무효화에 자동 부여.
+2. **네임스페이스 평탄 2계층 + prefix 화이트리스트 가드**. 식별자는 `{namespace}/{name}`, `namespace ∈ {user, claude}` 화이트리스트. 다른 prefix는 422. 1인용 도구라 동시 멀티 Claude 세션은 *명명 규약*(예: `h1-2026-05-23`)으로 회피하며 코드 차원 격리는 두지 않는다. 미래 계층화 마이그레이션은 이름 prefix 추가만으로 역호환 깨지지 않는다.
+3. **JSON 파일 트리 영속**. `.cache/workspaces/{namespace}/{name}.json`. atomic write(`.tmp → replace`), threading.Lock, 손상 회복(부재/JSON 디코드 실패는 빈 결과로 회복) — `SettingsStore`([backend/src/swing_trader/settings.py](../../backend/src/swing_trader/settings.py)) 패턴 그대로. LIST는 prefix 폴더 `scandir` + 각 파일 메타 추출.
+4. **단방향 협업 — `claude/*`는 UI에서 read-only + 사본 강제**. 사용자가 `claude/h1`을 캔버스에 띄워 편집하려 하면 UI가 *"내 캔버스로 복제(`user/h1-from-claude`)"* 버튼만 제공한다. 백엔드 API는 PUT 자체를 거부하지 않는다(CLI/curl 사용자 자유, 1인용 신뢰 모델). 정책 강제는 *UI 차원에서만*. 이로써 `claude/*`의 의미 "Claude가 푸시한 진실"이 보존되고 슬라이스 3 실시간 푸시 충돌이 자연 회피된다.
+5. **WebSocket 채널 분리 — 별도 `/ws/workspaces`**. 워크스페이스 갱신 이벤트는 *passive subscription* 채널로, 파이프라인 실행 `/ws/pipeline/run`(active interaction — 클라가 `cancel` 송신)과 라이프사이클·프로토콜·재연결 정책이 다르므로 분리. 구독은 `?prefix=claude` 등 단순 쿼리 필터. 동시 PUT은 `threading.Lock` 하에 *마지막 쓰기 승리*(낙관적 잠금 미도입 — 1인용에 가치 약함).
+
+이렇게 결정한 이유:
+
+1. **메타 포함이 슬라이스 2~3 표시·정렬에 필수**: 빈약 스키마(PipelineSpec만)로 시작하면 슬라이스 2 드롭다운에서 `claude/h1`만 떠 *이게 뭐였더라* 상태가 되고, 슬라이스 2~3에서 슬라이스 1을 다시 손봐야 한다(영속 파일 마이그레이션 비용). 한 번에 정직한 스키마. `description`은 *Claude가 사용자에게 가설을 설명*하는 채널이라 협업 채널의 핵심 가치다.
+2. **평탄 2계층이 1인용 도구의 일반 use case에 충분**: 동시 멀티세션은 1인용 도구에서 코너 케이스이고 발생해도 *명명 규약*으로 충분히 회피된다. 평탄이 URL/저장/UI 모두 단순하고, 계층 3계층은 세션 ID 생명주기·만료·정리 정책의 [근거 약한 미래 투자](../../C:/Users/ecLim/.claude/projects/C--Users-ecLim-Desktop-ToyProject-swing-trader/memory/feedback_architecture_preference.md) 패턴 가깝다.
+3. **JSON 파일 트리가 디버깅 우정 + 격리·회복성 면에서 최선**: 1인용 도구의 워크스페이스 ~수십 개 규모에 SQLite는 트랜잭션·인덱스 가치 약함이며 *근거 약한 미래 투자*. JSON 파일은 `cat`으로 손으로 열어볼 수 있고(Claude도 Read 도구로 점검 가능), 한 워크스페이스 손상이 다른 워크스페이스로 번지지 않는다. 단일 JSON은 settings 패턴이지만 그 손상 부재 위험을 워크스페이스로 확장하면 사고 비용이 너무 크다.
+4. **단방향 채널이 협업 모델의 의미를 보존**: `claude/*`를 사용자가 자유 수정하면 *그 워크스페이스가 누구 의도인지* 불명해지고, Claude가 후속 PUT할 때 충돌 정책(누가 옳은가)이 복잡해진다. UI 차원의 read-only + 사본은 *Claude 푸시 = 항상 최신 진실* + *사용자 수정 = 자기 네임스페이스*라는 명료한 흐름을 만든다. 백엔드 가드를 *코드 차원 격리가 아닌 prefix 화이트리스트*로 한 이유는 1인용 신뢰 모델 — Claude도 같은 API 사용자라는 사실을 인정한다(외부 공격 방어가 아닌 *Claude의 실수* 방지).
+5. **WS 채널 분리가 도메인 생명주기를 정직하게 표현**: 파이프라인 실행 이벤트는 `started → finished` 사이클에 close되고, 워크스페이스 구독은 *세션 내내 살아있는* passive subscription이다. 한 소켓에 섞으면 재연결·라우팅·예외 분기가 비대해지고 슬라이스 3 구현 비용이 커진다. 도메인별 WS 채널은 향후 다른 알림(예: 발굴 기록 DB 신규)에도 재사용 가능한 패턴이다.
+
+거부한 대안:
+
+- **PipelineSpec만 (빈약 스키마)**: 추후 필드 추가의 마이그레이션 비용 + 슬라이스 2~3에서 슬라이스 1 재손봄. Pydantic `extra=ignore`·default로 완화는 되지만 *0 비용은 아니다*. 한 번에 정직한 스키마가 작업 흐름상 깨끗.
+- **결과 캐시까지 워크스페이스에 포함**: 백테스트 결과(거래내역·equity curve)는 입력보다 훨씬 큼. 입력/결과 결합은 캐시 무효화 정책을 복잡하게 만든다(spec 변경 시 결과만 invalidate 등). 워크스페이스(입력)와 결과 캐시(별 저장소)의 분리가 자연스럽다.
+- **SQLite 단일 테이블** (`.cache/swing-trader.db`의 `workspaces` 테이블, 발굴 DB 동거): 트랜잭션·인덱스 가치 약함, 디버깅 우정 ↓(sqlite3 CLI 필요), 1인용 도구 규모에 과한 기계. *미래 트랜잭션 요구를 가정한* 근거 약한 미래 투자.
+- **단일 JSON `.cache/workspaces.json`**: 한 워크스페이스 손상이 전체 손상이며 회복이 어렵다. 모든 PUT이 전체 파일 rewrite도 사고 시 데이터 분실 폭이 크다.
+- **계층 3계층 네임스페이스** (`claude/sessions/<sid>/h1`): 세션 ID 생명주기·만료·정리 정책의 오버엔지니어링. 1인용 도구에 동시 멀티세션은 일반 use case가 아니다.
+- **사용자가 `claude/*` 자유 PUT 허용**: 단방향 의미 해체. 슬라이스 3 실시간 푸시 충돌 정책이 *Last-Writer-Wins로는 부족*해지고 ETag 등 낙관적 잠금이 필요해짐 — 1인용 도구에 과한 기계.
+- **명시 confirm 후 덮어쓰기**: 모달로 안전성은 늘지만 `claude/*` 의미가 흐려짐(수정된 워크스페이스가 Claude의 것인지 사용자의 것인지 불명).
+- **기존 `/ws/pipeline/run` 확장**: 신규 URL 안 만들어도 되지만 두 도메인 생명주기가 한 소켓에 얽혀 재연결·라우팅 복잡, [api/pipeline.py](../../backend/src/swing_trader/api/pipeline.py)가 더 비대해진다.
+- **인증·인가 도입**: 1인용 도구에 과한 기계. prefix 가드 + 신뢰 모델로 충분(외부 위협 모델 부재).
+
+함의:
+
+- **슬라이스 1** (`.scratch/claude-canvas-sync/issues/01-backend-workspaces-storage-api.md`): 백엔드 워크스페이스 저장소 API(`GET/PUT/LIST/DELETE /workspaces/{namespace}/{name}`), `WorkspaceStore`(SettingsStore 패턴 — atomic write/lock/회복), prefix 화이트리스트 가드, JSON 파일 트리 영속, TDD red→green. 본 ADR이 모든 fine-tune 결정의 권위.
+- **슬라이스 2**: 프론트 헤더 네임스페이스 드롭다운(`user/...` vs `claude/...` 분리 표시) + 불러오기 버튼 + 캔버스 상태↔PipelineSpec 컨버터 연결. `claude/*` 워크스페이스는 *읽기 전용으로 렌더링*되고 *"내 캔버스로 복제(`user/<name>-from-claude`)"* 액션만 제공. 본 ADR의 결정 4번이 권위.
+- **슬라이스 3**: 별도 `/ws/workspaces` WebSocket, prefix 구독 필터(`?prefix=claude`), 저장/삭제 이벤트 푸시. *사용자가 그 네임스페이스를 열어보고 있을 때만* 자동 갱신, 다른 네임스페이스 작업 중에는 토스트로만 알림(사용자 작업 보호). 본 ADR 결정 5번이 권위.
+- **슬라이스 4**: 가설 1·2번(돌파 모멘텀 + 추세 전환·수급) PipelineSpec을 Claude 네임스페이스에 푸시 + 같은 기간·`max_positions`로 백테스트 실행 + 메트릭 매트릭스(총수익률/MDD/승률/샤프) 비교 — Claude–Canvas 협업의 *첫 실용 활용*.
+- **CONTEXT.md** "워크스페이스 동기화 (Claude–Canvas 협업)" 절이 *워크스페이스*/*네임스페이스* 글로서리 entry. 본 ADR이 권위 출처(글로서리는 *무엇인가*를, ADR은 *왜 그렇게*를 담는다).
+- **CLAUDE.md / 검증된 워크플로우**: 본 트랙은 [feedback_workflow_loop](../../C:/Users/ecLim/.claude/projects/C--Users-ecLim-Desktop-ToyProject-swing-trader/memory/feedback_workflow_loop.md)의 *triage → grill-with-docs (ADR 인라인) → tdd → 정직검증* 패턴 그대로 진행. 본 ADR 작성은 그 *grill-with-docs (ADR 인라인)* 단계의 산출물이다.
+- **자동매매 활성 스펙과 직교**: 두 추상화 모두 한 PipelineSpec을 영속화하지만 *디자인-타임 협업 단위*(워크스페이스)와 *런타임 실행 단위*(자동매매 활성 스펙, [ADR 0005])는 의도·생명주기·정책이 다르다. 본 ADR은 후자를 건드리지 않는다(Phase 2 [ADR 0005]·[0006] 영역). 향후 활성 스펙이 워크스페이스를 *원본*으로 참조하는 통합은 별 ADR 영역.

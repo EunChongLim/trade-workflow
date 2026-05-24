@@ -1,0 +1,146 @@
+"""WorkspaceStore — Claude–Canvas 협업 워크스페이스 저장소 (ADR 0007).
+
+JSON 파일 트리 `.cache/workspaces/{namespace}/{name}.json` 영속. atomic write,
+threading.Lock, 손상 회복은 `SettingsStore` 패턴 (settings.py)을 따른다 —
+한 워크스페이스 손상이 다른 워크스페이스에 번지지 않도록 파일당 격리.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from ..nodes import PipelineSpec
+
+
+class Workspace(BaseModel):
+    namespace: str
+    name: str
+    spec: PipelineSpec
+    label: str | None = None
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkspaceMeta(BaseModel):
+    """LIST 응답용 — spec 페이로드 제외 (드롭다운 표시에 충분, ADR 0007 결정 2번)."""
+
+    namespace: str
+    name: str
+    label: str | None = None
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_workspace(cls, ws: "Workspace") -> "WorkspaceMeta":
+        return cls(
+            namespace=ws.namespace,
+            name=ws.name,
+            label=ws.label,
+            description=ws.description,
+            created_at=ws.created_at,
+            updated_at=ws.updated_at,
+        )
+
+
+class WorkspaceStore:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._root = Path(root)
+        self._lock = threading.Lock()
+        # 테스트 결정성 위해 시각 주입 옵션 — 호출자는 보통 기본값 사용.
+        self._now: Callable[[], datetime] = now_fn or (
+            lambda: datetime.now(timezone.utc)
+        )
+
+    def _path(self, namespace: str, name: str) -> Path:
+        return self._root / namespace / f"{name}.json"
+
+    def put(
+        self,
+        namespace: str,
+        name: str,
+        *,
+        spec: PipelineSpec,
+        label: str | None = None,
+        description: str | None = None,
+    ) -> Workspace:
+        with self._lock:
+            path = self._path(namespace, name)
+            now = self._now()
+            existing = self._read(path)
+            created_at = existing.created_at if existing else now
+            ws = Workspace(
+                namespace=namespace,
+                name=name,
+                spec=spec,
+                label=label,
+                description=description,
+                created_at=created_at,
+                updated_at=now,
+            )
+            self._write(path, ws)
+            return ws
+
+    def get(self, namespace: str, name: str) -> Workspace | None:
+        with self._lock:
+            return self._read(self._path(namespace, name))
+
+    def delete(self, namespace: str, name: str) -> bool:
+        with self._lock:
+            try:
+                self._path(namespace, name).unlink()
+                return True
+            except FileNotFoundError:
+                return False
+
+    def list(self, namespace: str) -> list[WorkspaceMeta]:
+        """주어진 namespace의 워크스페이스 메타 반환 — 정렬은 파일명 오름차순.
+
+        손상된 JSON 파일(또는 Workspace 검증 실패)은 *그 파일만* 건너뛰어
+        다른 워크스페이스 LIST를 막지 않는다 (SettingsStore 회복 패턴).
+        """
+        with self._lock:
+            ns_dir = self._root / namespace
+            if not ns_dir.exists():
+                return []
+            results: list[WorkspaceMeta] = []
+            for path in sorted(ns_dir.iterdir()):
+                if not path.is_file() or path.suffix != ".json":
+                    continue
+                ws = self._read(path)
+                if ws is None:
+                    continue
+                results.append(WorkspaceMeta.from_workspace(ws))
+            return results
+
+    def _read(self, path: Path) -> Workspace | None:
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (FileNotFoundError, OSError):
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        try:
+            return Workspace.model_validate(data)
+        except Exception:
+            return None
+
+    def _write(self, path: Path, ws: Workspace) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(ws.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(path)

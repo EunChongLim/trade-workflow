@@ -10,11 +10,13 @@ from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
 from .api.settings import router as settings_router
+from .api.workspaces import router as workspaces_router
 from .data_sources import CachedDataSource, KisDataSource
 from .data_sources.errors import DataSourceError
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
+from .workspaces import WorkspaceStore
 
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
 # 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
@@ -56,6 +58,8 @@ async def lifespan(app: FastAPI):
     # 동시 in-flight 캡 (ADR 0004 "추가") — 영속 설정을 시작 시 공유
     # KisClient에 적용. 설정 PUT이 같은 클라이언트에 라이브 반영.
     app.state.settings = SettingsStore(cache_dir / "settings.json")
+    # Claude–Canvas 협업 워크스페이스 저장소 (ADR 0007) — JSON 파일 트리.
+    app.state.workspaces = WorkspaceStore(cache_dir / "workspaces")
     app.state.kis_client = base.client
     base.client.set_limit(
         app.state.settings.get("max_inflight", DEFAULT_MAX_INFLIGHT)
@@ -116,6 +120,7 @@ app.include_router(nodes_router)
 app.include_router(pipeline_router)
 app.include_router(settings_router)
 app.include_router(autotrade_router)
+app.include_router(workspaces_router)
 
 
 @app.get("/health")

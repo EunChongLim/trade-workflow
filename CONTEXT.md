@@ -11,6 +11,7 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매
 - [ADR 0004](docs/adr/0004-kis-sole-data-source.md) — KIS 단독 데이터소스 (+동시성·재시도 후속)
 - [ADR 0005](docs/adr/0005-trade-node-three-modes-and-autotrade-daemon.md) — Trade 3모드 노드 + 자동매매 데몬
 - [ADR 0006](docs/adr/0006-paper-only-hard-guard-live-blocked.md) — 모의 전용 하드가드 (실운영 차단)
+- [ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md) — Claude–Canvas 워크스페이스 동기화 (워크스페이스/네임스페이스 협업 모델)
 
 ## Language
 
@@ -140,6 +141,18 @@ _Avoid_: 일시정지, 에러 상태, 휴면
 백엔드 재기동 시 장마감 자격 판정을 1회 평가해 *오늘* 거래일이 미처리면 즉시 1회 실행하는 것 — 빠뜨린 과거 거래일은 소급하지 않는다.
 _Avoid_: 백필, 소급 처리, 재처리
 
+### 워크스페이스 동기화 (Claude–Canvas 협업)
+
+**워크스페이스 (Workspace)**:
+명명된 파이프라인 저장본 + 메타데이터(label/description/timestamps). `(namespace, name)` 평탄 2축으로 식별. 캔버스에서 *불러오기/저장*의 단위로, 휘발성 파이프라인 그래프와 다른 *영속* 추상화. 한 워크스페이스 = 한 PipelineSpec 1:1.
+_Avoid_: 보드, 슬롯, 캔버스 (UI 표면), 프리셋
+
+**네임스페이스 (Namespace)**:
+워크스페이스를 격리하는 prefix. `user/` = 사용자가 자유롭게 작업, `claude/` = AI(이 도구의 협업 파트너)가 푸시한 *읽기 전용* 영역. 두 prefix 화이트리스트로 격리되며, 이를 통해 *Claude → 사용자* 단방향 협업 채널이 의미적으로 강제됨(코드 차원 가드는 prefix 화이트리스트, UI 차원 강제는 *read-only + 사본* 정책).
+_Avoid_: 폴더, 그룹, 채널 (전송 채널과 혼동)
+
+권위 출처: [ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md).
+
 ## Relationships
 
 - 한 **파이프라인**은 여러 **노드**의 연결 그래프
@@ -154,6 +167,8 @@ _Avoid_: 백필, 소급 처리, 재처리
 - **자가치유**는 **포지션 진실원본** 재조회와 **주문 멱등 판정**으로 성립한다 — **처리한 거래일** 마커가 아님
 - 스케줄러는 **자동매매 활성 스펙**을 매 영업일 장마감 후 자동 구동한다 (Phase 2 동시 1개, 사용자 명시 활성화 후)
 - **트레이딩 중지**는 *시도된 실행의 실패*로만 켜진다 — *미시도 갭*(프로세스 down)은 실패가 아니라 **기동 catch-up** 대상이며 **자가치유**가 처리한다
+- 한 **워크스페이스**는 정확히 한 **파이프라인**(PipelineSpec) + 메타데이터를 영속화하는 단위 (1:1)
+- **네임스페이스**(`user/` vs `claude/`)는 *Claude → 사용자* 단방향 협업 채널을 의미적으로 강제한다 — `claude/*`는 사용자가 *읽기 전용*으로만 보고 *복제 후* 자기 네임스페이스에 수정하는 식. 백엔드는 prefix 화이트리스트 가드만, UI가 read-only + 사본 정책을 강제 ([ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md))
 
 ## Phasing
 
