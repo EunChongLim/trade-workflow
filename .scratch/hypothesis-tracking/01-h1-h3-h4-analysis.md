@@ -133,6 +133,37 @@ POST /pipeline/run 단계별 진단 4건으로 *데이터 인프라 한계* 명�
 
 spawn_task로 분리. backend `get_ohlcv`/`CachedDataSource` 정책 개선 후 OOS 재시도 가능. Acceptance = 진단 4 spec이 90+/99 통과.
 
+### ✅ spawn #3 완료 (2026-05-25, commit 2184afa) — Root cause 정정
+
+**메인 세션 가설(페이지네이션 함정) 틀림**. spawn agent의 라이브 검증 결과:
+
+- KIS endpoint(`FHKST03010100`)는 *backward 100영업일* 정상 응답 (5 case 확정)
+- 진짜 원인은 `CachedDataSource._write_meta`의 *합집합 메타 정책*
+- 여러 호출의 fetched range가 단일 `[min, max]`로 박혀 *호출 사이 물리적 gap이 cache hit 빈 슬라이스*로 영구화
+
+**Fix 요약**:
+- 메타 스키마 → `fetched_intervals` 호출 단위 interval list
+- cache hit = 단일 interval 풀 커버 검사
+- 병합 = 겹침·calendar 1day 인접 자동 (backward 페이지네이션 자연 수렴)
+- 디렉토리 bump: `ohlcv_v2 / investor_v3 / index_ohlcv_v2`
+- 페이지네이션 코드 무수정
+
+**검증 결과**:
+| 진단 | 옛 | 새 |
+|---|---|---|
+| 005930 단발 RSI[0,100] | 0/1 | **1/1** (모든 시점) |
+| large RSI[0,100] 2020 | 1/99 | **86/86** (생존편향 13종목 미상장) |
+| large RSI[0,100] 2022 | 3/99 | **94/94** |
+| large RSI[0,100] 2024 | 1/99 | **97/97** |
+| **H7 gc·foreign 2024-06-15** | **0·0** | **20·2** ✨ |
+| pytest | — | 580 passed |
+
+→ **가설 7·8b OOS 재실행 가능**. 새 cache 콜드 1회 느림. 권위 출처 = ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix" 인라인 + [.scratch/kis-ohlcv-fetch/issues/01-*.md](../kis-ohlcv-fetch/issues/01-historical-ohlcv-cache-poisoning.md).
+
+### 본 트랙 학습 메타 — *추측 vs 라이브 검증*
+
+메인 세션이 *페이지네이션 함정*으로 추측한 root cause가 *틀렸음*. spawn agent의 라이브 5 case 검증이 *진짜 원인 발견*. 메모리 [feedback_verify_exact_reported_path](C:\Users\ecLim\.claude\projects\C--Users-ecLim-Desktop-ToyProject-swing-trader\memory\feedback_verify_exact_reported_path.md) 패턴 강화: **추측 기반 fix는 라이브 검증으로 정정 가능**. 본 트랙의 모범 사례.
+
 ## 비차단 후속
 
 - **★★★ Step 4 — 적응형 layer** (별 큰 슬라이스)
