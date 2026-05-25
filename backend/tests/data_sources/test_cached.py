@@ -250,6 +250,159 @@ def test_empty_response_is_still_cached(tmp_path: Path):
     assert len(base_calls) == 1
 
 
+# ─────────────────────────────────────────────────────────────────────
+# fetched_intervals — 호출 단위 분리 보존 (ADR 0004 2026-05-25 OHLCV fetch fix)
+# 호출들의 fetched range를 *합집합 [min, max]*으로 박는 옛 정책은 호출
+# 사이의 *물리적 gap*을 cache hit 빈 슬라이스로 변질시켰다 (가설 7·8b OOS
+# 거래 0건 root cause). 새 정책은 호출 단위 interval list로 분리 보존.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_ohlcv_gap_slice_misses_cache_with_disjoint_calls(tmp_path: Path):
+    """분리된 두 호출 사이의 gap 슬라이스는 cache hit 빈 결과가 아니라 miss.
+
+    옛 합집합 정책 메타는 [min, max]로 박혀 gap 요청을 hit으로 빈 슬라이스
+    반환 → 본 회귀의 root cause. interval list는 호출 단위 분리 보존.
+    """
+    # 호출 A 범위([2017-08-21, 2018-01-02]) + 호출 B 범위([2024-08-01, 2026-05-22])
+    # base는 gap 시점에도 실데이터 보유 — cache miss로 위임되어야 반환됨
+    all_data = pd.concat(
+        [
+            _make_ohlcv("005930", ["2017-08-21", "2018-01-02"]),
+            _make_ohlcv("005930", ["2024-08-01", "2025-12-31", "2026-05-22"]),
+            _make_ohlcv("005930", ["2020-06-01", "2020-06-10"]),  # gap 시점
+        ],
+        ignore_index=True,
+    )
+    base = _CountingDataSource(ohlcv=all_data)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    # 호출 A: 과거 short range
+    cached.get_ohlcv(["005930"], date(2017, 8, 21), date(2018, 1, 2))
+    # 호출 B: 최근 long range
+    cached.get_ohlcv(["005930"], date(2024, 8, 1), date(2026, 5, 23))
+    base.calls.clear()
+
+    # 호출 C: 호출 A·B 사이 gap → cache miss, base 위임
+    df_c = cached.get_ohlcv(["005930"], date(2020, 4, 30), date(2020, 6, 15))
+
+    base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_calls) == 1, (
+        "gap 시점은 cache miss여야 정상 (옛 합집합 정책이면 hit으로 0건)"
+    )
+    assert len(df_c) == 2  # base 데이터 2020-06-01, 2020-06-10
+
+
+def test_ohlcv_touching_intervals_merge_into_single(tmp_path: Path):
+    """calendar 1day로 닿는 interval은 단일로 병합되어 span 요청도 hit.
+
+    backward 페이지네이션은 `cur_end = earliest - 1day`로 *항상 1day 인접*
+    호출을 만들므로, 인접 병합 정책은 정상 페이지네이션 결과가 단일
+    interval로 자연 수렴함을 보장한다.
+    """
+    all_data = _make_ohlcv("005930", ["2025-01-02", "2025-01-03", "2025-01-04"])
+    base = _CountingDataSource(ohlcv=all_data)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 2), date(2025, 1, 3))  # interval A
+    # A.end + 1day == B.start → 인접
+    cached.get_ohlcv(["005930"], date(2025, 1, 4), date(2025, 1, 4))
+    base.calls.clear()
+
+    # span 요청: 인접 병합 시 단일 interval [2025-01-02, 2025-01-04] hit
+    df = cached.get_ohlcv(["005930"], date(2025, 1, 2), date(2025, 1, 4))
+
+    base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_calls) == 0, "인접 interval 자동 병합 → span 요청도 hit"
+    assert len(df) == 3
+
+
+def test_ohlcv_overlapping_intervals_merge_into_single(tmp_path: Path):
+    """겹치는 interval은 단일로 병합 (기존 wider-range 케이스의 자연 동작)."""
+    all_data = _make_ohlcv(
+        "005930", ["2025-01-02", "2025-01-05", "2025-01-08", "2025-01-12"]
+    )
+    base = _CountingDataSource(ohlcv=all_data)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 10))  # interval A
+    cached.get_ohlcv(["005930"], date(2025, 1, 5), date(2025, 1, 15))  # 겹침
+    base.calls.clear()
+
+    # 병합된 단일 interval [2025-01-01, 2025-01-15] hit
+    df = cached.get_ohlcv(["005930"], date(2025, 1, 2), date(2025, 1, 12))
+
+    base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_calls) == 0
+    assert len(df) == 4
+
+
+def test_ohlcv_request_spanning_two_disjoint_intervals_misses(tmp_path: Path):
+    """두 분리 interval에 걸치는 요청은 단일 interval 풀 커버 안 되어 miss."""
+    all_data = _make_ohlcv("005930", ["2025-01-02", "2025-01-20"])
+    base = _CountingDataSource(ohlcv=all_data)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 2), date(2025, 1, 2))
+    cached.get_ohlcv(["005930"], date(2025, 1, 20), date(2025, 1, 20))
+    base.calls.clear()
+
+    # 두 분리 interval 걸침 → 단일 interval 풀 커버 못함 → miss
+    cached.get_ohlcv(["005930"], date(2025, 1, 2), date(2025, 1, 20))
+
+    base_calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(base_calls) == 1, (
+        "두 분리 interval에 걸치는 요청은 cache miss (단일 interval 풀 커버 검사)"
+    )
+
+
+def test_ohlcv_meta_persists_fetched_intervals_schema(tmp_path: Path):
+    """메타 JSON은 `fetched_intervals` 배열 스키마로 영속 (옛 단일 스키마 폐기)."""
+    import json
+
+    all_data = _make_ohlcv("005930", ["2025-01-02"])
+    base = _CountingDataSource(ohlcv=all_data)
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_ohlcv(["005930"], date(2025, 1, 1), date(2025, 1, 5))
+    cached.get_ohlcv(["005930"], date(2025, 2, 1), date(2025, 2, 5))  # 분리 호출
+
+    # 디렉토리는 ohlcv_v2 (bump). 메타 파일 위치 확인.
+    meta_path = tmp_path / "ohlcv_v2" / "005930.meta.json"
+    assert meta_path.exists(), f"메타 파일 위치: {meta_path}"
+    meta = json.loads(meta_path.read_text())
+    assert "fetched_intervals" in meta, f"새 스키마 키 누락: {meta}"
+    intervals = meta["fetched_intervals"]
+    # 두 분리 호출 → interval 2개 (정상 정렬, 분리 보존)
+    assert len(intervals) == 2
+    assert intervals[0] == {"start": "2025-01-01", "end": "2025-01-05"}
+    assert intervals[1] == {"start": "2025-02-01", "end": "2025-02-05"}
+
+
+def test_index_ohlcv_gap_slice_misses_cache_with_disjoint_calls(tmp_path: Path):
+    """지수 OHLCV도 동일 정책 — 분리 호출 사이 gap은 cache miss."""
+    all_data = pd.concat(
+        [
+            _make_index_ohlcv(["2017-08-21", "2018-01-02"]),
+            _make_index_ohlcv(["2024-08-01", "2026-05-22"]),
+            _make_index_ohlcv(["2020-06-01"]),  # gap 시점
+        ],
+        ignore_index=True,
+    )
+    base = _CountingDataSource(index_ohlcv={"0001": all_data})
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+
+    cached.get_index_ohlcv("0001", date(2017, 8, 21), date(2018, 1, 2))
+    cached.get_index_ohlcv("0001", date(2024, 8, 1), date(2026, 5, 23))
+    base.calls.clear()
+
+    df_c = cached.get_index_ohlcv("0001", date(2020, 4, 30), date(2020, 6, 15))
+
+    base_calls = [c for c in base.calls if c[0] == "get_index_ohlcv"]
+    assert len(base_calls) == 1, "지수 OHLCV gap도 cache miss"
+    assert len(df_c) == 1
+
+
 def _make_index_ohlcv(dates: list[str]) -> pd.DataFrame:
     return pd.DataFrame(
         [

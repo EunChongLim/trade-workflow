@@ -2,8 +2,11 @@
 
 영업일 데이터는 한 번 가져오면 변경되지 않으므로 영구 캐시한다.
 
-- OHLCV / investor: ``cache_dir/ohlcv/<ticker>.parquet`` 등 ticker별 누적 Parquet.
-  요청 범위가 캐시 범위에 포함되면 hit, 아니면 base 호출 후 merge.
+- OHLCV / investor: ``cache_dir/ohlcv_v2/<ticker>.parquet`` 등 ticker별 누적 Parquet.
+  메타는 *호출 단위 fetched_intervals*(겹치거나 calendar 1day 인접한 interval은
+  자동 병합) — 합집합 [min, max] 단일 range는 호출 사이 gap을 cache hit 빈
+  슬라이스로 변질시키므로 폐기 (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix").
+  요청 [a, b]가 *단일 interval에 풀 포함*되면 hit, 아니면 base 호출 후 merge.
 - 메타(ticker_names/market_cap_size/listing_dates/listed_shares/all_tickers):
   마스터 기반 0 KIS콜 passthrough. market_cap은 캐시된 get_ohlcv 기반 베이스 Template Method.
 - ``reference_date=None``(최신)은 캐시 hit 안 함 — 매일 변경될 수 있으므로.
@@ -13,7 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -35,16 +38,18 @@ class CachedDataSource(DataSource):
         self._io_lock = threading.Lock()
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
-        self._ohlcv_dir = self._cache_dir / "ohlcv"
+        # ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix": 메타 스키마 변경
+        # (단일 [start, end] → fetched_intervals 리스트)에 따른 디렉토리 bump.
+        # 옛 `.cache/ohlcv/`(합집합 메타로 cache poisoning 영구) 자연 잔존, 미사용.
+        self._ohlcv_dir = self._cache_dir / "ohlcv_v2"
         self._ohlcv_dir.mkdir(parents=True, exist_ok=True)
-        # ADR 0004 "추가 — 2026-05-25": investor endpoint 교체(FHKST01010900→
-        # FHPTJ04160001) + 백만원→원 단위 변환에 따른 cache 무효화. 옛 디렉토리
-        # `.cache/investor/`(백만원 단위 + 옛 endpoint 응답)는 자연 잔존하지만
-        # 미사용. .mst 스키마 bump 선례(ADR 재개정) 동형.
-        self._investor_dir = self._cache_dir / "investor_v2"
+        # ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix": investor도 동일 메타
+        # 스키마 마이그레이션 (`investor_v2` → `investor_v3`). 동일 cache 정책 공유.
+        self._investor_dir = self._cache_dir / "investor_v3"
         self._investor_dir.mkdir(parents=True, exist_ok=True)
         # 지수 OHLCV 캐시 — index_code별 단일 long parquet
-        self._index_ohlcv_dir = self._cache_dir / "index_ohlcv"
+        # ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix": 동일 스키마 bump.
+        self._index_ohlcv_dir = self._cache_dir / "index_ohlcv_v2"
         self._index_ohlcv_dir.mkdir(parents=True, exist_ok=True)
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
@@ -174,15 +179,19 @@ class CachedDataSource(DataSource):
     def _read_cache_slice(
         cls, path: Path, start: date, end: date
     ) -> pd.DataFrame | None:
-        """fetched 범위가 요청 범위를 커버하면 슬라이스 반환, 아니면 ``None``.
+        """요청 [start, end]가 *단일 fetched interval에 풀 포함*되면 슬라이스 반환,
+        아니면 ``None``.
 
-        base가 빈 결과를 줘서 parquet 파일이 없지만 메타에 fetched 범위만 있는 경우는
-        빈 DataFrame을 hit로 반환 (재호출 방지).
+        합집합 메타 [min, max] 단일 range 정책은 호출 사이 gap을 cache hit 빈
+        슬라이스로 변질시켜 폐기 (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix").
+        두 분리 interval에 걸치는 요청도 miss — base 위임 후 다음 호출에서
+        병합되면 hit. base가 빈 결과를 줘서 parquet 파일이 없어도 단일 interval
+        풀 커버되면 빈 DataFrame을 hit로 반환 (재호출 방지).
         """
-        meta = cls._read_meta(path)
-        if meta is None:
-            return None
-        if meta["fetched_start"] > start or meta["fetched_end"] < end:
+        intervals = cls._read_meta(parquet_path=path)
+        if intervals is None or not _covered_by_single_interval(
+            intervals, start, end
+        ):
             return None
         if not path.exists():
             return pd.DataFrame()
@@ -219,10 +228,10 @@ class CachedDataSource(DataSource):
         cls, path: Path, start: date, end: date
     ) -> pd.DataFrame | None:
         """``_read_cache_slice``의 index 전용 변형 — ticker 컬럼 없음."""
-        meta = cls._read_meta(path)
-        if meta is None:
-            return None
-        if meta["fetched_start"] > start or meta["fetched_end"] < end:
+        intervals = cls._read_meta(parquet_path=path)
+        if intervals is None or not _covered_by_single_interval(
+            intervals, start, end
+        ):
             return None
         if not path.exists():
             return pd.DataFrame(columns=_INDEX_OHLCV_COLUMNS)
@@ -258,27 +267,72 @@ class CachedDataSource(DataSource):
         return parquet_path.with_suffix(".meta.json")
 
     @classmethod
-    def _read_meta(cls, parquet_path: Path) -> dict | None:
+    def _read_meta(cls, parquet_path: Path) -> list[tuple[date, date]] | None:
+        """``fetched_intervals`` 리스트를 ``(start, end)`` 튜플로 반환.
+
+        파일 없으면 ``None`` (메타 없음 = 첫 호출). 스키마는 ADR 0004 "추가 —
+        2026-05-25 OHLCV fetch fix": ``{"fetched_intervals": [{"start": "...",
+        "end": "..."}, ...]}``. 옛 단일 range 스키마(``fetched_start``/
+        ``fetched_end``)는 디렉토리 bump로 자연 무시.
+        """
         mp = cls._meta_path(parquet_path)
         if not mp.exists():
             return None
         raw = json.loads(mp.read_text())
-        return {
-            "fetched_start": date.fromisoformat(raw["fetched_start"]),
-            "fetched_end": date.fromisoformat(raw["fetched_end"]),
-        }
+        intervals = raw.get("fetched_intervals", [])
+        return [
+            (date.fromisoformat(iv["start"]), date.fromisoformat(iv["end"]))
+            for iv in intervals
+        ]
 
     @classmethod
     def _write_meta(
         cls, parquet_path: Path, fetched_start: date, fetched_end: date
     ) -> None:
-        existing = cls._read_meta(parquet_path)
-        if existing is not None:
-            fs = min(existing["fetched_start"], fetched_start)
-            fe = max(existing["fetched_end"], fetched_end)
-        else:
-            fs = fetched_start
-            fe = fetched_end
+        existing = cls._read_meta(parquet_path) or []
+        merged = _add_interval(existing, fetched_start, fetched_end)
         cls._meta_path(parquet_path).write_text(
-            json.dumps({"fetched_start": fs.isoformat(), "fetched_end": fe.isoformat()})
+            json.dumps(
+                {
+                    "fetched_intervals": [
+                        {"start": s.isoformat(), "end": e.isoformat()}
+                        for s, e in merged
+                    ]
+                }
+            )
         )
+
+
+# ─────────────────────────────────────────────────────────────────────
+# fetched_intervals 헬퍼 — 모듈 레벨, 다른 cache 정책에서도 재사용 가능
+# (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix")
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _covered_by_single_interval(
+    intervals: list[tuple[date, date]], start: date, end: date
+) -> bool:
+    """``[start, end]``를 풀 커버하는 단일 interval이 있는지."""
+    return any(s <= start and e >= end for s, e in intervals)
+
+
+def _add_interval(
+    existing: list[tuple[date, date]], start: date, end: date
+) -> list[tuple[date, date]]:
+    """새 interval을 추가하면서 *겹치거나 calendar 1day 인접*한 interval들을
+    단일로 병합. 결과는 start 오름차순 정렬, interval은 비-중첩.
+
+    backward 페이지네이션은 ``cur_end = earliest - 1day``로 *항상 1day 인접*한
+    호출을 만들어 자연 단일 interval로 수렴 — 정상 연속 fetch가 cache 정합성을
+    유지하는 핵심 불변식.
+    """
+    all_ivs = sorted([*existing, (start, end)])
+    merged: list[tuple[date, date]] = []
+    for s, e in all_ivs:
+        if merged and merged[-1][1] + timedelta(days=1) >= s:
+            # 겹침 또는 calendar 1day 인접 — 단일 interval로 병합
+            prev_s, prev_e = merged[-1]
+            merged[-1] = (prev_s, max(prev_e, e))
+        else:
+            merged.append((s, e))
+    return merged

@@ -406,7 +406,7 @@ class _BacktestEngine:
         )
         if not result.terminal_node_ids:
             print(  # [DEBUG-BT]
-                f"[DEBUG-BT]   no terminal_node_ids", flush=True
+                "[DEBUG-BT]   no terminal_node_ids", flush=True
             )
             return
         terminal_id = result.terminal_node_ids[0]
@@ -422,7 +422,7 @@ class _BacktestEngine:
         idx = bday_index.get(visit_t)
         if idx is None or idx + 1 >= len(business_days):
             print(  # [DEBUG-BT]
-                f"[DEBUG-BT]   no next business day — entry impossible",
+                "[DEBUG-BT]   no next business day — entry impossible",
                 flush=True,
             )
             return  # 다음 영업일 없음 — 진입 불가
@@ -477,7 +477,7 @@ class _BacktestEngine:
             # 모니터링 buffer에 emit해 사용자가 "왜 진입 0인지" 거래 탭에서
             # 즉시 추적 가능하게 한다.
             print(  # [DEBUG-BT]
-                f"[DEBUG-BT]   EMIT 진입_skip ohlcv_missing", flush=True
+                "[DEBUG-BT]   EMIT 진입_skip ohlcv_missing", flush=True
             )
             report_partial_trades(
                 [

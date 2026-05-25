@@ -154,3 +154,30 @@ Phase 1 시장 데이터 소스를 **한국투자증권 KIS Open API 단독**으
 **거부한 대안**: ① 단일 호출 30일치만, 페이지네이션 보류 — backtest 기간이 30일을 넘으면 데이터 부족으로 종목이 조용히 false-negative 탈락이라 거부, MVP라도 backtest 정확성 우선. ② 백만원 단위 유지 + description "(백만원)" 재정의 — 다른 도메인(시총·거래대금) 원 단위와 비일관, 입력 직관 깨짐, 사용자도 명시 거부. ③ 옛 endpoint 유지하고 backtest에서 외국인 필터 차단 — KIS가 *직접 줄 수 있는* 데이터를 못 쓰게 막는 불필요한 기능 상실(2026-05-22 `get_market_cap` 합성 결정과 동일 정신, 능력 갭이 아니라 endpoint 미스매치). ④ 단위 변환 안 하고 default·docs를 일치 — *원 단위로 의도된* min_amount가 잘못된 임계로 누적되는 위험 잔존.
 
 **교훈**: 외부 API endpoint를 처음 도입할 때 *Request 파라미터에 시점/날짜 입력이 없으면 과거 조회 불가*다 (시점 가변성의 명시적 입력이 없으면 endpoint는 호출 시점 기준이라 봐야 함). 어댑터 함수 시그니처(`start`, `end`)와 endpoint 능력의 미스매치는 단위 테스트(fake) 시점엔 못 잡고 *과거 reference_time으로 backtest해야* 비로소 드러나는 클래스 버그. → 신규 KIS endpoint 도입 시 (a) 스펙 시트의 Request Query Parameter에 시점 입력이 있는지 확인, (b) 어댑터 첫 라이브 검증을 *과거 일자*로 한 번 더 한다.
+
+## 추가 — 2026-05-25: CachedDataSource 메타 합집합 정책 폐기, fetched_intervals 도입 (OHLCV 과거 fetch fix)
+
+**상태**: 본 ADR 본문 *"`CachedDataSource`(parquet)로 웜 실행은 빠르다"* 의 캐시 동작 모델을 **정밀화**한다 — 캐시 메타는 *호출 단위 interval list*로 저장. KIS OHLCV endpoint(FHKST03010100)와 `_fetch_ohlcv_paged` 페이지네이션 코드는 *라이브 검증 결과 의도된 동작 확정*으로 수정 없음. 이슈: `.scratch/kis-ohlcv-fetch/issues/01-historical-ohlcv-cache-poisoning.md` (예정).
+
+**근거 — endpoint·페이지네이션 정상, 메타 합집합이 단일 root cause**:
+
+1. **KIS endpoint 라이브 5 case 검증** (ticker=005930, FHKST03010100): DATE_2 기준 backward 최대 100영업일치를 array 최신→과거 순으로 반환. range가 100영업일 미만이면 그 범위 내 모든 영업일만 반환 (C1 21영업일 range → 20 rows, C4 62영업일 range → 63 rows). DATE_1은 *과거 한계*만 강제. **코드의 backward 페이지네이션 의도는 정확** — `_fetch_ohlcv_paged`의 `cur_end = earliest - 1day` 진행과 `len(out2) < 100 or earliest <= start_s` 종료 조건이 endpoint 실제 동작과 정합. *< 100 = DATE_1까지 도달*이 항상 성립.
+2. **Cache poisoning 라이브 재현**: 임시 cache_dir에서 호출 A(2017-08-21~2018-01-02, received 88 rows) → 호출 B(2024-08-01~2026-05-23, received 437 rows) 순차 실행 후 호출 C(2020-04-30~2020-06-15) → **0 rows 반환**. prod `.cache/ohlcv/005930.parquet`의 evidence(rows=448, 분포 {2017:87, 2018:1, 2019~2023:0, 2024:23, 2025:242, 2026:95}, 메타 [2017-08-21, 2026-05-22])와 정확히 일치. 가설 7·8b OOS(2020-2023) backtest 거래 0건, 진단 4의 RSI 통과 1~3/99의 단일 원인.
+3. **`_write_meta`의 합집합 정책이 root cause**: 기존 `fs = min(existing, new); fe = max(existing, new)`로 *호출들의 fetched range를 합집합*해 단일 [start, end]로 박는다. 호출 A와 B 사이 *물리적 gap*(2018-2023)이 메타에는 *풀 커버*로 기록 → `_read_cache_slice`의 `meta["fetched_start"] <= start AND meta["fetched_end"] >= end` 조건이 *gap 슬라이스도 hit 판정* → 빈 parquet 슬라이스를 영구 반환. fake DataSource 테스트는 cache 미관여라 못 잡음(2026-05-25 investor 절 교훈 동형).
+
+**새 결정**:
+
+1. **메타 데이터 모델을 `fetched_intervals` interval list로 마이그레이션**: JSON 스키마 `{"fetched_intervals": [{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}, ...]}` — 호출 단위 [start, end]를 정렬·중복없는 interval list로 보존. 기존 단일 `{fetched_start, fetched_end}` 스키마는 폐기.
+2. **`_read_cache_slice` cache hit 판정**: 요청 [a, b]가 *어떤 단일 interval에 풀 포함*(`interval.start <= a AND interval.end >= b`)되면 hit. 그렇지 않으면 miss → base 호출. **두 interval에 걸치는 요청도 miss** — 호출 단위 정합성 우선(다음 호출로 두 interval이 자연 병합되면 이후 hit). 단순·결정적.
+3. **`_write_meta` 병합 정책**: 새 호출의 [start, end]를 list에 추가하되, *겹치거나 인접한*(end+1day == 차기 interval.start) interval은 *단일 interval로 병합* — 정상적인 연속 fetch는 자연 통합되어 결국 단일 interval에 수렴. gap이 있는 호출들은 분리 보존되어 *gap 슬라이스가 cache hit으로 잘못 빈 결과를 반환하는 일이 없다*.
+4. **Cache 디렉토리 bump**: `.cache/ohlcv` → `.cache/ohlcv_v2` 디렉토리 변경(메타 스키마 변경, .mst v2→v3 + investor v1→v2 bump 선례 동형). 동일 시점에 `.cache/investor_v2` → `.cache/investor_v3`도 같은 스키마 마이그레이션(동일 cache 정책 공유, 동형 fix). 옛 디렉토리는 자연 잔존 후 수동 정리(자동 삭제는 안전 마진 외).
+5. **페이지네이션 코드 무수정**: `_fetch_ohlcv_paged`·`_fetch_investor_paged`·`_fetch_index_ohlcv_paged` 종료 조건과 backward 진행 모두 endpoint 실제 동작과 정합 — 라이브 검증으로 확정. 본 절은 *cache 정책*만 변경.
+
+**거부한 대안**:
+
+① **단일 interval 유지 + 영업일 캘린더 비교** — 메타에 풀 range를 박고 cache hit 시 *영업일 캘린더와 actual rows 비교해 gap 검출*. 영업일 캘린더 자체가 `get_business_days` → `get_ohlcv`라 순환, 거래정지·상장 전 영업일은 *영구 gap*이라 매번 재fetch로 cache 무용 + base 비용 폭증.
+② **단일 interval 유지, 합집합 폐기 (마지막 호출 range만 기록)** — 옛 호출 데이터가 메타에서 잊혀져 cache miss → 재fetch. parquet은 보존이지만 메타가 판정 권위라 활용 불가, cache 이득 손실.
+③ **페이지네이션 종료 조건 강화 (`len < 100` 제거, `earliest <= start_s`만)** — 라이브 검증으로 *< 100 = DATE_1 도달*이 항상 성립함을 확정해 무의미. 진짜 transient 부분 응답(EGW00316 등)은 이미 backoff retry 패밀리(`_RETRYABLE_MSG_CDS`)로 처리.
+④ **호출자 책임 위임 (Backtest 엔진이 전체 range 단일 호출로 사전 fetch)** — 어댑터 정합성 미해결, adhoc analysis·notebook 등 다른 호출 패턴에서 재발. 어댑터 자체가 호출 패턴에 견고해야 단일 데이터 진입점 원칙 유지.
+
+**교훈**: 캐시 메타가 *호출의 합집합*이면 *호출들 사이의 gap*이 *cache hit 빈 슬라이스*로 변질된다 — 합집합은 정보 손실 연산이고, fetched range는 *호출 단위 단순 추적*이 아니라 *어떤 [start, end]에 실제 데이터가 있는지 권위 출처*다. 메타를 *호출 단위 interval list*로 두면 호출의 자연 경계가 보존되고 정상 연속 fetch는 자연 병합된다. 능력 갭이 아니라 *메타 정책의 단일 root cause*. (2026-05-25 investor 절 교훈 "단위 테스트는 cache 미관여라 못 잡음 → *과거 reference_time*으로 라이브 검증"의 cache 동작 판(版) — fake 테스트는 cache hit 판정과 무관해 메타 정책 결함을 못 잡고, *prod cache evidence + 임시 cache로 호출 시퀀스 재현*만이 root cause를 노출.)
