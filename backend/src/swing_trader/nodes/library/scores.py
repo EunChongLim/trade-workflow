@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from datetime import timedelta
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import pandas as pd
 from pydantic import Field, model_validator
@@ -225,4 +225,77 @@ class TotalScoreNode(ScoreNode):
         w_series = pd.Series(weights, dtype="float64")
         weighted = df[cols].astype("float64").mul(w_series, axis=1)
         out["score_total"] = weighted.sum(axis=1, skipna=False)
+        return out
+
+
+_INDEX_CODES = {"KOSPI": "0001", "KOSDAQ": "1001"}
+
+
+def _period_return(ohlcv: pd.DataFrame, period: int) -> float | None:
+    """``date`` 컬럼이 있는 OHLCV에서 N일 수익률(``close_last / close_{N전} - 1``).
+
+    데이터가 ``period + 1`` 행 미만이거나 기준 종가가 0 이하면 None.
+    """
+    if len(ohlcv) < period + 1:
+        return None
+    g = ohlcv.sort_values("date")
+    last_close = float(g.iloc[-1]["close"])
+    base_close = float(g.iloc[-(period + 1)]["close"])
+    if base_close <= 0:
+        return None
+    return last_close / base_close - 1.0
+
+
+class RelativeStrengthScoreParams(ParamsBase):
+    index: Literal["KOSPI", "KOSDAQ"] = Field(
+        default="KOSPI", description="상대강도 비교 기준 지수"
+    )
+    period: int = Field(default=20, ge=1, description="N일 수익률 계산 기간 (영업일)")
+
+
+class RelativeStrengthScoreNode(ScoreNode):
+    """종목의 *지수 대비* N일 수익률 스프레드를 점수화 (지수 대비 상대강도).
+
+    ``score_rel_strength = 종목 N일 수익률 − 지수 N일 수익률`` (fraction). 부호가 의미:
+    **> 0 = 시장(지수) 아웃퍼폼, < 0 = 언더퍼폼**. 모집단 백분위가 아니라 *절대 스프레드*라
+    ``TotalScore``처럼 절대값 비교·``ScoreThreshold(≥ 0)`` 페어가 가능하다. (모멘텀 점수는
+    절대 수익률이라 '시장 덕에 오른' 종목을 못 가르지만, 본 노드는 시장과의 격차로 가른다.)
+    종목/지수 데이터 부족 시 NaN.
+    """
+
+    type_name = "relative_strength_score"
+    display_name = "상대강도 점수"
+    Params = RelativeStrengthScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        out = df.copy()
+        if len(df) == 0:
+            out["score_rel_strength"] = pd.Series(dtype="float64")
+            return out
+
+        period = self.params.period
+        today = context.now()
+        start = today - timedelta(days=period * 2 + 14)
+
+        index_code = _INDEX_CODES[self.params.index]
+        index_df = context.data_source.get_index_ohlcv(index_code, start, today)
+        index_return = _period_return(index_df, period)
+
+        spreads: dict[str, float] = {}
+        if index_return is not None:
+            tickers = df["ticker"].tolist()
+            ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+            for ticker in tickers:
+                group = ohlcv[ohlcv["ticker"] == ticker]
+                stock_return = _period_return(group, period)
+                if stock_return is None:
+                    continue
+                spreads[ticker] = stock_return - index_return
+
+        out["score_rel_strength"] = out["ticker"].map(spreads).astype("float64")
         return out

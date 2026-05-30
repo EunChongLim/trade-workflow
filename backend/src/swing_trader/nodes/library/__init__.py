@@ -27,6 +27,7 @@ from .stock_detail_card import StockDetailCardOutputNode
 from .scores import (
     DemandScoreNode,
     MomentumScoreNode,
+    RelativeStrengthScoreNode,
     TotalScoreNode,
     VolumeScoreNode,
 )
@@ -47,6 +48,7 @@ ALL_LIBRARY_NODES = [
     MarketTrendFilterNode,
     VolumeScoreNode,
     MomentumScoreNode,
+    RelativeStrengthScoreNode,
     DemandScoreNode,
     TotalScoreNode,
     ScoreThresholdFilterNode,
@@ -97,6 +99,7 @@ __all__ = [
     "MomentumScoreNode",
     "MovingAverageAlignedFilterNode",
     "NDayHighFilterNode",
+    "RelativeStrengthScoreNode",
     "RSIRangeFilterNode",
     "ResultListOutputNode",
     "ScoreThresholdFilterNode",

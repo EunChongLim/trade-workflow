@@ -2,10 +2,20 @@
 
 # [Enhancement] 상대강도(지수 대비) Score 노드
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 
 Parent: [PRD](../PRD.md) — 전황 방법론 파이프라인.
+
+## 설계 정정 (2026-05-30, TDD 계획 중 발견 · 사용자 승인)
+
+원안의 *"스프레드 → 백분위 순위"*는 **모멘텀 점수와 수학적으로 동일**(모든 종목에서 같은 값[지수 수익률]을 빼면 순위 불변)이라 폐기. **raw 스프레드**로 변경:
+
+- `score_rel_strength = 종목 N일 수익률 − 지수 N일 수익률` (부호 의미: **>0 = 시장 아웃퍼폼**, <0 = 언더퍼폼). fraction 단위.
+- 백분위 ❌ → **절대값 Score**(기존 `TotalScore` 선례). `_PercentileScoreNode` 아닌 일반 `ScoreNode`.
+- `ScoreThreshold(≥ 0)`와 페어 = "시장 이긴 종목만".
+- 백분위/섹터-상대는 이슈 05(vs 동일섹터)가 적합 — 벤치마크가 종목마다 달라 거긴 순위가 의미 있음.
+- 아래 본문의 '백분위' 언급은 이 절로 대체됨(이력 보존).
 
 ## What to build
 
@@ -22,10 +32,10 @@ Parent: [PRD](../PRD.md) — 전황 방법론 파이프라인.
 
 ## Acceptance Criteria
 
-- [ ] `RelativeStrengthScoreNode`(Score 카테고리) 구현 + 레지스트리 등록(라이브러리 자동 노출)
-- [ ] `_PercentileScoreNode` 패턴 재사용, *지수 차감* 로직 단위 테스트(상대강도 부호 — 시장↓·종목↑ 케이스, NaN, 기준일 정확성)
-- [ ] node-catalog.md "Score" 행 추가
-- [ ] 전체 회귀 0 (`uv run pytest`)
+- [x] `RelativeStrengthScoreNode`(Score) 구현 + 레지스트리 등록 (`ALL_LIBRARY_NODES`) — 2026-05-30
+- [x] **raw 스프레드(지수 차감) 단위 테스트 9건** — 부호(종목<시장이면 음수)·지수 코드 매핑(KOSDAQ→`1001`)·종목/지수 데이터부족 NaN·컬럼 보존·data_source 가드·params 검증
+- [x] node-catalog.md "Score" 행 추가
+- [x] 전체 회귀 0 (`uv run pytest` → **589 passed**, ruff clean)
 
 ## Out of scope
 

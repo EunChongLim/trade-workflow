@@ -13,6 +13,7 @@ from swing_trader.nodes.base import ExecutionContext, NodeCategory
 from swing_trader.nodes.library.scores import (
     DemandScoreNode,
     MomentumScoreNode,
+    RelativeStrengthScoreNode,
     VolumeScoreNode,
 )
 
@@ -422,3 +423,204 @@ def test_demand_score_params_validation():
         DemandScoreNode.Params(period=0)  # period >= 1
     with pytest.raises(Exception):
         DemandScoreNode.Params(weight_foreign=-1.0)  # 가중치 음수 금지
+
+
+# ----------------------------- RelativeStrengthScoreNode -----------------------------
+
+
+class _IndexFakeDataSource(_FakeDataSource):
+    """``_FakeDataSource`` + ``get_index_ohlcv`` (index_code → DataFrame dict)."""
+
+    def __init__(
+        self,
+        ohlcv: pd.DataFrame | None = None,
+        index_ohlcv: dict[str, pd.DataFrame] | None = None,
+    ):
+        super().__init__(ohlcv=ohlcv)
+        self._index_ohlcv = index_ohlcv or {}
+        self.index_calls: list[tuple] = []
+
+    def get_index_ohlcv(self, index_code: str, start: date, end: date) -> pd.DataFrame:
+        self.index_calls.append((index_code, start, end))
+        if index_code not in self._index_ohlcv:
+            return pd.DataFrame(columns=["date", "open", "high", "low", "close", "volume"])
+        df = self._index_ohlcv[index_code].copy()
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].reset_index(drop=True)
+
+
+def _index_rows(dates: list[str], closes: list[float]) -> list[dict]:
+    return [
+        {"date": pd.Timestamp(d), "open": c, "high": c, "low": c, "close": c, "volume": 0}
+        for d, c in zip(dates, closes)
+    ]
+
+
+def test_relative_strength_is_stock_return_minus_index_return(reference_time):
+    # period=2: 종목 A +10% (100→110), 지수 KOSPI +4% (100→104)
+    # → score_rel_strength = 0.10 - 0.04 = 0.06 (raw 스프레드, 백분위 아님)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 105, 110],
+        )
+    )
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(["2026-05-12", "2026-05-13", "2026-05-14"], [100, 102, 104])
+        )
+    }
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RelativeStrengthScoreNode(
+        RelativeStrengthScoreNode.Params(index="KOSPI", period=2)
+    )
+    out = node.run([df_in], ctx)
+
+    scores = dict(zip(out["ticker"], out["score_rel_strength"]))
+    assert scores["A"] == pytest.approx(0.06)
+
+
+def test_relative_strength_metadata():
+    assert RelativeStrengthScoreNode.category == NodeCategory.SCORE
+    assert RelativeStrengthScoreNode.type_name == "relative_strength_score"
+
+
+def test_relative_strength_negative_when_stock_underperforms_market(reference_time):
+    # ★ 모멘텀과 갈리는 핵심: A는 +2%(올랐지만) 시장은 +10% → 상대강도 음수(시장에 짐)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 101, 102],
+        )
+    )
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(["2026-05-12", "2026-05-13", "2026-05-14"], [100, 105, 110])
+        )
+    }
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RelativeStrengthScoreNode(
+        RelativeStrengthScoreNode.Params(index="KOSPI", period=2)
+    )
+    out = node.run([df_in], ctx)
+    # 0.02 - 0.10 = -0.08 → 올랐어도 시장보다 약함
+    assert out["score_rel_strength"].iloc[0] == pytest.approx(-0.08)
+
+
+def test_relative_strength_maps_index_label_to_kis_code(reference_time):
+    # KOSDAQ 라벨 → KIS 지수 코드 "1001"로 조회
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 105, 110],
+        )
+    )
+    index_ohlcv = {
+        "1001": pd.DataFrame(
+            _index_rows(["2026-05-12", "2026-05-13", "2026-05-14"], [100, 102, 104])
+        )
+    }
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RelativeStrengthScoreNode(
+        RelativeStrengthScoreNode.Params(index="KOSDAQ", period=2)
+    )
+    out = node.run([df_in], ctx)
+    assert any(call[0] == "1001" for call in fake.index_calls)
+    assert out["score_rel_strength"].iloc[0] == pytest.approx(0.06)
+
+
+def test_relative_strength_nan_for_insufficient_stock_data(reference_time):
+    # period=3 → 종목 4행 필요. B는 2행만 → NaN. A는 충분.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 102, 105, 110],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-13", "2026-05-14"], volumes=[0, 0], closes=[100, 110]
+        )
+    )
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+                [100, 101, 102, 103],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = RelativeStrengthScoreNode(
+        RelativeStrengthScoreNode.Params(index="KOSPI", period=3)
+    )
+    out = node.run([df_in], ctx)
+    scores = dict(zip(out["ticker"], out["score_rel_strength"]))
+    assert not pd.isna(scores["A"])
+    assert pd.isna(scores["B"])
+
+
+def test_relative_strength_all_nan_when_index_data_insufficient(reference_time):
+    # 지수 데이터가 period+1 미만 → 기준 자체가 없어 전부 NaN
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 105, 110],
+        )
+    )
+    index_ohlcv = {"0001": pd.DataFrame(_index_rows(["2026-05-14"], [104]))}
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RelativeStrengthScoreNode(
+        RelativeStrengthScoreNode.Params(index="KOSPI", period=2)
+    )
+    out = node.run([df_in], ctx)
+    assert pd.isna(out["score_rel_strength"].iloc[0])
+
+
+def test_relative_strength_preserves_input_columns(reference_time):
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 105, 110],
+        )
+    )
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(["2026-05-12", "2026-05-13", "2026-05-14"], [100, 102, 104])
+        )
+    }
+    fake = _IndexFakeDataSource(ohlcv=ohlcv, index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A", "name": "에이", "marketcap": 1_000_000_000_000}])
+
+    node = RelativeStrengthScoreNode(RelativeStrengthScoreNode.Params(period=2))
+    out = node.run([df_in], ctx)
+    assert set(out.columns) == {"ticker", "name", "marketcap", "score_rel_strength"}
+
+
+def test_relative_strength_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = RelativeStrengthScoreNode(RelativeStrengthScoreNode.Params())
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_relative_strength_params_validation():
+    with pytest.raises(Exception):
+        RelativeStrengthScoreNode.Params(period=0)  # period >= 1
+    with pytest.raises(Exception):
+        RelativeStrengthScoreNode.Params(index="NASDAQ")  # Literal["KOSPI","KOSDAQ"] 위반
