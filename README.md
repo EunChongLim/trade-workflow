@@ -1,27 +1,154 @@
 # swing-trader
 
-AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매 분석 도구. 사용자가 노드 조합으로 본인만의 매매 분석/기법을 직접 정의할 수 있는 메타 빌더.
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 
-도메인 모델, 아키텍처 결정, 구현 계획은 [CONTEXT.md](CONTEXT.md) 와 [docs/](docs/) 를 참조한다.
+> AlphaForge에 영감을 받은, 한국 주식 시장용 **노드 기반 시각 매매 분석 메타 도구**.
+
+`swing-trader`는 **노드를 조립해 나만의 매매 분석 기법을 직접 정의**하고, 그것을 **과거 데이터로 백테스트**하는 1인용 로컬 웹 앱입니다. 특정 전략이 내장된 도구가 아니라, 사용자가 노드를 자유롭게 연결해 분석 파이프라인을 만드는 *메타 빌더*입니다.
+
+> ℹ️ 이름의 "swing"은 라벨일 뿐 도메인 제약이 아닙니다. 스윙·단타·중장기 등 어떤 기법이든 노드 조합으로 표현할 수 있습니다.
+
+<!-- TODO: 캔버스/대시보드 스크린샷 추가 (docs/assets/ 권장) -->
+
+## 핵심 아이디어
+
+- **모든 것이 노드** — 데이터 조회, 필터링, 점수화, 결합, 출력까지 매매 분석의 모든 단계가 노드입니다. n8n / AlphaForge 스타일 캔버스에서 드래그로 연결합니다.
+- **DataFrame이 흐른다** — 각 노드는 `DataFrame in → DataFrame out`. 행 하나 = 종목 하나, 컬럼은 노드를 지날 때마다 동적으로 추가/감소합니다.
+- **백테스트도 노드** — 별도 화면이 아니라, 입력 파이프라인을 과거 여러 시점으로 재실행하는 *메타 노드*입니다.
+- **Look-ahead bias 방지** — 시점 t의 노드는 t 이전 데이터만 봅니다. 백테스트 정확도의 절대 원칙입니다.
 
 ## 빠른 시작
 
-전제: `uv`, `node` (>=20), `pnpm`, `git` 이 설치되어 있을 것.
+### 전제 조건
+
+- [`uv`](https://docs.astral.sh/uv/) (Python 패키지 매니저), [`node`](https://nodejs.org) >= 20, [`pnpm`](https://pnpm.io), `git`
+- **KIS Open API 계정** — 시장 데이터 소스. 아래 [개인 설정](#개인-설정-필수)에서 발급·설정 안내.
+
+### 설치 및 실행
 
 ```bash
+git clone https://github.com/EunChongLim/trade-workflow.git
+cd trade-workflow
+
 # 1) 의존성 설치 (최초 1회)
 pnpm install
 cd backend && uv sync && cd ..
 
-# 2) 개발 서버 동시 기동
+# 2) 개인 설정 — KIS 키 채우기 (아래 "개인 설정" 참조)
+cp backend/.env.example backend/.env
+#   backend/.env 를 열어 발급받은 KIS 키를 채워 넣으세요.
+
+# 3) 개발 서버 동시 기동 (백엔드 :8000 + 프론트 :5173)
 pnpm dev
 ```
 
-브라우저로 http://localhost:5173 접속.
+브라우저로 **http://localhost:5173** 접속.
 
-## 구조
+## 개인 설정 (필수)
 
-- `backend/` — FastAPI + 노드 시스템 (Python, uv 관리)
-- `frontend/` — Vite + React + TypeScript (pnpm 관리)
-- `docs/` — 도메인/디자인/구현 문서
-- `package.json` — 루트 dev orchestrator (concurrently)
+이 도구의 모든 개인 설정은 **`backend/.env` 파일 하나**에 모입니다.
+(프론트엔드는 별도 설정이 필요 없습니다 — Vite가 `/api` 요청을 백엔드로 프록시합니다.)
+
+### 1. KIS Open API 키 발급
+
+[한국투자증권 KIS Developers](https://apiportal.koreainvestment.com) 에 가입한 뒤:
+
+- **실전 앱 등록** → `App Key` / `App Secret` 확인 → **데이터 조회용 (필수)**
+- *(선택)* **모의투자 신청** → 모의 앱 등록 → 모의 `App Key` / `App Secret` + 계좌번호 → **Phase 2 자동매매용**
+
+### 2. `backend/.env` 작성
+
+`cp backend/.env.example backend/.env` 후 값을 채웁니다. 백엔드 시동 시 자동으로 로드됩니다.
+
+| 변수 | 필수 | 설명 |
+|------|:---:|------|
+| `KIS_DATA_APP_KEY` | ✅ | **실전 데이터** App Key |
+| `KIS_DATA_APP_SECRET` | ✅ | **실전 데이터** App Secret |
+| `KIS_DATA_ENV` | | 데이터 도메인. 기본값 `live`(실전). 거의 바꿀 일 없음 |
+| `KIS_TRADE_APP_KEY` | | **모의투자** App Key *(Phase 2 자동매매)* |
+| `KIS_TRADE_APP_SECRET` | | **모의투자** App Secret *(Phase 2 자동매매)* |
+| `KIS_TRADE_ACCOUNT` | | 모의 계좌번호. `계좌(8)-상품(2)` 형식 (예: `12345678-01`) |
+| `TELEGRAM_BOT_TOKEN` | | 텔레그램 알림 노드용 봇 토큰 (`@BotFather`로 발급) |
+
+> 미설정 시 해당 기능 노드만 안내 에러를 던지고 **나머지 노드는 정상 동작**합니다. 단 `KIS_DATA_*`는 거의 모든 파이프라인이 시장 데이터로 시작하므로 사실상 필수입니다.
+
+### ⚠️ 안전 원칙 (꼭 읽어주세요)
+
+- **데이터 키와 트레이드 키를 분리하세요.** `KIS_DATA_*`에는 반드시 **실전 데이터 키**를, `KIS_TRADE_*`에는 **모의 키**를 넣습니다.
+- **실전 키를 써도 금전 리스크는 0입니다.** Phase 1(데이터·분석)은 주문 API를 *일절 호출하지 않고* 조회만 합니다.
+- **모의 키를 `KIS_DATA_*`에 넣지 마세요.** 모의 키는 Phase 2 실거래 검증 전용으로 보존합니다 — 미검증 전략이 실전 키로 오발주되는 사고를 막기 위함입니다.
+- **실계좌 주문은 차단되어 있습니다.** 모의 주문 도메인이 코드에 고정된 하드가드입니다 ([ADR 0006](docs/adr/0006-paper-only-hard-guard-live-blocked.md)). 실운영(실계좌)은 별도 go-live 결정 전까지 막혀 있습니다.
+
+> 🔒 `backend/.env`는 `.gitignore`에 포함되어 **절대 커밋되지 않습니다.** 저장소에 공개되는 것은 빈 템플릿 `backend/.env.example`뿐입니다.
+
+## 주요 개념 더 알아보기
+
+### 노드 5 카테고리
+
+| 카테고리 | 역할 | 예시 |
+|---------|------|------|
+| **Source** | 데이터 시작점 (종목 집합 출력) | 전체 시장, 사용자 정의 종목, 섹터 |
+| **Filter** | 조건 통과 종목만 (행 줄이기) | 박스권 돌파, 외국인 매수, 시총 규모 |
+| **Score** | 점수/메트릭 컬럼 추가 (행 유지) | 거래량 점수, 모멘텀 점수 |
+| **Combine** | 두 흐름을 하나로 (`mode`로 AND/OR 등) | 교집합, 합집합, 차집합 |
+| **Output** | 파이프라인 종착점 | 화면 표시, Export(CSV/엑셀), 알림 |
+
+### Live 모드 vs Backtest 모드
+
+- **Live 모드** — 파이프라인을 *오늘* 기준으로 한 번 실행. 결과는 오늘 발굴된 종목 리스트.
+- **Backtest 모드** — 시점 파라미터를 과거 여러 값으로 바꿔가며 반복 실행하고, 각 시점 결과를 진입/청산 규칙으로 시뮬레이션해 수익률·MDD·승률을 계산.
+
+### Trade 노드 (메타 노드, 3 실행 모드)
+
+하나의 노드가 `mode` 파라미터로 세 실행 컨텍스트를 가집니다 — **백테스트**(과거 시뮬레이션), **실테스트**(모의계좌 자동주문, 금전 리스크 0), **실운영**(실계좌, *안전상 차단됨*). 세 모드는 동일한 매매 규칙과 규칙 엔진을 공유하고 실행 백엔드만 다릅니다.
+
+> 📚 더 깊은 도메인 모델·용어·설계 결정은 [CONTEXT.md](CONTEXT.md)와 [docs/adr/](docs/adr/)에 정리되어 있습니다.
+
+## 프로젝트 구조
+
+```
+swing-trader/
+├─ backend/    # FastAPI + 노드 실행 엔진 + 백테스트 (Python, uv 관리)
+├─ frontend/   # React + TypeScript + React Flow 캔버스 (pnpm 관리)
+├─ docs/       # 도메인 모델(CONTEXT), ADR, 구현 계획, 노드 카탈로그
+└─ .scratch/   # 이슈 / PRD 트래커 (마크다운 기반)
+```
+
+### 기술 스택
+
+- **백엔드** — Python · FastAPI · pandas (백테스트 엔진 자체 구현) · SQLite + Parquet 캐시
+- **프론트엔드** — React · TypeScript · React Flow(@xyflow) · lightweight-charts · Vite
+- **데이터 소스** — KIS Open API(한국투자증권) 단독 ([ADR 0004](docs/adr/0004-kis-sole-data-source.md))
+
+## 개발
+
+```bash
+# 백엔드 (backend/)
+cd backend
+uv run pytest            # 테스트
+uv run ruff check .      # 린트
+uv run ruff format .     # 포맷
+
+# 프론트엔드 (frontend/)
+cd frontend
+pnpm test                # 테스트 (vitest)
+pnpm lint                # 린트 (eslint)
+pnpm build               # 타입체크 + 프로덕션 빌드
+```
+
+## 로드맵
+
+- **Phase 1** — 사전 정의 노드 라이브러리 + 자유 조합, 백테스트, 대시보드
+- **Phase 2 (진행 중)** — 사용자 정의 노드 GUI 빌더, 모의계좌 자동매매(실테스트), Claude–캔버스 워크스페이스 협업
+
+## 면책 조항
+
+이 프로젝트는 **교육·연구·개인 사용 목적**입니다. 제공되는 분석·백테스트·자동매매 기능은 투자 자문이 아니며, 이를 활용한 어떤 투자 결정이나 손실에 대해서도 작성자는 책임지지 않습니다. 실제 매매에 사용하기 전 반드시 본인이 충분히 검증하세요.
+
+## 라이선스
+
+[MIT](LICENSE) © 2026 Eunchong Lim
