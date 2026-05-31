@@ -165,6 +165,109 @@ HYPOTHESES = [
             ],
         ),
     },
+    {
+        "name": "jeonhwang-v1",
+        "label": "전황 대형주 추세추종 v1",
+        "description": (
+            "이종호(전황) 『대형주 추세추종 투자법칙』 방법론의 1차 자동화 가설 "
+            "(jeonhwang-method 이슈 04). 코스피 대/중형주 → 시황(지수 50일선 위) "
+            "→ 60/120 이평 정배열 → 거래대금 ≥100억 → 기관 3일연속 순매수(≥10억) "
+            "→ 상대강도(지수 대비, 20일) ≥ 0 → 저변동성(일간 변동성 5% 이하) "
+            "→ 백테스트(손절 -3%, 익절 +5%, 보유 10일, max_positions=3, "
+            "상대강도 상위 정렬). 종목선정 6조건 중 자동화 가능분(①이평 ②거래대금 "
+            "③상대강도 + 시황·수급·저변동성)을 노드 조합만으로 표현. 재료·이슈(⑥)와 "
+            "섹터(④⑤)는 후속 이슈. 1차 시범 기간 2024-01-01~2024-03-31 — "
+            "'거래 0건이 아닌 정상 결과'가 1차 목표. 임계값은 결과 보고 조정."
+        ),
+        "spec_factory": lambda: PipelineSpec(
+            nodes=[
+                NodeSpec(
+                    id="src",
+                    type="all_market_source",
+                    params={"include_kosdaq": False},
+                ),
+                NodeSpec(
+                    id="size",
+                    type="market_cap_size_filter",
+                    params={"sizes": ["large", "mid"]},
+                ),
+                NodeSpec(
+                    id="trend",
+                    type="market_trend_filter",
+                    params={
+                        "index": "KOSPI",
+                        "ma_period": 50,
+                        "direction": "above",
+                    },
+                ),
+                NodeSpec(
+                    id="ma",
+                    type="moving_average_aligned_filter",
+                    params={"short": 20, "mid": 60, "long": 120},
+                ),
+                NodeSpec(
+                    id="value",
+                    type="trading_value_threshold_filter",
+                    params={"avg_period": 5, "min_value": 10_000_000_000},
+                ),
+                NodeSpec(
+                    id="inst",
+                    type="institution_net_buy_filter",
+                    params={
+                        "consecutive_days": 3,
+                        "min_amount": 1_000_000_000,
+                    },
+                ),
+                NodeSpec(
+                    id="rs_score",
+                    type="relative_strength_score",
+                    params={"index": "KOSPI", "period": 20},
+                ),
+                NodeSpec(
+                    id="rs_cut",
+                    type="score_threshold_filter",
+                    params={"column": "score_rel_strength", "threshold": 0.0},
+                ),
+                NodeSpec(
+                    id="vol_score",
+                    type="volatility_score",
+                    params={"period": 20},
+                ),
+                NodeSpec(
+                    id="vol_cut",
+                    type="score_threshold_filter",
+                    params={"column": "score_volatility", "threshold": -0.05},
+                ),
+                NodeSpec(
+                    id="bt",
+                    type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2024-01-01",
+                        "end_date": "2024-03-31",
+                        "max_positions": 3,
+                        "entry_rule": "next_day_open",
+                        "hold_days": 10,
+                        "stop_loss_pct": 0.03,
+                        "take_profit_pct": 0.05,
+                        "sort_by_column": "score_rel_strength",
+                    },
+                ),
+            ],
+            edges=[
+                EdgeSpec(source="src", target="size"),
+                EdgeSpec(source="size", target="trend"),
+                EdgeSpec(source="trend", target="ma"),
+                EdgeSpec(source="ma", target="value"),
+                EdgeSpec(source="value", target="inst"),
+                EdgeSpec(source="inst", target="rs_score"),
+                EdgeSpec(source="rs_score", target="rs_cut"),
+                EdgeSpec(source="rs_cut", target="vol_score"),
+                EdgeSpec(source="vol_score", target="vol_cut"),
+                EdgeSpec(source="vol_cut", target="bt"),
+            ],
+        ),
+    },
 ]
 
 

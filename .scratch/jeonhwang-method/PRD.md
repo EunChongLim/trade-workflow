@@ -40,7 +40,7 @@
 | 01 | 상대강도(지수 대비) Score 노드 | done | — |
 | 02 | 변동성 Score 노드 (저변동성 선정) | done | — |
 | 03 | 수동 입력 Source 노드 (재료·이슈) | ready-for-agent | — |
-| 04 | 전황 1차 가설 파이프라인 시드 + 백테스트 | ready-for-agent | 01, 02 |
+| 04 | 전황 1차 가설 파이프라인 시드 + 백테스트 | done | 01, 02 |
 | 05 | 섹터·과열 노드군 | needs-triage | — |
 | 06 | 기관 총매수(gross) 랭킹 노드 | needs-info | — |
 | 07 | 나스닥 글로벌 게이트 노드 | needs-info | — |

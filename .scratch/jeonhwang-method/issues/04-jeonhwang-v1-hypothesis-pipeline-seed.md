@@ -2,42 +2,66 @@
 
 # [Enhancement] 전황 1차 가설 파이프라인 시드 + 백테스트
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 
 Parent: [PRD](../PRD.md) — 전황 방법론 파이프라인.
+
+## 착수 시 합의 (2026-05-31, AskUserQuestion 묶음 · 사용자 확정)
+
+파이프라인 구성·파라미터를 임의로 채우지 않고 묶음 질문으로 합의(메모리 `feedback_workspace_design_collab`):
+
+- **수급 = 기관 단독** (`institution_net_buy_filter`, 3일 연속 ≥10억). 전황 '기관 베이스, 외국인 노이즈' 철학 + 직렬 체인(OR은 Combine 필요)이라 하나만. 외국인 AND는 3개월 거래 0건 위험.
+- **상대강도·변동성 둘 다 임계 컷** (`score_threshold_filter` 페어). 상대강도 ≥ 0(시장 이긴 종목), 변동성 ≥ −0.05(일간 변동성 5% 이하, 1차 느슨 컷).
+- **이평 = 60/120 원전** (`moving_average_aligned_filter` short=20, mid=60, long=120). 콜드 캐시 부담 감수.
+- **청산 = 손절 3% · 익절 5% · max_positions 3 · 보유 10일**, 진입 next_day_open, 상대강도 상위 정렬.
+- **소스 = 코스피 대/중형 + 시황** (전체시장 KOSPI → sizes=[large,mid] → market_trend_filter 지수 50일선 위).
+- **기간 = 3개월 시범** (2024-01-01~2024-03-31).
+
+## 수급 데이터 KIS 과거 조회 — 라이브 검증 (2026-05-31)
+
+사용자가 "KIS가 과거 외국인/기관 순매수를 진짜 주는지" 의심 → 처음엔 "수급 빼자"(옛 endpoint `FHKST01010900` 기준 오래된 가정)였으나 **라이브 검증으로 반증**:
+
+- 코드는 이미 `FHPTJ04160001`(investor-trade-by-stock-daily) 사용 — `FID_INPUT_DATE_1` 기준일 페이지네이션으로 과거 조회 가능.
+- 빈 임시 캐시 + raw HTTP + KIS 서버 응답(`rt_cd=0`) + 네트워크 지연 110ms + 과거 날짜(2024-09, 2025-02) 반환 확인 → 캐시 아티팩트 아닌 진짜 라이브. **수급 백테스트 가능 확정** → 1차에 포함.
 
 ## What to build
 
 전황식 *자동화 가능* 파이프라인을 **노드만으로 조립**해 `claude/*` 워크스페이스로 시드(기존 `backend/scripts/seed_claude_hypotheses.py` 패턴)하고, 백테스트로 검증한다. = 트레이더 뷰의 첫 인스턴스(가설 1~8b와 동일 방식).
 
-**파이프라인 (글로서리)**:
+**구현된 파이프라인** (`claude/jeonhwang-v1`, 11 nodes · 10 edges):
 
 ```
-전체 시장 + 시가총액 규모(대형·중형)
-  → market_trend_filter (지수 정배열 구간)
-  → Combine(AND)[ 이평선 정배열(60/120) ∧ 거래대금 임계값 ∧ 상대강도 상위(이슈 01) ∧ 저변동성(이슈 02) ∧ 외국인/기관 수급 ]
-  → Backtest( 손절 3~5% · 익절 2~5% · max_positions 2~3 )
+all_market_source(코스피)
+  → market_cap_size_filter([large,mid])
+  → market_trend_filter(KOSPI, ma50, above)       # 시황
+  → moving_average_aligned_filter(20/60/120)        # 이평 정배열
+  → trading_value_threshold_filter(5일, ≥100억)     # 유동성
+  → institution_net_buy_filter(3일연속, ≥10억)      # 수급(기관)
+  → relative_strength_score(KOSPI, 20) → score_threshold(≥0)    # 상대강도(이슈 01)
+  → volatility_score(20) → score_threshold(≥−0.05)             # 저변동성(이슈 02)
+  → trade(백테스트, 손절3%·익절5%·10일·max3·상대강도 정렬)
 ```
 
-재료·이슈(수동, 이슈 03)는 **백테스트 제외**(과거 재현 불가).
+재료·이슈(수동, 이슈 03)는 **백테스트 제외**(과거 재현 불가). 섹터(④⑤)는 이슈 05.
 
 ## Acceptance Criteria
 
-- [ ] `claude/jeonhwang-v1` 워크스페이스 시드 스크립트(멱등) — 기존 가설 시드 패턴 준수
-- [ ] 파이프라인이 **노드 조합만**으로 구성(백엔드 로직 추가 없음 — "모든 것을 노드로" 원칙)
-- [ ] 백테스트가 거래 0건이 아닌 정상 결과를 내는지 1차 확인(콜드 캐시 1회 느림 허용)
-- [ ] 회귀 0
-- [ ] 백테스트 *실행·메트릭 분석*은 사용자 캔버스 — explicit-over-automatic 패턴(메모리 `feedback_explicit_over_automatic`), market-trend-filter 선례대로 본 이슈 외 이관
+- [x] `claude/jeonhwang-v1` 워크스페이스 시드 스크립트(멱등) — 기존 가설 시드 패턴 준수. 2회 실행 시 created_at 유지·updated_at 갱신 확인. — 2026-05-31
+- [x] 파이프라인이 **노드 조합만**으로 구성(백엔드 로직 추가 없음 — "모든 것을 노드로" 원칙). 9개 노드 type 전부 기존 레지스트리에 실재.
+- [x] 백테스트가 거래 0건이 아닌 정상 결과를 내는지 1차 확인 — **거래 발생 확인**(1/2 발굴 → vol_cut 2종목 통과 → 1/3 진입; 068270·000120). 11노드 체인 end-to-end 정상, score_rel_strength·score_volatility 컬럼 정상 부착.
+- [x] 회귀 0 (코드 변경 = 시드 스크립트 데이터 1건 추가뿐, 백엔드 로직 무변경)
+- [x] 백테스트 *실행·메트릭 분석*은 사용자 캔버스 — explicit-over-automatic 패턴(메모리 `feedback_explicit_over_automatic`), market-trend-filter 선례대로 본 이슈 외 이관
 
 ## Out of scope
 
 - sizing 정교화(이슈 08), 섹터/끝물(이슈 05), 나스닥 게이트(이슈 07), 15분봉(이슈 09). **1차는 균등 비중 + 일봉.**
 - OOS 기간 검증 — 1차 통과 후 별도(메모리 OOS 이력 참조).
+- 임계값 튜닝(상대강도/변동성 컷·수급 조건) — 1차는 "정상 작동" 확인이 목표, 결과 보고 조정.
 
 ## Blocked by
 
-- 이슈 01 (상대강도 Score)
-- 이슈 02 (변동성 Score)
+- ~~이슈 01 (상대강도 Score)~~ ✅ done (commit c0879d2)
+- ~~이슈 02 (변동성 Score)~~ ✅ done (commit 79af18a)
 
 ## Comments
