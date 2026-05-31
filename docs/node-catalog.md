@@ -88,6 +88,7 @@ swing-trader의 노드 라이브러리 초기 세트. 그릴링과 [ADR](adr/) �
 | **모멘텀 점수** | 1 | N일 수익률 기반 점수 | `period` | `score_momentum` |
 | **수급 점수** | 1 | 외국인+기관 매수 강도 점수 | `period`, `weight_foreign`, `weight_institution` | `score_demand` |
 | **상대강도 점수** | 전황 | 종목의 *지수 대비* N일 수익률 스프레드 (>0 = 시장 아웃퍼폼). 백분위 아닌 절대 스프레드라 `ScoreThreshold(≥0)`와 페어 | `index`, `period` | `score_rel_strength` |
+| **변동성 점수** | 전황 | 종목의 일간 수익률 표준편차를 부호 반전(저변동성 = 높은 점수). 절대 변동성이라 `ScoreThreshold(≥ −X)`(= 변동성 X 이하)와 페어 | `period` | `score_volatility` |
 | 종합 점수 | 후반 | 여러 Score 컬럼을 가중 합산 | `columns: Dict[str, float]` | `score_total` |
 
 ---

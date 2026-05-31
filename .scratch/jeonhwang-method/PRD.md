@@ -37,8 +37,8 @@
 
 | # | 슬라이스 | Status | Blocked by |
 |---|---|---|---|
-| 01 | 상대강도(지수 대비) Score 노드 | ready-for-agent | — |
-| 02 | 변동성 Score 노드 (저변동성 선정) | ready-for-agent | — |
+| 01 | 상대강도(지수 대비) Score 노드 | done | — |
+| 02 | 변동성 Score 노드 (저변동성 선정) | done | — |
 | 03 | 수동 입력 Source 노드 (재료·이슈) | ready-for-agent | — |
 | 04 | 전황 1차 가설 파이프라인 시드 + 백테스트 | ready-for-agent | 01, 02 |
 | 05 | 섹터·과열 노드군 | needs-triage | — |

@@ -2,10 +2,18 @@
 
 # [Enhancement] 변동성 Score 노드 (저변동성 선정)
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 
 Parent: [PRD](../PRD.md) — 전황 방법론 파이프라인.
+
+## 설계 정정 (2026-05-31, 착수 시 인터페이스 확인 · 사용자 승인)
+
+원안의 *"stdev 또는 ATR% → 백분위 ×100"* + Params `metric: Literal["stdev","atr"]`는 착수 시 인터페이스 확인(AskUserQuestion)으로 좁혔다:
+
+- **측정 = 일간 수익률 표본표준편차(stdev, ddof=1)** 단독. 종가만 사용(`get_ohlcv`), 01 상대강도·모멘텀과 같은 데이터 경로.
+- **점수 = raw 절대값, 부호 반전**: `score_volatility = −stdev`. 저변동성일수록 0에 가까운 높은 점수. 백분위 ❌ → 절대값 Score(01 `RelativeStrength` 선례, `_PercentileScoreNode` 아닌 일반 `ScoreNode`). `ScoreThreshold(≥ −X)` = "일간 변동성 X 이하" 페어, `TotalScore` 합산도 가능.
+- **`metric`(ATR) seam 미구현**: 현재 근거가 stdev 쪽이라 투기적 seam 거부(YAGNI). 필요 시 추후 `metric` 파라미터로 ATR%/ATR 확장. → Params는 `period`(기본 20, ge=2) 단독.
 
 ## What to build
 
@@ -20,12 +28,14 @@ Parent: [PRD](../PRD.md) — 전황 방법론 파이프라인.
 - Score invariant(행 보존, 컬럼 추가), 데이터 부족 NaN.
 - `ScoreThresholdFilter`와 페어 또는 "저변동성 통과" Filter로 활용. (Score로 두고 임계 컷이 기존 패턴과 일관 — 권장.)
 
+> 위 Spec의 백분위·`metric` Literal 언급은 상단 **설계 정정** 절로 대체됨(이력 보존). 실제 구현 = stdev 단독 + raw `−stdev`.
+
 ## Acceptance Criteria
 
-- [ ] `VolatilityScoreNode`(Score) 구현 + 레지스트리 등록
-- [ ] 변동성 산식(stdev/ATR) 단위 테스트 + 점수 방향(저변동성 우대) 검증
-- [ ] node-catalog.md "Score" 행 추가
-- [ ] 전체 회귀 0
+- [x] `VolatilityScoreNode`(Score) 구현 + 레지스트리 등록 (`ALL_LIBRARY_NODES`) — 2026-05-31
+- [x] **stdev 산식 단위 테스트 8건** — 부호 반전(−stdev)·저변동성 우대 방향·데이터부족 NaN·종가 0이하 방어 NaN·컬럼 보존·data_source 가드·params 검증(period≥2)
+- [x] node-catalog.md "Score" 행 추가 (`score_volatility`)
+- [x] 전체 회귀 0 (`uv run pytest` → **597 passed**, `ruff check` clean)
 
 ## Out of scope
 

@@ -299,3 +299,72 @@ class RelativeStrengthScoreNode(ScoreNode):
 
         out["score_rel_strength"] = out["ticker"].map(spreads).astype("float64")
         return out
+
+
+def _return_volatility(ohlcv: pd.DataFrame, period: int) -> float | None:
+    """``date`` 컬럼이 있는 OHLCV에서 최근 N개 일간 수익률의 표본표준편차(ddof=1).
+
+    종가 ``period + 1``개에서 일간 수익률 ``period``개를 만들어 표준편차를 낸다.
+    데이터가 ``period + 1`` 행 미만이거나 사용 구간 종가에 0 이하가 있으면 None.
+    """
+    if len(ohlcv) < period + 1:
+        return None
+    g = ohlcv.sort_values("date")
+    closes = g["close"].astype("float64").iloc[-(period + 1) :]
+    if (closes <= 0).any():
+        return None
+    returns = closes.pct_change().dropna()
+    return float(returns.std(ddof=1))
+
+
+class VolatilityScoreParams(ParamsBase):
+    period: int = Field(
+        default=20,
+        ge=2,
+        description="일간 수익률 표준편차 계산 기간 (영업일, 수익률 N개)",
+    )
+
+
+class VolatilityScoreNode(ScoreNode):
+    """종목의 일간 수익률 표준편차를 *부호 반전*해 점수화 (저변동성 우대).
+
+    ``score_volatility = −stdev(최근 period개 일간 수익률)`` (표본, ddof=1). 부호가 의미:
+    **변동성이 낮을수록 0에 가까운 높은 점수, 높을수록 더 음수.** 모집단 백분위가 아니라
+    *절대 변동성*이라 ``TotalScore``처럼 절대값 비교·``ScoreThreshold(≥ −X)``(= 일간
+    변동성 X 이하) 페어가 가능하다. 전황 매매 2기준 중 ②리스크('변동성 낮은 중대형주여야
+    비중을 실을 수 있다', 책 p143·p153)를 선정 단계에서 자동화한다. 종목 데이터가
+    ``period + 1`` 행 미만이거나 종가에 0 이하가 있으면 NaN.
+    """
+
+    type_name = "volatility_score"
+    display_name = "변동성 점수"
+    Params = VolatilityScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        out = df.copy()
+        if len(df) == 0:
+            out["score_volatility"] = pd.Series(dtype="float64")
+            return out
+
+        period = self.params.period
+        today = context.now()
+        start = today - timedelta(days=period * 2 + 14)
+
+        tickers = df["ticker"].tolist()
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        scores: dict[str, float] = {}
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker]
+            vol = _return_volatility(group, period)
+            if vol is None:
+                continue
+            scores[ticker] = -vol
+
+        out["score_volatility"] = out["ticker"].map(scores).astype("float64")
+        return out

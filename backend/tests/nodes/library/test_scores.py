@@ -14,6 +14,7 @@ from swing_trader.nodes.library.scores import (
     DemandScoreNode,
     MomentumScoreNode,
     RelativeStrengthScoreNode,
+    VolatilityScoreNode,
     VolumeScoreNode,
 )
 
@@ -624,3 +625,136 @@ def test_relative_strength_params_validation():
         RelativeStrengthScoreNode.Params(period=0)  # period >= 1
     with pytest.raises(Exception):
         RelativeStrengthScoreNode.Params(index="NASDAQ")  # Literal["KOSPI","KOSDAQ"] 위반
+
+
+# ----------------------------- VolatilityScoreNode -----------------------------
+
+
+def test_volatility_score_metadata():
+    assert VolatilityScoreNode.category == NodeCategory.SCORE
+    assert VolatilityScoreNode.type_name == "volatility_score"
+
+
+def test_volatility_score_is_negative_stddev_of_daily_returns(reference_time):
+    # period=2: 종가 [100, 110, 99] → 일간수익률 [+0.10, -0.10]
+    # 표본표준편차(ddof=1) = sqrt(((0.1)^2 + (-0.1)^2) / 1) = sqrt(0.02) ≈ 0.141421
+    # score_volatility = -0.141421 (부호 반전 — 저변동성일수록 0에 가까운 높은 점수)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 110, 99],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = VolatilityScoreNode(VolatilityScoreNode.Params(period=2))
+    out = node.run([df_in], ctx)
+
+    expected = -float(pd.Series([0.10, -0.10]).std(ddof=1))
+    assert out["score_volatility"].iloc[0] == pytest.approx(expected)
+
+
+def test_volatility_score_lower_volatility_gets_higher_score(reference_time):
+    # ★ 핵심 수용기준: 변동성이 낮을수록 높은 점수 (방향 반전)
+    # A: 매일 +10% 일정 상승 [100,110,121] → 수익률 [0.1, 0.1] → std=0 → score=0
+    # B: 출렁임 [100,110,99]            → 수익률 [0.1,-0.1] → std>0 → score<0
+    # 모멘텀은 A가 높지만 변동성 점수는 '흔들림'만 본다 → A(저변동성)가 더 높은 점수.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 110, 121],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 110, 99],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = VolatilityScoreNode(VolatilityScoreNode.Params(period=2))
+    out = node.run([df_in], ctx)
+
+    scores = dict(zip(out["ticker"], out["score_volatility"]))
+    assert scores["A"] == pytest.approx(0.0)
+    assert scores["B"] < scores["A"]
+
+
+def test_volatility_score_returns_nan_for_insufficient_data(reference_time):
+    # period=3 → 일간수익률 3개 → 종가 4개 필요. B는 3개만 → NaN. A는 충분.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 102, 101, 103],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 102, 101],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = VolatilityScoreNode(VolatilityScoreNode.Params(period=3))
+    out = node.run([df_in], ctx)
+    scores = dict(zip(out["ticker"], out["score_volatility"]))
+    assert not pd.isna(scores["A"])
+    assert pd.isna(scores["B"])
+
+
+def test_volatility_score_returns_nan_when_close_non_positive(reference_time):
+    # 거래정지/이상치로 종가에 0 이하가 섞이면 수익률(나눗셈)이 깨짐 → NaN으로 방어.
+    # period=3 → 종가 4개. B는 4개지만 0 포함 → NaN. A는 정상.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 102, 101, 103],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 0, 101, 103],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = VolatilityScoreNode(VolatilityScoreNode.Params(period=3))
+    out = node.run([df_in], ctx)
+    scores = dict(zip(out["ticker"], out["score_volatility"]))
+    assert not pd.isna(scores["A"])
+    assert pd.isna(scores["B"])
+
+
+def test_volatility_score_preserves_input_columns(reference_time):
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 102, 101],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame(
+        [{"ticker": "A", "name": "에이", "marketcap": 1_000_000_000_000}]
+    )
+
+    node = VolatilityScoreNode(VolatilityScoreNode.Params(period=2))
+    out = node.run([df_in], ctx)
+    assert set(out.columns) == {"ticker", "name", "marketcap", "score_volatility"}
+
+
+def test_volatility_score_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = VolatilityScoreNode(VolatilityScoreNode.Params())
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_volatility_score_params_validation():
+    with pytest.raises(Exception):
+        VolatilityScoreNode.Params(period=1)  # period >= 2 (표준편차는 최소 2개 수익률)
