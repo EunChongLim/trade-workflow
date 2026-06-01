@@ -18,6 +18,7 @@ from swing_trader.nodes.library.filters import (
     MovingAverageAlignedFilterNode,
     MovingAverageSlopeFilterNode,
     NDayHighFilterNode,
+    PriceVsMovingAverageFilterNode,
     VolumeSurgeFilterNode,
 )
 
@@ -453,6 +454,91 @@ def test_moving_average_slope_raises_when_no_data_source():
 def test_moving_average_slope_metadata():
     assert MovingAverageSlopeFilterNode.category == NodeCategory.FILTER
     assert MovingAverageSlopeFilterNode.type_name == "moving_average_slope_filter"
+
+
+# ---------- PriceVsMovingAverageFilterNode ----------
+
+_PVMA_DATES = ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
+
+
+def test_price_vs_ma_below_passes_close_under_ma(reference_time):
+    # ma_period=3, direction=below: 기준일 종가 < 3일 이동평균 → 통과(20일선 이탈).
+    # A: 종가 90 < MA(100+100+90)/3=96.67 → 통과 / B: 종가 100 > MA(90+90+100)/3=93.33 → 탈락
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", _PVMA_DATES, closes=[100, 100, 100, 90],
+                    highs=[100, 100, 100, 90], lows=[100, 100, 100, 90])
+        + _ohlcv_rows("B", _PVMA_DATES, closes=[90, 90, 90, 100],
+                      highs=[90, 90, 90, 100], lows=[90, 90, 90, 100])
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = PriceVsMovingAverageFilterNode(
+        PriceVsMovingAverageFilterNode.Params(ma_period=3, direction="below")
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"A"}
+
+
+def test_price_vs_ma_above_passes_close_over_ma(reference_time):
+    # direction=above: 종가 > MA → 통과 (below tracer의 반대)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", _PVMA_DATES, closes=[90, 90, 90, 100],
+                    highs=[90, 90, 90, 100], lows=[90, 90, 90, 100])
+        + _ohlcv_rows("B", _PVMA_DATES, closes=[100, 100, 100, 90],
+                      highs=[100, 100, 100, 90], lows=[100, 100, 100, 90])
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = PriceVsMovingAverageFilterNode(
+        PriceVsMovingAverageFilterNode.Params(ma_period=3, direction="above")
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"A"}
+
+
+def test_price_vs_ma_skips_insufficient_data(reference_time):
+    # ma_period=3 → 종가 3개 필요. 2개만 → 탈락.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", ["2026-05-13", "2026-05-14"], closes=[100, 90],
+                    highs=[100, 90], lows=[100, 90])
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = PriceVsMovingAverageFilterNode(
+        PriceVsMovingAverageFilterNode.Params(ma_period=3, direction="below")
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_price_vs_ma_empty_input(reference_time):
+    fake = _FakeDataSource(
+        pd.DataFrame(columns=["ticker", "date", "open", "high", "low", "close", "volume"])
+    )
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame(columns=["ticker"])
+
+    node = PriceVsMovingAverageFilterNode(PriceVsMovingAverageFilterNode.Params())
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_price_vs_ma_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = PriceVsMovingAverageFilterNode(PriceVsMovingAverageFilterNode.Params())
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_price_vs_ma_metadata():
+    assert PriceVsMovingAverageFilterNode.category == NodeCategory.FILTER
+    assert PriceVsMovingAverageFilterNode.type_name == "price_vs_ma_filter"
 
 
 def test_volume_surge_raises_when_no_data_source(reference_time):

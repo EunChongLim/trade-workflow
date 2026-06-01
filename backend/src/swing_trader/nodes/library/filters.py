@@ -348,6 +348,58 @@ class MovingAverageSlopeFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
+class PriceVsMovingAverageFilterParams(ParamsBase):
+    ma_period: int = Field(default=20, ge=2, description="이동평균 기간 (영업일)")
+    direction: Literal["above", "below"] = Field(
+        default="below",
+        description="기준일 종가가 이동평균 *아래*(below=이탈/퇴출)/*위*(above)일 때 통과",
+    )
+
+
+class PriceVsMovingAverageFilterNode(FilterNode):
+    """기준일 종가가 ``ma_period``일 이동평균 대비 ``direction``이면 통과.
+
+    below = 종가 < MA(20일선 이탈 — watchlist 퇴출·보유 청산 신호), above = 종가 > MA.
+    전황의 "일봉 20일선이 깨지면 조정이 길어지니 후보 강등"(트레이딩.txt)을 정량화.
+    데이터가 ``ma_period`` 미만이면 탈락.
+    """
+
+    type_name = "price_vs_ma_filter"
+    display_name = "종가 이평선 위치"
+    Params = PriceVsMovingAverageFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+
+        today = context.now()
+        start = today - timedelta(days=self.params.ma_period * 2 + 14)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if len(group) < self.params.ma_period:
+                continue
+            closes = group["close"].astype("float64")
+            ma = closes.iloc[-self.params.ma_period :].mean()
+            last_close = float(closes.iloc[-1])
+            if self.params.direction == "below":
+                if last_close < ma:
+                    passed.append(ticker)
+            else:
+                if last_close > ma:
+                    passed.append(ticker)
+
+        return df[df["ticker"].isin(passed)].copy()
+
+
 class NDayHighFilterParams(ParamsBase):
     period: int = Field(default=60, ge=2, description="직전 N일 신고가 비교 기간")
     tolerance_pct: float = Field(
