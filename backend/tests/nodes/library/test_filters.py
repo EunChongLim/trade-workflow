@@ -16,6 +16,7 @@ from swing_trader.nodes.library.filters import (
     InstitutionNetBuyFilterNode,
     MarketCapRangeFilterNode,
     MovingAverageAlignedFilterNode,
+    MovingAverageSlopeFilterNode,
     NDayHighFilterNode,
     VolumeSurgeFilterNode,
 )
@@ -342,6 +343,116 @@ def test_volume_surge_skips_zero_avg_volume(reference_time):
     node = VolumeSurgeFilterNode(VolumeSurgeFilterNode.Params(avg_period=3, multiplier=3.0))
     out = node.run([df_in], ctx)
     assert len(out) == 0
+
+
+# ---------- MovingAverageSlopeFilterNode ----------
+
+_SLOPE_DATES = ["2026-05-08", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"]
+
+
+def test_moving_average_slope_passes_rising_blocks_falling(reference_time):
+    # ma_period=3, slope_period=2: 3일 이동평균이 2일 전보다 높으면(우상향) 통과.
+    # A: 꾸준히 상승 → MA 우상향 → 통과 / B: 꾸준히 하락 → MA 하락 → 탈락
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", _SLOPE_DATES, closes=[100, 101, 102, 103, 104],
+            highs=[100, 101, 102, 103, 104], lows=[100, 101, 102, 103, 104],
+        )
+        + _ohlcv_rows(
+            "B", _SLOPE_DATES, closes=[104, 103, 102, 101, 100],
+            highs=[104, 103, 102, 101, 100], lows=[104, 103, 102, 101, 100],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = MovingAverageSlopeFilterNode(
+        MovingAverageSlopeFilterNode.Params(ma_period=3, slope_period=2, min_slope_pct=0.0)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"A"}
+
+
+def test_moving_average_slope_blocks_flat(reference_time):
+    # 종가 평평 → MA 변화율 0 → min_slope_pct=0 초과 못 함 → 탈락 (횡보 보류)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", _SLOPE_DATES, closes=[100] * 5, highs=[100] * 5, lows=[100] * 5)
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = MovingAverageSlopeFilterNode(
+        MovingAverageSlopeFilterNode.Params(ma_period=3, slope_period=2, min_slope_pct=0.0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_moving_average_slope_respects_threshold(reference_time):
+    # 완만한 우상향: 변화율 ≈ 0.995%. 임계 0%면 통과, 5%면 탈락.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", _SLOPE_DATES, closes=[100, 100.5, 101, 101.5, 102],
+            highs=[100, 100.5, 101, 101.5, 102], lows=[100, 100.5, 101, 101.5, 102],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    out_low = MovingAverageSlopeFilterNode(
+        MovingAverageSlopeFilterNode.Params(ma_period=3, slope_period=2, min_slope_pct=0.0)
+    ).run([df_in], ctx)
+    out_high = MovingAverageSlopeFilterNode(
+        MovingAverageSlopeFilterNode.Params(ma_period=3, slope_period=2, min_slope_pct=5.0)
+    ).run([df_in], ctx)
+    assert list(out_low["ticker"]) == ["A"]
+    assert len(out_high) == 0
+
+
+def test_moving_average_slope_skips_insufficient_data(reference_time):
+    # ma_period=3, slope_period=2 → 과거 MA에 종가 5개 필요. 4개만 → 탈락.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            closes=[100, 101, 102, 103], highs=[100, 101, 102, 103], lows=[100, 101, 102, 103],
+        )
+    )
+    fake = _FakeDataSource(ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = MovingAverageSlopeFilterNode(
+        MovingAverageSlopeFilterNode.Params(ma_period=3, slope_period=2, min_slope_pct=0.0)
+    )
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_moving_average_slope_empty_input(reference_time):
+    fake = _FakeDataSource(
+        pd.DataFrame(columns=["ticker", "date", "open", "high", "low", "close", "volume"])
+    )
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame(columns=["ticker"])
+
+    node = MovingAverageSlopeFilterNode(MovingAverageSlopeFilterNode.Params())
+    out = node.run([df_in], ctx)
+    assert len(out) == 0
+
+
+def test_moving_average_slope_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = MovingAverageSlopeFilterNode(MovingAverageSlopeFilterNode.Params())
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_moving_average_slope_metadata():
+    assert MovingAverageSlopeFilterNode.category == NodeCategory.FILTER
+    assert MovingAverageSlopeFilterNode.type_name == "moving_average_slope_filter"
 
 
 def test_volume_surge_raises_when_no_data_source(reference_time):

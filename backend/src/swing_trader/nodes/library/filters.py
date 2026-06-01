@@ -288,6 +288,66 @@ class MovingAverageAlignedFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
+class MovingAverageSlopeFilterParams(ParamsBase):
+    ma_period: int = Field(default=120, ge=2, description="기울기를 볼 이동평균 기간 (영업일)")
+    slope_period: int = Field(
+        default=20, ge=1, description="이동평균을 며칠 전 값과 비교해 기울기를 낼지 (영업일)"
+    )
+    min_slope_pct: float = Field(
+        default=0.0,
+        description=(
+            "이동평균 변화율 임계 (%, 초과 시 통과). 0이면 우상향만, "
+            "양수면 횡보 보류 강화 — 임시값, 2차 백테스트로 최적화."
+        ),
+    )
+
+
+class MovingAverageSlopeFilterNode(FilterNode):
+    """``ma_period``일 이동평균의 최근 ``slope_period`` 변화율이 임계 초과인 종목만 통과.
+
+    변화율 = (MA_기준일 − MA_{slope_period전}) / MA_{slope_period전}. 이 값이
+    ``min_slope_pct/100``을 초과하면 통과. 전황의 "120일선이 횡보하면 시세 연속성이
+    없으니 보류"(추세.txt)를 정량화 — 정배열(MovingAverageAligned)과 조합해 ①을 이룬다.
+    데이터가 ``ma_period + slope_period``에 못 미치거나 과거 MA가 0 이하면 탈락.
+    """
+
+    type_name = "moving_average_slope_filter"
+    display_name = "이평선 기울기"
+    Params = MovingAverageSlopeFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+
+        today = context.now()
+        lookback_days = (self.params.ma_period + self.params.slope_period) * 2 + 14
+        start = today - timedelta(days=lookback_days)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        threshold = self.params.min_slope_pct / 100.0
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            ma = group["close"].astype("float64").rolling(self.params.ma_period).mean()
+            if len(ma) < self.params.slope_period + 1:
+                continue
+            ma_now = ma.iloc[-1]
+            ma_past = ma.iloc[-(self.params.slope_period + 1)]
+            if pd.isna(ma_now) or pd.isna(ma_past) or ma_past <= 0:
+                continue
+            slope = (ma_now - ma_past) / ma_past
+            if slope > threshold:
+                passed.append(ticker)
+
+        return df[df["ticker"].isin(passed)].copy()
+
+
 class NDayHighFilterParams(ParamsBase):
     period: int = Field(default=60, ge=2, description="직전 N일 신고가 비교 기간")
     tolerance_pct: float = Field(
