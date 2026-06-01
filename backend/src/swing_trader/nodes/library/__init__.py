@@ -29,6 +29,7 @@ from .scores import (
     MomentumScoreNode,
     RelativeStrengthScoreNode,
     TotalScoreNode,
+    VolatilityRatioScoreNode,
     VolatilityScoreNode,
     VolumeScoreNode,
 )
@@ -51,6 +52,7 @@ ALL_LIBRARY_NODES = [
     MomentumScoreNode,
     RelativeStrengthScoreNode,
     VolatilityScoreNode,
+    VolatilityRatioScoreNode,
     DemandScoreNode,
     TotalScoreNode,
     ScoreThresholdFilterNode,
@@ -110,6 +112,7 @@ __all__ = [
     "TelegramNotifyOutputNode",
     "TotalScoreNode",
     "TradingValueThresholdFilterNode",
+    "VolatilityRatioScoreNode",
     "VolatilityScoreNode",
     "VolumeScoreNode",
     "VolumeSurgeFilterNode",

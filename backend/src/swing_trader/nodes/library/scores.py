@@ -368,3 +368,65 @@ class VolatilityScoreNode(ScoreNode):
 
         out["score_volatility"] = out["ticker"].map(scores).astype("float64")
         return out
+
+
+class VolatilityRatioScoreParams(ParamsBase):
+    short_period: int = Field(
+        default=5, ge=2, description="현재(단기) 변동성 기간 (영업일, 수익률 N개)"
+    )
+    long_period: int = Field(
+        default=20, ge=2, description="평소(장기) 변동성 기간 (영업일, 수익률 N개)"
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "VolatilityRatioScoreParams":
+        if self.long_period <= self.short_period:
+            raise ValueError("long_period must be greater than short_period")
+        return self
+
+
+class VolatilityRatioScoreNode(ScoreNode):
+    """현재(단기) 변동성 ÷ 평소(장기) 변동성 비율을 점수화 (변동성 수축/이탈).
+
+    ``score_volatility_ratio = stdev(최근 short_period 수익률) / stdev(최근 long_period 수익률)``
+    (둘 다 표본 ddof=1). **비율 < 1 = 수축**(최근이 평소보다 잠잠 → 눌림 진입 신호),
+    **비율 > N = 이탈**(최근이 평소보다 격함 → 청산/watchlist 퇴출 신호). 모집단 백분위가
+    아니라 *절대 비율*이라 ``ScoreThreshold`` 페어가 가능하다 (02 변동성 점수와 같은 철학,
+    한 노드로 진입 수축·청산 이탈·watchlist 퇴출 3곳 공용). 종목 데이터가 부족하거나
+    평소 변동성이 0이면 NaN.
+    """
+
+    type_name = "volatility_ratio_score"
+    display_name = "변동성 비율 점수"
+    Params = VolatilityRatioScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        out = df.copy()
+        if len(df) == 0:
+            out["score_volatility_ratio"] = pd.Series(dtype="float64")
+            return out
+
+        short = self.params.short_period
+        long_ = self.params.long_period
+        today = context.now()
+        start = today - timedelta(days=long_ * 2 + 14)
+
+        tickers = df["ticker"].tolist()
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        ratios: dict[str, float] = {}
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker]
+            current = _return_volatility(group, short)
+            baseline = _return_volatility(group, long_)
+            if current is None or baseline is None or baseline <= 0:
+                continue
+            ratios[ticker] = current / baseline
+
+        out["score_volatility_ratio"] = out["ticker"].map(ratios).astype("float64")
+        return out
