@@ -35,12 +35,19 @@ from .scores import (
     VolatilityScoreNode,
     VolumeScoreNode,
 )
-from .sources import AllMarketSourceNode, CustomTickersSourceNode
+from .sources import (
+    AllMarketSourceNode,
+    CustomTickersSourceNode,
+    PositionsSourceNode,
+    WatchlistSourceNode,
+)
 from .trade import TradeNode
 
 ALL_LIBRARY_NODES = [
     CustomTickersSourceNode,
     AllMarketSourceNode,
+    WatchlistSourceNode,
+    PositionsSourceNode,
     BoxBreakoutFilterNode,
     VolumeSurgeFilterNode,
     ForeignNetBuyFilterNode,
@@ -108,6 +115,7 @@ __all__ = [
     "MovingAverageAlignedFilterNode",
     "MovingAverageSlopeFilterNode",
     "NDayHighFilterNode",
+    "PositionsSourceNode",
     "PriceVsMovingAverageFilterNode",
     "RelativeStrengthScoreNode",
     "RSIRangeFilterNode",
@@ -122,5 +130,6 @@ __all__ = [
     "VolatilityScoreNode",
     "VolumeScoreNode",
     "VolumeSurgeFilterNode",
+    "WatchlistSourceNode",
     "register_all_nodes",
 ]

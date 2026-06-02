@@ -392,7 +392,17 @@ class SubPipelineRunner:
         sub_spec = self._role_sub_specs.get(role)
         return sub_spec is not None and bool(sub_spec.nodes)
 
-    def run_role_at(self, role: str, reference_time: date) -> PipelineResult:
+    def run_role_at(
+        self,
+        role: str,
+        reference_time: date,
+        *,
+        watchlist: tuple[dict, ...] | None = None,
+        positions: tuple[dict, ...] | None = None,
+    ) -> PipelineResult:
+        """역할 sub-pipeline을 시점 ``reference_time``으로 실행. 엔진이 현재
+        watchlist/positions를 넘기면 ExecutionContext로 주입돼 Watchlist/
+        PositionsSourceNode가 방출한다 (ADR 0008 슬라이스 2)."""
         sub_spec = self._role_sub_specs.get(role)
         if sub_spec is None or not sub_spec.nodes:
             return PipelineResult(node_results={}, terminal_node_ids=[])
@@ -400,6 +410,8 @@ class SubPipelineRunner:
             data_source=self._base_context.data_source,
             reference_time=reference_time,
             cancel_event=self._base_context.cancel_event,
+            watchlist=tuple(watchlist) if watchlist is not None else None,
+            positions=tuple(positions) if positions is not None else None,
         )
         return Pipeline(sub_spec).run(ctx)
 

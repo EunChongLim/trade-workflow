@@ -787,6 +787,162 @@ def test_watchlist_retains_overflow_until_slot_frees():
     assert by.loc["B", "entry_date"] == date(2025, 1, 9)  # A 청산(1/8) 후 슬롯
 
 
+def test_timing_role_injects_watchlist_and_filters_pullback():
+    """타점 역할 배선 시 watchlist가 주입되어 WatchlistSource가 방출하고
+    PriceVsMA(단기선 below)가 눌림(단기선 아래) 종목만 통과 → 진입한다.
+
+    발굴이 3종목을 watchlist에 등록하지만, 타점 sub-pipeline의 단기선 되돌림
+    필터가 000660(하락=5일선 아래)만 통과시킨다. 주입이 안 되면 WatchlistSource가
+    빈 DataFrame을 내 진입 0 (RED). ADR 0008 슬라이스 2 주입 메커니즘.
+    """
+    from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
+    from swing_trader.nodes.library.filters import PriceVsMovingAverageFilterNode
+    from swing_trader.nodes.library.sources import WatchlistSourceNode
+    from swing_trader.nodes.registry import clear_registry, register_node
+
+    from .._dummies import DummySource
+
+    bdays = [
+        date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6),
+        date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9),
+    ]
+    up = ([100, 101, 102, 103, 110, 111], [101, 102, 103, 104, 112, 112],
+          [99, 100, 101, 102, 109, 110], [100, 101, 102, 103, 110, 110])
+    down = ([110, 108, 106, 104, 100, 100], [111, 109, 107, 105, 101, 101],
+            [109, 107, 105, 103, 99, 99], [110, 108, 106, 104, 100, 100])
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("005930", bdays, *up),    # 상승 → 5일선 위(눌림 아님)
+            _make_ohlcv("000660", bdays, *down),  # 하락 → 5일선 아래(눌림)
+            _make_ohlcv("035420", bdays, *up),    # 상승
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=bdays,
+        names={"005930": "삼성전자", "000660": "SK하이닉스", "035420": "NAVER"},
+    )
+
+    clear_registry()
+    for n in (DummySource, WatchlistSourceNode, PriceVsMovingAverageFilterNode, TradeNode):
+        register_node(n)
+    try:
+        spec = PipelineSpec(
+            nodes=[
+                NodeSpec(id="disc", type="dummy_source"),
+                NodeSpec(id="wl", type="watchlist_source"),
+                NodeSpec(
+                    id="pullback", type="price_vs_ma_filter",
+                    params={"ma_period": 5, "direction": "below"},
+                ),
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2025-01-08",
+                        "end_date": "2025-01-08",
+                        "max_positions": 3,
+                        "hold_days": 5,
+                    },
+                ),
+            ],
+            edges=[
+                EdgeSpec(source="disc", target="trade"),  # 발굴 포트
+                EdgeSpec(source="wl", target="pullback"),
+                EdgeSpec(source="pullback", target="trade", target_port="타점"),
+            ],
+            reference_time=date(2025, 1, 8),
+        )
+        result = Pipeline(spec).run(
+            ExecutionContext(data_source=ds, reference_time=date(2025, 1, 8))
+        )
+    finally:
+        clear_registry()
+
+    rows = result.node_results["trade"]
+    assert {r["ticker"] for r in rows} == {"000660"}  # 눌림만 진입
+
+
+def test_exit_role_removes_from_watchlist():
+    """퇴출 역할 통과(추세 이탈) 종목이 watchlist에서 제거돼, 슬롯이 나도
+    진입되지 않는다. max=2라 035420은 발굴 당일 진입 못 하고 watchlist에 잔류,
+    그 사이 단기선 아래로 이탈해 퇴출된다 → 005930·000660 청산으로 슬롯이 나도
+    미진입. 퇴출 단계가 없으면(슬라이스 1) 035420이 슬롯 충원으로 진입됨(RED).
+    ADR 0008 슬라이스 2.
+    """
+    from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
+    from swing_trader.nodes.library.filters import PriceVsMovingAverageFilterNode
+    from swing_trader.nodes.library.sources import WatchlistSourceNode
+    from swing_trader.nodes.registry import clear_registry, register_node
+
+    from .._dummies import DummySource
+
+    bdays = [date(2025, 1, d) for d in (2, 3, 6, 7, 8, 9, 10)]
+    up = (
+        [100, 101, 102, 103, 104, 105, 106],
+        [102, 103, 104, 105, 106, 107, 108],
+        [98, 99, 100, 101, 102, 103, 104],
+        [100, 101, 102, 103, 104, 105, 106],
+    )
+    down = (
+        [110, 108, 106, 104, 102, 100, 98],
+        [111, 109, 107, 105, 103, 101, 99],
+        [109, 107, 105, 103, 101, 99, 97],
+        [110, 108, 106, 104, 102, 100, 98],
+    )
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("005930", bdays, *up),    # 진입 → 청산
+            _make_ohlcv("000660", bdays, *up),    # 진입 → 청산
+            _make_ohlcv("035420", bdays, *down),  # watchlist 잔류 중 이탈 → 퇴출
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=bdays,
+        names={"005930": "삼성전자", "000660": "SK하이닉스", "035420": "NAVER"},
+    )
+
+    clear_registry()
+    for n in (DummySource, WatchlistSourceNode, PriceVsMovingAverageFilterNode, TradeNode):
+        register_node(n)
+    try:
+        spec = PipelineSpec(
+            nodes=[
+                NodeSpec(id="disc", type="dummy_source"),
+                NodeSpec(id="wl_exit", type="watchlist_source"),
+                NodeSpec(
+                    id="exit_filter", type="price_vs_ma_filter",
+                    params={"ma_period": 3, "direction": "below"},
+                ),
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2025-01-02",
+                        "end_date": "2025-01-02",
+                        "max_positions": 2,
+                        "hold_days": 1,
+                    },
+                ),
+            ],
+            edges=[
+                EdgeSpec(source="disc", target="trade"),  # 발굴 포트
+                EdgeSpec(source="wl_exit", target="exit_filter"),
+                EdgeSpec(source="exit_filter", target="trade", target_port="퇴출"),
+            ],
+            reference_time=date(2025, 1, 2),
+        )
+        result = Pipeline(spec).run(
+            ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+        )
+    finally:
+        clear_registry()
+
+    rows = result.node_results["trade"]
+    assert {r["ticker"] for r in rows} == {"005930", "000660"}  # 035420 퇴출돼 미진입
+
+
 def test_interval_visits_every_n_business_days():
     """interval=2 → 영업일 캘린더 2일 간격으로만 sub-pipeline 실행."""
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)]

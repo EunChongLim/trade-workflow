@@ -351,11 +351,15 @@ class _BacktestEngine:
             if book is not None:
                 book.record_day(d, positions, ds)
 
-            # (C) 발굴 → watchlist 등록 (visit_day만)
+            # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op)
+            if sub_runner.has_role("퇴출"):
+                self._apply_exit_role(d, sub_runner, watchlist)
+
+            # (D) 발굴 → watchlist 등록 (visit_day만)
             if d in visit_set:
                 self._discover_to_watchlist(d, sub_runner, watchlist)
 
-            # (D) 타점 → pending 진입 예약 (타점 역할 미배선 시 watchlist 전부
+            # (E) 타점 → pending 진입 예약 (타점 역할 미배선 시 watchlist 전부
             # 타점 통과 = 빈통과; 슬롯 부족분은 watchlist 잔류해 다음 시점 재평가)
             self._apply_timing(
                 d,
@@ -384,6 +388,32 @@ class _BacktestEngine:
     # ------------------------------------------------------------------
     # 단계별 헬퍼
     # ------------------------------------------------------------------
+
+    def _apply_exit_role(
+        self,
+        d: date,
+        sub_runner,
+        watchlist: list[dict[str, Any]],
+    ) -> None:
+        """퇴출 역할 sub-pipeline 통과 종목(추세 이탈)을 watchlist에서 제거.
+
+        현재 watchlist를 주입해 실행하고 통과한(=퇴출 대상) ticker를 뺀다. 같은
+        추세이탈 노드가 보유분엔 청산으로 적용되나(설계문서 §3.6), 이번 슬라이스는
+        청산 역할 미배선(기존 스칼라 유지).
+        """
+        if not watchlist:
+            return
+        result = sub_runner.run_role_at("퇴출", d, watchlist=tuple(watchlist))
+        rows = (
+            result.node_results.get(result.terminal_node_ids[0], [])
+            if result.terminal_node_ids
+            else []
+        )
+        exit_tickers = {r["ticker"] for r in rows}
+        if exit_tickers:
+            watchlist[:] = [
+                w for w in watchlist if w["ticker"] not in exit_tickers
+            ]
 
     def _discover_to_watchlist(
         self,
@@ -446,8 +476,8 @@ class _BacktestEngine:
         if slots <= 0:
             return
         if sub_runner.has_role("타점"):
-            # 타점 역할 sub-pipeline (watchlist 주입은 슬라이스 2)
-            result = sub_runner.run_role_at("타점", d)
+            # 타점 역할 sub-pipeline — 현재 watchlist 주입(WatchlistSource가 방출)
+            result = sub_runner.run_role_at("타점", d, watchlist=tuple(watchlist))
             candidates = (
                 result.node_results.get(result.terminal_node_ids[0], [])
                 if result.terminal_node_ids
