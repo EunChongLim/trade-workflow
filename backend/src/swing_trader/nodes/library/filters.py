@@ -474,13 +474,18 @@ class MarketCapRangeFilterParams(ParamsBase):
 
 class ScoreThresholdFilterParams(ParamsBase):
     column: str = Field(min_length=1, description="비교할 점수 컬럼 이름 (예: 'score_volume')")
-    threshold: float = Field(description="이 값 이상이면 통과 (≥)")
+    threshold: float = Field(description="이 임계값과 비교 (comparison 방향)")
+    comparison: Literal["gte", "lte"] = Field(
+        default="gte",
+        description="gte=임계 이상(≥) 통과, lte=임계 이하(≤) 통과 (예: 변동성 수축)",
+    )
 
 
 class ScoreThresholdFilterNode(FilterNode):
-    """입력 DataFrame의 ``column`` 값이 ``threshold`` 이상인 종목만 통과시킨다.
+    """입력 DataFrame의 ``column`` 값을 ``threshold``와 ``comparison``으로 비교해 통과.
 
-    NaN 값은 자동 탈락. Score 노드 출력을 받아 상/하위 컷오프할 때 사용.
+    comparison=gte(기본)는 임계 이상(≥), lte는 임계 이하(≤, 예: 변동성 수축
+    비율<임계). NaN은 자동 탈락. Score 노드 출력을 상/하위 컷오프할 때 사용.
     """
 
     type_name = "score_threshold_filter"
@@ -493,7 +498,11 @@ class ScoreThresholdFilterNode(FilterNode):
                 type_name=self.type_name,
                 message=f"Input missing required column: {self.params.column!r}",
             )
-        mask = (df[self.params.column] >= self.params.threshold).fillna(False)
+        col = df[self.params.column]
+        if self.params.comparison == "lte":
+            mask = (col <= self.params.threshold).fillna(False)
+        else:
+            mask = (col >= self.params.threshold).fillna(False)
         return df[mask].copy()
 
 

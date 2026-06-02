@@ -42,3 +42,17 @@ Parent: [전황 마스터 설계문서](../../../docs/superpowers/specs/2026-05-
 - Trade 노드 stop/take 파라미터 → 청산 노드 이전(ADR 0008 함의 3).
 - 프론트 4핸들 연결 UI.
 - watchlist 실거래 진실원본 비대칭 자가치유(ADR 0008 §함의, 실테스트 단계).
+
+## 진행 (2026-06-02)
+
+슬라이스 1 인프라 토대 완료 (커밋 `d1b09e8` + `fb37b2e`, 백엔드 628 통과·ruff clean):
+
+- [x] 1 `EdgeSpec.target_port` + 검증 (None=발굴 후방호환)
+- [x] 2 `Pipeline._extract_role_sub_specs` 역할별 분리
+- [x] 3 `ExecutionContext.watchlist/positions` + `Watchlist/PositionsSourceNode`
+- [x] 4 `SubPipelineRunner.run_role_at` + `has_role` (run_at=발굴 별칭)
+- [x] 5 `_BacktestEngine` watchlist 이월 + 하루 1스텝(진입→청산→발굴→타점) + 잔류 정책
+- [x] 6 후방호환 — 기존 백테스트 기대값(assert) 불변, fake sub-runner만 `run_role_at` 마이그레이션 (ADR §4 "의미 동등" 실증)
+- [x] 7 `[DEBUG-BT]`/`[DEBUG-LOAD-CHECK]` 임시 진단 제거
+
+**슬라이스 2 (다음)**: `run_role_at`에 watchlist/positions 주입 + `Watchlist/PositionsSourceNode` registry 등록 + 전황 타점(눌림)/퇴출(20일선·변동성) 노드 4역할 조립 + 4역할 JSON 시드. 타점/퇴출 정량규칙(임시값)은 설계문서 §3.4·§3.6 — grill 동반.

@@ -73,3 +73,48 @@ def test_score_threshold_params_validation():
     # 빈 컬럼 이름 거부
     with pytest.raises(Exception):
         ScoreThresholdFilterNode.Params(column="", threshold=0.0)
+
+
+def test_score_threshold_lte_keeps_rows_at_or_below():
+    """comparison=lte면 threshold 이하 통과 (변동성 수축 — ADR 0008 슬라이스 2)."""
+    df = pd.DataFrame(
+        [
+            {"ticker": "A", "score_volatility_ratio": 0.6},
+            {"ticker": "B", "score_volatility_ratio": 1.2},
+            {"ticker": "C", "score_volatility_ratio": 0.8},
+        ]
+    )
+    node = ScoreThresholdFilterNode(
+        ScoreThresholdFilterNode.Params(
+            column="score_volatility_ratio", threshold=0.8, comparison="lte"
+        )
+    )
+    out = node.run([df], ExecutionContext())
+    assert set(out["ticker"]) == {"A", "C"}  # 0.8 이하만
+
+
+def test_score_threshold_lte_drops_nan():
+    """lte도 NaN은 자동 탈락 (gte와 동형)."""
+    df = pd.DataFrame(
+        [
+            {"ticker": "A", "s": 0.5},
+            {"ticker": "B", "s": float("nan")},
+        ]
+    )
+    node = ScoreThresholdFilterNode(
+        ScoreThresholdFilterNode.Params(column="s", threshold=0.8, comparison="lte")
+    )
+    out = node.run([df], ExecutionContext())
+    assert list(out["ticker"]) == ["A"]
+
+
+def test_score_threshold_default_comparison_is_gte():
+    """comparison 미지정 = gte (기존 동작 후방호환)."""
+    df = pd.DataFrame(
+        [{"ticker": "A", "s": 80.0}, {"ticker": "B", "s": 40.0}]
+    )
+    node = ScoreThresholdFilterNode(
+        ScoreThresholdFilterNode.Params(column="s", threshold=60.0)
+    )
+    out = node.run([df], ExecutionContext())
+    assert list(out["ticker"]) == ["A"]
