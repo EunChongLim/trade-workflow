@@ -42,6 +42,11 @@ class ExecutionContext:
     # Phase 2 로컬 원장 (TradeNode 실테스트 멱등·자가치유, ADR 0005 개정 S3).
     # 진실 아님 — 주문 의도·처리한 거래일만. trade_client와 대칭 duck-typed.
     ledger: object | None = None
+    # ADR 0008 슬라이스 1: Trade 메타노드(엔진)가 역할 sub-pipeline에 주입하는
+    # 상태. watchlist=관심종목 풀(로컬 진실), positions=보유(KIS 잔고 진실).
+    # 노드는 stateless 유지 — Watchlist/PositionsSourceNode가 이 필드를 방출한다.
+    watchlist: tuple[dict, ...] | None = None
+    positions: tuple[dict, ...] | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""

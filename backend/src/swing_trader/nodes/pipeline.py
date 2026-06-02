@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -49,9 +49,15 @@ class NodeSpec(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+RoleName = Literal["발굴", "퇴출", "타점", "청산"]
+
+
 class EdgeSpec(BaseModel):
     source: str = Field(min_length=1)
     target: str = Field(min_length=1)
+    target_port: RoleName | None = None
+    """메타노드 진입 엣지의 역할 포트(발굴/퇴출/타점/청산). None=발굴 (후방호환).
+    일반 노드 간 엣지에선 무시된다 (ADR 0008 슬라이스 1)."""
 
 
 class PipelineSpec(BaseModel):
@@ -290,8 +296,8 @@ class Pipeline:
         prev_sink = set_sink(nid, emit, cancel_event=context.cancel_event)
         try:
             if isinstance(node, MetaNode):
-                sub_spec = self._extract_sub_spec(nid)
-                sub_runner = SubPipelineRunner(sub_spec, context)
+                role_sub_specs = self._extract_role_sub_specs(nid)
+                sub_runner = SubPipelineRunner(role_sub_specs, context)
                 df_out = node.run_meta(sub_runner, context)
             else:
                 incoming = self._reverse_adjacency[nid]
@@ -327,42 +333,70 @@ class Pipeline:
             }
         )
 
-    def _extract_sub_spec(self, meta_node_id: str) -> PipelineSpec:
-        """``meta_node_id``의 모든 ancestor 노드 + 그들 사이 edge로 구성된 sub-PipelineSpec."""
-        ancestors: set[str] = set()
-        stack = list(self._reverse_adjacency[meta_node_id])
-        while stack:
-            nid = stack.pop()
-            if nid in ancestors:
-                continue
-            ancestors.add(nid)
-            stack.extend(self._reverse_adjacency[nid])
+    def _extract_role_sub_specs(
+        self, meta_node_id: str
+    ) -> dict[str, PipelineSpec]:
+        """메타노드 진입 엣지를 ``target_port`` 역할별로 묶어 각 역할의
+        sub-PipelineSpec(직접 입력 노드 + ancestor 폐포 + 그 사이 edge)을 만든다.
 
-        sub_nodes = [n for n in self.spec.nodes if n.id in ancestors]
-        sub_edges = [
-            e
-            for e in self.spec.edges
-            if e.source in ancestors and e.target in ancestors
-        ]
-        return PipelineSpec(nodes=sub_nodes, edges=sub_edges)
+        ``target_port`` None은 발굴 역할 (ADR 0008 슬라이스 1). 발굴만 있는
+        그래프는 발굴 한 역할에 메타의 전체 ancestor가 담겨 기존 단일-발굴
+        동작과 동등하다(후방호환).
+        """
+        role_seeds: dict[str, list[str]] = {}
+        for e in self.spec.edges:
+            if e.target == meta_node_id:
+                role = e.target_port or "발굴"
+                role_seeds.setdefault(role, []).append(e.source)
+
+        sub_specs: dict[str, PipelineSpec] = {}
+        for role, seeds in role_seeds.items():
+            ancestors: set[str] = set()
+            stack = list(seeds)
+            while stack:
+                nid = stack.pop()
+                if nid in ancestors:
+                    continue
+                ancestors.add(nid)
+                stack.extend(self._reverse_adjacency[nid])
+            sub_nodes = [n for n in self.spec.nodes if n.id in ancestors]
+            sub_edges = [
+                e
+                for e in self.spec.edges
+                if e.source in ancestors and e.target in ancestors
+            ]
+            sub_specs[role] = PipelineSpec(nodes=sub_nodes, edges=sub_edges)
+        return sub_specs
 
 
 class SubPipelineRunner:
-    """메타 노드에 전달되는 sub-pipeline 재실행기.
+    """메타 노드에 전달되는 역할별 sub-pipeline 재실행기 (ADR 0008 슬라이스 1).
 
-    메타 노드가 ``run_at(reference_time)``을 호출하면 sub-pipeline 전체가 그 시점으로 실행되어
-    ``PipelineResult``를 반환. 같은 ``base_context.data_source`` 인스턴스를 공유하여 인메모리/
-    디스크 캐시가 시점 간 hit 가능.
+    메타 노드가 ``run_role_at(role, reference_time)``을 호출하면 그 역할의
+    sub-pipeline이 해당 시점으로 실행되어 ``PipelineResult``를 반환. 같은
+    ``base_context.data_source`` 인스턴스를 공유해 인메모리/디스크 캐시가
+    시점·역할 간 hit 가능. ``run_at``은 발굴 역할 별칭(단일-발굴 후방호환).
     """
 
-    def __init__(self, sub_spec: PipelineSpec, base_context: ExecutionContext) -> None:
-        self._sub_spec = sub_spec
+    def __init__(
+        self,
+        role_sub_specs: dict[str, PipelineSpec],
+        base_context: ExecutionContext,
+    ) -> None:
+        self._role_sub_specs = role_sub_specs
         self._base_context = base_context
 
-    def run_at(self, reference_time: date) -> PipelineResult:
+    def run_role_at(self, role: str, reference_time: date) -> PipelineResult:
+        sub_spec = self._role_sub_specs.get(role)
+        if sub_spec is None or not sub_spec.nodes:
+            return PipelineResult(node_results={}, terminal_node_ids=[])
         ctx = ExecutionContext(
             data_source=self._base_context.data_source,
             reference_time=reference_time,
             cancel_event=self._base_context.cancel_event,
         )
-        return Pipeline(self._sub_spec).run(ctx)
+        return Pipeline(sub_spec).run(ctx)
+
+    def run_at(self, reference_time: date) -> PipelineResult:
+        """발굴 역할 실행 — 단일-발굴 메타노드 후방호환 별칭."""
+        return self.run_role_at("발굴", reference_time)

@@ -33,6 +33,22 @@ class DummySource(SourceNode):
         )
 
 
+class DummySourceB(SourceNode):
+    """DummySource와 다른 종목 집합 — 역할별 sub_spec 분리 검증용(발굴≠퇴출)."""
+
+    type_name = "dummy_source_b"
+    display_name = "Dummy Source B"
+    Params = ParamsBase
+
+    def _produce(self, context: ExecutionContext) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {"ticker": "068270", "name": "셀트리온"},
+                {"ticker": "005380", "name": "현대차"},
+            ]
+        )
+
+
 class DummyAddColumnParams(ParamsBase):
     column: str = "score_dummy"
     value: float = 1.0
@@ -110,12 +126,37 @@ class DummyMeta(MetaNode):
         return out
 
 
+class DummyRoleMeta(MetaNode):
+    """역할별 sub_spec을 ``run_role_at``으로 실행해 각 역할 terminal 종목에
+    ``role`` 마커를 붙여 합친다. (메타가 4역할 sub-pipeline을 구분해 받음을
+    공개 결과로 증명 — ADR 0008 슬라이스 1)"""
+
+    type_name = "dummy_role_meta"
+    display_name = "Dummy Role Meta"
+    Params = ParamsBase
+
+    def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:
+        out: list[dict] = []
+        for role in ("발굴", "퇴출", "타점", "청산"):
+            r = sub_runner.run_role_at(role, context.now())
+            rows = (
+                r.node_results.get(r.terminal_node_ids[0], [])
+                if r.terminal_node_ids
+                else []
+            )
+            for row in rows:
+                out.append({**row, "role": role})
+        return pd.DataFrame(out, columns=["ticker", "name", "role"])
+
+
 ALL_DUMMIES: list[type[Node]] = [
     DummySource,
+    DummySourceB,
     DummyAddColumn,
     DummyDropRows,
     DummyOutput,
     DummyCombine,
     DummyFailing,
     DummyMeta,
+    DummyRoleMeta,
 ]

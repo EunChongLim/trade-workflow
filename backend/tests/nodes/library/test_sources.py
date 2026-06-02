@@ -8,6 +8,8 @@ from swing_trader.nodes.base import ExecutionContext, NodeCategory
 from swing_trader.nodes.library.sources import (
     AllMarketSourceNode,
     CustomTickersSourceNode,
+    PositionsSourceNode,
+    WatchlistSourceNode,
 )
 
 
@@ -170,3 +172,65 @@ def test_all_market_source_raises_when_no_data_source():
     node = AllMarketSourceNode(AllMarketSourceNode.Params(include_kosdaq=False))
     with pytest.raises(RuntimeError, match="DataSource"):
         node.run([], ExecutionContext())
+
+
+# ----------------------------- WatchlistSourceNode -----------------------------
+
+
+def test_watchlist_source_metadata():
+    assert WatchlistSourceNode.category == NodeCategory.SOURCE
+    assert WatchlistSourceNode.type_name == "watchlist_source"
+
+
+def test_watchlist_source_emits_injected_watchlist():
+    # 엔진(Trade 메타노드)이 주입한 현재 watchlist를 그대로 방출 (ADR 0008 슬라이스 1)
+    ctx = ExecutionContext(
+        watchlist=(
+            {"ticker": "005930", "name": "삼성전자", "register_date": "2024-01-02"},
+            {"ticker": "000660", "name": "SK하이닉스", "register_date": "2024-01-05"},
+        )
+    )
+    node = WatchlistSourceNode(WatchlistSourceNode.Params())
+    out = node.run([], ctx)
+
+    assert list(out["ticker"]) == ["005930", "000660"]
+    assert list(out["register_date"]) == ["2024-01-02", "2024-01-05"]
+
+
+def test_watchlist_source_empty_when_not_injected():
+    # 주입 없으면 빈 DataFrame이되 Source 계약(ticker 컬럼)은 유지
+    node = WatchlistSourceNode(WatchlistSourceNode.Params())
+    out = node.run([], ExecutionContext())
+
+    assert len(out) == 0
+    assert "ticker" in out.columns
+
+
+# ----------------------------- PositionsSourceNode -----------------------------
+
+
+def test_positions_source_metadata():
+    assert PositionsSourceNode.category == NodeCategory.SOURCE
+    assert PositionsSourceNode.type_name == "positions_source"
+
+
+def test_positions_source_emits_injected_positions():
+    # 엔진이 주입한 현재 보유 포지션(청산 역할 입력)을 방출
+    ctx = ExecutionContext(
+        positions=(
+            {"ticker": "005930", "name": "삼성전자", "qty": 10, "avg_price": 70000.0},
+        )
+    )
+    node = PositionsSourceNode(PositionsSourceNode.Params())
+    out = node.run([], ctx)
+
+    assert list(out["ticker"]) == ["005930"]
+    assert list(out["qty"]) == [10]
+
+
+def test_positions_source_empty_when_not_injected():
+    node = PositionsSourceNode(PositionsSourceNode.Params())
+    out = node.run([], ExecutionContext())
+
+    assert len(out) == 0
+    assert "ticker" in out.columns

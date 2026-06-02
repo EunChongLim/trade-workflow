@@ -36,3 +36,26 @@ ADR 0003은 "진입/청산 규칙을 실행 노드 파라미터로 통합"하고
 - **하위호환**: 4역할 중 발굴만 가진 워크스페이스는 기존과 동일 동작.
 
 근거 설계: [전황 자동매매 마스터 설계문서](../superpowers/specs/2026-05-31-jeonhwang-autotrade-design.md) §2.3.
+
+---
+
+## 구현 결정 — 슬라이스 1: 인프라 전용 (2026-06-02, grill-with-docs)
+
+4역할 중 **인프라(메타노드 4역할 포트 + watchlist 상태 이월 + 주입)**만 구현하고, 역할 파이프라인은 빈 통과로 둔다(퇴출 없음 · 타점 즉시통과 · 청산 기존 스칼라). 설계문서 §5 로드맵 1번의 첫 tracer-bullet 수직 슬라이스.
+
+1. **4역할 구분 = `EdgeSpec.target_port`** (optional, `발굴`/`퇴출`/`타점`/`청산`). `None`이면 발굴. `Pipeline._extract_sub_spec`을 메타노드 진입 엣지의 포트별로 4개 sub_spec으로 분리한다.
+   - **후방호환**: 기존 워크스페이스·프론트 `buildPipelineSpec`은 `target_port`를 안 보내 전부 발굴 포트로 해석 → 기존 단일-발굴 동작 보존. 한 노드가 여러 포트의 상류로 공유되면 각 sub_spec에 복제(시점 캐시로 비용 흡수).
+   - **기각한 대안**: ① 역할별 종착 노드 id를 메타 파라미터로 지정(연결과 파라미터 이중화 → 동기화 위험), ② 역할 마커 노드(ADR 0003이 거부한 "단독 의미 없는 노드" 재도입).
+
+2. **상태 주입 = `ExecutionContext` 경유** (노드 stateless 유지 — 본문 (다) 완전 노드화 거부의 일관). `ExecutionContext`에 `watchlist`·`positions`(immutable) 추가. 신규 `WatchlistSourceNode`·`PositionsSourceNode`(Source 카테고리)가 `_produce(context)`에서 그 상태를 DataFrame으로 방출(없으면 빈 DataFrame). 엔진이 각 역할 sub-pipeline 실행 직전 현재 상태를 주입한다. `data_source`/`trade_client`/`ledger`와 동일한 주입 채널 패턴.
+
+3. **watchlist 항목 스키마** = `ticker` + `name` + `register_date`(최초 등록일 — 재발굴 시 갱신 안 함, 갈래B "며칠~몇 주 이월" 추적) + 발굴 통과 컬럼(`score_*` 등 — 현 백테스트 `score_cols` 패턴 계승 + 알림 "왜 등록됐나" 근거).
+
+4. **watchlist 잔류 정책** (단일 경로 — bypass 없음): 발굴 통과 → watchlist 등록(이미 있으면 register_date 유지). 타점 통과 **+ 슬롯 확보**한 종목만 pending화하며 watchlist에서 제거. **슬롯 부족 · 타점 미통과 종목은 watchlist에 잔류**해 다음 시점 재평가(퇴출조건이 걸리거나 슬롯/타점이 나면 처리).
+   - **후방호환 완화**: 발굴만 있는(타점 빈통과=전부 통과) spec은 슬롯 부족분이 watchlist에 잔류하므로 기존 04의 "슬롯 부족분 폐기"와 **비트 동일이 아니라 의미 동등**(결국 슬롯만큼 진입; interval=1 회귀로 검증). 04 계열 가설 백테스트 결과의 미세 변동은 수용 — watchlist 머무름이 이 작업의 존재 이유이고(04 −15%의 근본 원인), 04 계열은 재검증 대상이다.
+
+5. **청산 = 이번 슬라이스 범위 밖**. 청산 포트는 만들되 비워두고, 청산은 기존 `decide_exit` 스칼라 파라미터(`stop_loss_pct`/`take_profit_pct`/`hold_days`) 경로를 유지한다. 본문 "stop/take 파라미터 → 청산 노드 이전"은 후속 슬라이스.
+
+6. **범위 = 백엔드 + `claude/*` 워크스페이스 JSON 시드** (claude-canvas-sync에서 정착한 검증 경로). 프론트 4핸들 연결 UI는 후속 슬라이스.
+
+이슈: [.scratch/watchlist-state-engine/issues/01](../../.scratch/watchlist-state-engine/issues/01-meta-node-four-roles-infra.md).

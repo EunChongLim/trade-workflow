@@ -57,3 +57,42 @@ class AllMarketSourceNode(SourceNode):
         return context.data_source.get_all_tickers(
             include_kosdaq=self.params.include_kosdaq,
         )
+
+
+class WatchlistSourceNode(SourceNode):
+    """엔진이 주입한 현재 watchlist(관심종목)를 방출 (ADR 0008 슬라이스 1).
+
+    외부 데이터가 아니라 Trade 메타노드(엔진)가 퇴출·타점 역할 sub-pipeline
+    실행 직전 ``ExecutionContext.watchlist``로 주입한 상태를 DataFrame으로 낸다.
+    주입이 없으면(watchlist 비어있음) ticker 컬럼만 가진 빈 DataFrame —
+    노드는 stateless를 유지하고 상태 이월은 엔진이 맡는다.
+    """
+
+    type_name = "watchlist_source"
+    display_name = "관심종목 (watchlist)"
+    Params = ParamsBase
+
+    def _produce(self, context: ExecutionContext) -> pd.DataFrame:
+        items = context.watchlist or ()
+        if not items:
+            return pd.DataFrame(columns=["ticker", "name", "register_date"])
+        return pd.DataFrame(list(items))
+
+
+class PositionsSourceNode(SourceNode):
+    """엔진이 주입한 현재 보유 포지션을 방출 (ADR 0008 슬라이스 1).
+
+    청산 역할 sub-pipeline의 입력원 — Trade 메타노드가 ``ExecutionContext.positions``
+    로 주입한다(백테스트=시뮬 상태, 실거래=KIS 잔고 진실원본). 주입이 없으면
+    ticker 컬럼만 가진 빈 DataFrame.
+    """
+
+    type_name = "positions_source"
+    display_name = "보유 포지션 (positions)"
+    Params = ParamsBase
+
+    def _produce(self, context: ExecutionContext) -> pd.DataFrame:
+        items = context.positions or ()
+        if not items:
+            return pd.DataFrame(columns=["ticker", "qty", "avg_price"])
+        return pd.DataFrame(list(items))
