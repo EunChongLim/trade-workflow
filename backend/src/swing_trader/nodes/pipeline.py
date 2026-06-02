@@ -386,6 +386,12 @@ class SubPipelineRunner:
         self._role_sub_specs = role_sub_specs
         self._base_context = base_context
 
+    def has_role(self, role: str) -> bool:
+        """역할 sub-pipeline이 배선됐는지. 엔진이 빈통과(미배선) 분기에 쓴다
+        (예: 타점 역할 없으면 watchlist 전부 타점 통과)."""
+        sub_spec = self._role_sub_specs.get(role)
+        return sub_spec is not None and bool(sub_spec.nodes)
+
     def run_role_at(self, role: str, reference_time: date) -> PipelineResult:
         sub_spec = self._role_sub_specs.get(role)
         if sub_spec is None or not sub_spec.nodes:

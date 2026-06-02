@@ -606,6 +606,9 @@ class _BtSub:
     def __init__(self):
         self.calls: list = []
 
+    def has_role(self, role):
+        return role == "발굴"
+
     def run_at(self, reference_time):
         from swing_trader.nodes import PipelineResult
 
@@ -614,6 +617,9 @@ class _BtSub:
             node_results={"t": [{"ticker": "005930"}]},
             terminal_node_ids=["t"],
         )
+
+    def run_role_at(self, role, reference_time, *, watchlist=None, positions=None):
+        return self.run_at(reference_time)
 
 
 def test_backtest_mode_delegates_to_sim_adapter():

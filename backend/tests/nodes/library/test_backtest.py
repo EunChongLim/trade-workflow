@@ -77,16 +77,23 @@ class _FakeDataSource(DataSource):
 
 
 class _FakeSubRunner:
-    """시점별 결과를 dict[date, list[dict]]로 받아 ``run_at``으로 응답."""
+    """시점별 발굴 결과를 dict[date, list[dict]]로 받아 응답. ``roles``로 배선된
+    역할을 시늉한다(기본 발굴만 — 인프라 전용 슬라이스: 퇴출/타점/청산 미배선).
+    """
 
     def __init__(
         self,
         per_time_rows: dict[date, list[dict]],
         terminal_id: str = "terminal",
+        roles: tuple[str, ...] = ("발굴",),
     ):
         self._per_time_rows = per_time_rows
         self._terminal_id = terminal_id
+        self._roles = set(roles)
         self.calls: list[date] = []
+
+    def has_role(self, role: str) -> bool:
+        return role in self._roles
 
     def run_at(self, reference_time):
         from swing_trader.nodes import PipelineResult
@@ -97,6 +104,14 @@ class _FakeSubRunner:
             node_results={self._terminal_id: rows},
             terminal_node_ids=[self._terminal_id],
         )
+
+    def run_role_at(self, role, reference_time, *, watchlist=None, positions=None):
+        from swing_trader.nodes import PipelineResult
+
+        if role == "발굴":
+            return self.run_at(reference_time)
+        # 배선 안 된 역할(이번 슬라이스) — 빈 결과. 엔진이 has_role로 빈통과 처리.
+        return PipelineResult(node_results={}, terminal_node_ids=[])
 
 
 def _make_ohlcv(
@@ -720,6 +735,58 @@ def test_max_positions_full_skips_new_discoveries():
     assert set(out["ticker"]) == {"B", "C"}
 
 
+# ─────────────────────────────────────────────────────────────────────
+# watchlist 이월 (ADR 0008 슬라이스 1)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_watchlist_retains_overflow_until_slot_frees():
+    """max_positions 초과 발굴분이 watchlist에 잔류하다 슬롯이 나면 진입한다.
+
+    1/5에 A(score 90)·B(score 10) 발굴, max=1 → A 먼저 진입, B는 watchlist 잔류.
+    A가 1/8 시간청산되면 슬롯이 나서 B가 1/9 진입한다. 04 폐기 모델이면 B는
+    발굴 시점에 버려져 영영 거래되지 않으므로, B의 진입이 watchlist 이월의 증거.
+    """
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8),
+        date(2025, 1, 9), date(2025, 1, 10), date(2025, 1, 13),
+    ]
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv(
+                "A", [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)],
+                [100.0, 102.0, 104.0], [103.0, 105.0, 107.0],
+                [99.0, 101.0, 103.0], [101.0, 103.0, 106.0],
+            ),
+            _make_ohlcv(
+                "B", [date(2025, 1, 9), date(2025, 1, 10), date(2025, 1, 13)],
+                [200.0, 202.0, 204.0], [203.0, 205.0, 207.0],
+                [199.0, 201.0, 203.0], [201.0, 203.0, 206.0],
+            ),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A", "B": "B"})
+    sub_runner = _FakeSubRunner(
+        {date(2025, 1, 5): [{"ticker": "A", "score_x": 90.0}, {"ticker": "B", "score_x": 10.0}]}
+    )
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=1,
+        hold_days=2,
+        sort_by_column="score_x",
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    assert set(out["ticker"]) == {"A", "B"}  # B가 잔류 후 진입 (이월 증거)
+    by = out.set_index("ticker")
+    assert by.loc["A", "entry_date"] == date(2025, 1, 6)
+    assert by.loc["B", "entry_date"] == date(2025, 1, 9)  # A 청산(1/8) 후 슬롯
+
+
 def test_interval_visits_every_n_business_days():
     """interval=2 → 영업일 캘린더 2일 간격으로만 sub-pipeline 실행."""
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)]
@@ -1303,6 +1370,12 @@ def test_backtest_cancels_mid_loop_via_unified_sink_channel():
             self.calls.append(reference_time)
             cancel.set()  # 첫 발굴 후 중단 신호
             return PipelineResult(node_results={"t": []}, terminal_node_ids=["t"])
+
+        def has_role(self, role):
+            return role == "발굴"
+
+        def run_role_at(self, role, reference_time, *, watchlist=None, positions=None):
+            return self.run_at(reference_time)
 
     business_days = [
         date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6),

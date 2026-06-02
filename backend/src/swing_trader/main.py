@@ -25,28 +25,6 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # [DEBUG-LOAD-CHECK] 임시 — backend가 어떤 sim_adapter를 로드했는지
-    # 콘솔에 명시 (.scratch/backtest-trade-modal-empty/01 디버깅).
-    import inspect
-
-    from .nodes.sim_adapter import _BacktestEngine
-
-    _open_src = inspect.getsource(_BacktestEngine._open_position)
-    print(
-        "[DEBUG-LOAD-CHECK] sim_adapter file: "
-        f"{inspect.getfile(_BacktestEngine)}",
-        flush=True,
-    )
-    print(
-        "[DEBUG-LOAD-CHECK] _open_position has '진입_skip' branch: "
-        f"{'진입_skip' in _open_src}",
-        flush=True,
-    )
-    print(
-        "[DEBUG-LOAD-CHECK] _open_position has '[DEBUG-BT]' prints: "
-        f"{'DEBUG-BT' in _open_src}",
-        flush=True,
-    )
     clear_registry()
     register_all_nodes()
     # KIS Open API 단독 (ADR 0004) — 실전 데이터 키(.env KIS_DATA_*).

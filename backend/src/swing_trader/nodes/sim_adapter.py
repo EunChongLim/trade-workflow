@@ -290,6 +290,9 @@ class _BacktestEngine:
 
         positions: list[_Position] = []
         pending: list[_PendingEntry] = []
+        # watchlist — 발굴로 등록되어 타점·퇴출 전까지 시점 간 이월되는 매수
+        # 후보 풀 (ADR 0008 슬라이스 1). 항목 = ticker/name/register_date/score_*.
+        watchlist: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
 
         book: _CapitalBook | None = None
@@ -313,7 +316,10 @@ class _BacktestEngine:
                 bday_index[d] + 1, total_days, label=d.isoformat(), unit="일"
             )
 
-            # (A) 진입 처리 — 어제 발굴된 후보 중 entry_day == 오늘인 것 진입
+            # 하루 1스텝 4역할 순서 (ADR 0008 §2.2): 진입(예약 체결) → 청산 →
+            # 발굴(→watchlist) → 타점(→pending). 퇴출 역할은 슬라이스 2.
+
+            # (A) 진입 처리 — 타점으로 예약된 pending 중 entry_day == 오늘 진입
             remaining_pending: list[_PendingEntry] = []
             for entry in pending:
                 if entry.entry_day != d:
@@ -326,7 +332,8 @@ class _BacktestEngine:
                     positions.append(pos)
             pending = remaining_pending
 
-            # (B) 청산 처리 — 진입일보다 이후 영업일만 체크
+            # (B) 청산 처리 — 보유 포지션, 진입일 이후 영업일만 (청산 역할
+            # 미배선 시 기존 스칼라 decide_exit — 슬라이스 1)
             survivors: list[_Position] = []
             for pos in positions:
                 if d <= pos.entry_date:
@@ -344,17 +351,22 @@ class _BacktestEngine:
             if book is not None:
                 book.record_day(d, positions, ds)
 
-            # (C) 발굴 — visit_day이면 sub-pipeline 실행 후 후보 큐잉
+            # (C) 발굴 → watchlist 등록 (visit_day만)
             if d in visit_set:
-                self._discover(
-                    d,
-                    sub_runner,
-                    business_days,
-                    bday_index,
-                    positions,
-                    pending,
-                    params,
-                )
+                self._discover_to_watchlist(d, sub_runner, watchlist)
+
+            # (D) 타점 → pending 진입 예약 (타점 역할 미배선 시 watchlist 전부
+            # 타점 통과 = 빈통과; 슬롯 부족분은 watchlist 잔류해 다음 시점 재평가)
+            self._apply_timing(
+                d,
+                sub_runner,
+                watchlist,
+                positions,
+                pending,
+                business_days,
+                bday_index,
+                params,
+            )
 
         # 잔여 포지션 — 마지막 영업일 종가로 강제 청산
         if positions:
@@ -373,28 +385,16 @@ class _BacktestEngine:
     # 단계별 헬퍼
     # ------------------------------------------------------------------
 
-    def _discover(
+    def _discover_to_watchlist(
         self,
         visit_t: date,
         sub_runner,
-        business_days: list[date],
-        bday_index: dict[date, int],
-        positions: list[_Position],
-        pending: list[_PendingEntry],
-        params: BacktestParams,
+        watchlist: list[dict[str, Any]],
     ) -> None:
-        slots = params.max_positions - len(positions) - len(pending)
-        print(  # [DEBUG-BT] 임시 진단 (.scratch/backtest-trade-modal-empty/01)
-            f"[DEBUG-BT] _discover visit_t={visit_t} slots={slots} "
-            f"max_positions={params.max_positions} pos={len(positions)} "
-            f"pending={len(pending)}",
-            flush=True,
-        )
-        if slots <= 0:
-            sub_runner.run_at(visit_t)  # 호출 흔적은 남김 (테스트 검증용)
-            return
-
-        result = sub_runner.run_at(visit_t)
+        """발굴 역할 sub-pipeline을 시점 ``visit_t``로 실행해 통과 종목을
+        watchlist에 등록한다. 이미 있으면 register_date를 유지(갈래B 이월).
+        """
+        result = sub_runner.run_role_at("발굴", visit_t)
         # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
         # (Trade Monitor 모달 "노드 카운트" 탭).
         report_daily_node_counts(
@@ -405,46 +405,75 @@ class _BacktestEngine:
             ],
         )
         if not result.terminal_node_ids:
-            print(  # [DEBUG-BT]
-                "[DEBUG-BT]   no terminal_node_ids", flush=True
-            )
             return
-        terminal_id = result.terminal_node_ids[0]
-        rows = result.node_results.get(terminal_id, [])
-        print(  # [DEBUG-BT]
-            f"[DEBUG-BT]   terminal_id={terminal_id} rows={len(rows)} "
-            f"sample_keys={list(rows[0].keys()) if rows else []}",
-            flush=True,
-        )
-        if not rows:
-            return
-
-        idx = bday_index.get(visit_t)
-        if idx is None or idx + 1 >= len(business_days):
-            print(  # [DEBUG-BT]
-                "[DEBUG-BT]   no next business day — entry impossible",
-                flush=True,
+        rows = result.node_results.get(result.terminal_node_ids[0], [])
+        existing = {w["ticker"] for w in watchlist}
+        for row in rows:
+            ticker = row.get("ticker")
+            if ticker is None or ticker in existing:
+                continue  # 재발굴 — register_date 최초값 유지
+            entry = {
+                "ticker": ticker,
+                "name": row.get("name"),
+                "register_date": visit_t,
+            }
+            entry.update(
+                {k: v for k, v in row.items() if k.startswith("score_")}
             )
-            return  # 다음 영업일 없음 — 진입 불가
-        entry_day = business_days[idx + 1]
+            watchlist.append(entry)
+            existing.add(ticker)
 
+    def _apply_timing(
+        self,
+        d: date,
+        sub_runner,
+        watchlist: list[dict[str, Any]],
+        positions: list[_Position],
+        pending: list[_PendingEntry],
+        business_days: list[date],
+        bday_index: dict[date, int],
+        params: BacktestParams,
+    ) -> None:
+        """watchlist 중 타점 도달 종목을 다음 영업일 진입으로 예약(pending).
+
+        타점 역할 미배선 시 watchlist 전부가 타점 통과(빈통과). 슬롯
+        (max_positions − 보유 − 대기)만큼만 select_entries로 고르고, 선택분은
+        watchlist에서 제거(pending 이동), 나머지는 잔류해 다음 시점 재평가한다.
+        """
+        if not watchlist:
+            return
+        slots = params.max_positions - len(positions) - len(pending)
+        if slots <= 0:
+            return
+        if sub_runner.has_role("타점"):
+            # 타점 역할 sub-pipeline (watchlist 주입은 슬라이스 2)
+            result = sub_runner.run_role_at("타점", d)
+            candidates = (
+                result.node_results.get(result.terminal_node_ids[0], [])
+                if result.terminal_node_ids
+                else []
+            )
+        else:
+            candidates = list(watchlist)  # 빈통과 — watchlist 전부 타점 통과
         held_or_queued = {p.ticker for p in positions} | {
-            p.ticker for p in pending
+            e.ticker for e in pending
         }
         # 선택 결정은 공유 규칙 엔진 (ADR 0005). 다음 영업일·진입은 어댑터.
         selected = list(
             select_entries(
-                rows=rows,
+                rows=candidates,
                 sort_by_column=params.sort_by_column,
                 slots=slots,
                 exclude_tickers=held_or_queued,
             )
         )
-        print(  # [DEBUG-BT]
-            f"[DEBUG-BT]   selected={len(selected)} entry_day={entry_day} "
-            f"tickers={[c.get('ticker') for c in selected[:5]]}",
-            flush=True,
-        )
+        if not selected:
+            return
+        idx = bday_index.get(d)
+        if idx is None or idx + 1 >= len(business_days):
+            return  # 다음 영업일 없음 — 진입 불가
+        entry_day = business_days[idx + 1]
+        selected_tickers: set[str] = set()
         for cand in selected:
             pending.append(
                 _PendingEntry(
@@ -453,6 +482,11 @@ class _BacktestEngine:
                     score_cols=_extract_score_cols(cand),
                 )
             )
+            selected_tickers.add(cand["ticker"])
+        # pending으로 옮긴 종목은 watchlist에서 제거(나머지 잔류)
+        watchlist[:] = [
+            w for w in watchlist if w["ticker"] not in selected_tickers
+        ]
 
     def _open_position(
         self,
@@ -463,22 +497,12 @@ class _BacktestEngine:
         book: _CapitalBook | None,
         open_positions: list[_Position],
     ) -> _Position | None:
-        print(  # [DEBUG-BT]
-            f"[DEBUG-BT] _open_position ticker={entry.ticker} d={d}",
-            flush=True,
-        )
         ohlcv = ds.get_ohlcv([entry.ticker], d, d)
-        print(  # [DEBUG-BT]
-            f"[DEBUG-BT]   ohlcv rows={len(ohlcv)}", flush=True
-        )
         if len(ohlcv) == 0:
             # 진입일 일봉 결손(과거 데이터 미보유·상장 전·거래정지 등) —
             # 조용한 None 금지. 자본부족 skip과 동형의 진단 행을 라이브
             # 모니터링 buffer에 emit해 사용자가 "왜 진입 0인지" 거래 탭에서
             # 즉시 추적 가능하게 한다.
-            print(  # [DEBUG-BT]
-                "[DEBUG-BT]   EMIT 진입_skip ohlcv_missing", flush=True
-            )
             report_partial_trades(
                 [
                     {
