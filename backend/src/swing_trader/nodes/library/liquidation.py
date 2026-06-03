@@ -78,7 +78,7 @@ class LiquidationSignalNode(RegularNode):
                 f"{self.type_name} requires DataSource via ExecutionContext.data_source"
             )
 
-        out_cols = list(df.columns) + ["exit_reason", "price_policy"]
+        out_cols = list(df.columns) + ["exit_reason", "price_policy", "exit_price"]
         if len(df) == 0:
             return pd.DataFrame(columns=out_cols)
 
@@ -105,11 +105,27 @@ class LiquidationSignalNode(RegularNode):
             )
             if intent is None:
                 continue
+            exit_price = self._exit_price(
+                intent.price_policy, bar, float(row["avg_price"])
+            )
             out_rows.append(
                 {
                     **row.to_dict(),
                     "exit_reason": intent.reason,
                     "price_policy": intent.price_policy,
+                    "exit_price": exit_price,
                 }
             )
         return pd.DataFrame(out_rows, columns=out_cols)
+
+    def _exit_price(self, policy: str, bar: Bar, entry_price: float) -> float:
+        """price_policy를 그 바에 해석한 체결가 (sim_adapter ``_resolve_sim_exit_price``
+        와 동형). stop/take는 진입가 대비 노드 파라미터로, open/close는 바로 — 갭-체결
+        의미론(ADR 0001)을 노드가 보존한다."""
+        if policy == "open":
+            return bar.open
+        if policy == "close":
+            return bar.close
+        if policy == "stop":
+            return entry_price * (1.0 - self.params.stop_loss_pct)
+        return entry_price * (1.0 + self.params.take_profit_pct)  # take

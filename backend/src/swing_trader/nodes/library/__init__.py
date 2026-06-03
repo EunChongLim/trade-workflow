@@ -22,6 +22,7 @@ from .filters import (
     TradingValueThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
+from .liquidation import LiquidationSignalNode
 from .notify import TelegramNotifyOutputNode
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
 from .persist import DiscoveryPersistOutputNode
@@ -79,6 +80,7 @@ ALL_LIBRARY_NODES = [
     StockDetailCardOutputNode,
     TelegramNotifyOutputNode,
     DiscoveryPersistOutputNode,
+    LiquidationSignalNode,
     TradeNode,
 ]
 
@@ -108,6 +110,7 @@ __all__ = [
     "GoldenCrossFilterNode",
     "InstitutionNetBuyFilterNode",
     "ListedPeriodFilterNode",
+    "LiquidationSignalNode",
     "MarketCapRangeFilterNode",
     "MarketCapSizeFilterNode",
     "MarketTrendFilterNode",

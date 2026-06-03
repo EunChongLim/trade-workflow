@@ -332,20 +332,26 @@ class _BacktestEngine:
                     positions.append(pos)
             pending = remaining_pending
 
-            # (B) 청산 처리 — 보유 포지션, 진입일 이후 영업일만 (청산 역할
-            # 미배선 시 기존 스칼라 decide_exit — 슬라이스 1)
-            survivors: list[_Position] = []
-            for pos in positions:
-                if d <= pos.entry_date:
-                    survivors.append(pos)
-                    continue
-                trade = self._check_exit(pos, d, ds, params, bday_index, book)
-                if trade is None:
-                    survivors.append(pos)
-                else:
-                    trades.append(trade)
-                    report_partial_trades([_trade_to_partial(trade, "청산")])
-            positions = survivors
+            # (B) 청산 처리 — 청산 역할 배선 시 청산 노드(positions 주입 + 체결),
+            # 미배선 시 기존 스칼라 decide_exit (ADR 0008 슬라이스 3)
+            if sub_runner.has_role("청산"):
+                positions, liq_trades = self._apply_liquidation_role(
+                    d, sub_runner, positions, ds, bday_index, params, book
+                )
+                trades.extend(liq_trades)
+            else:
+                survivors: list[_Position] = []
+                for pos in positions:
+                    if d <= pos.entry_date:
+                        survivors.append(pos)
+                        continue
+                    trade = self._check_exit(pos, d, ds, params, bday_index, book)
+                    if trade is None:
+                        survivors.append(pos)
+                    else:
+                        trades.append(trade)
+                        report_partial_trades([_trade_to_partial(trade, "청산")])
+                positions = survivors
 
             # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
             if book is not None:
@@ -414,6 +420,59 @@ class _BacktestEngine:
             watchlist[:] = [
                 w for w in watchlist if w["ticker"] not in exit_tickers
             ]
+
+    def _apply_liquidation_role(
+        self,
+        d: date,
+        sub_runner,
+        positions: list[_Position],
+        ds,
+        bday_index: dict[date, int],
+        params: BacktestParams,
+        book: _CapitalBook | None,
+    ) -> tuple[list[_Position], list[dict[str, Any]]]:
+        """청산 역할 sub-pipeline에 현재 positions를 주입해 청산 대상을 결정하고
+        (exit_reason/exit_price), 엔진이 체결·자본 반영(_finalize_trade)한다. 진입일
+        이후 영업일만 청산 대상(당일 진입은 보유). 노드가 stop/take 체결가를 내므로
+        엔진은 자본 반영만 — ADR 0008 경계(결정=노드, 자본=엔진).
+        """
+        eligible = [p for p in positions if d > p.entry_date]
+        survivors = [p for p in positions if d <= p.entry_date]
+        if not eligible:
+            return positions, []
+        injected = tuple(
+            {
+                "ticker": p.ticker,
+                "name": p.name,
+                "avg_price": p.entry_price,
+                "days_held": bday_index[d] - bday_index[p.entry_date],
+            }
+            for p in eligible
+        )
+        result = sub_runner.run_role_at("청산", d, positions=injected)
+        rows = (
+            result.node_results.get(result.terminal_node_ids[0], [])
+            if result.terminal_node_ids
+            else []
+        )
+        exit_map = {r["ticker"]: r for r in rows}
+        trades: list[dict[str, Any]] = []
+        for p in eligible:
+            ex = exit_map.get(p.ticker)
+            if ex is None:
+                survivors.append(p)
+                continue
+            exit_price = float(ex["exit_price"])
+            trade = _finalize_trade(
+                _trade_dict(
+                    p, d, exit_price, ex["exit_reason"], bday_index,
+                    params.commission_pct, params.tax_pct,
+                ),
+                p, exit_price, book,
+            )
+            trades.append(trade)
+            report_partial_trades([_trade_to_partial(trade, "청산")])
+        return survivors, trades
 
     def _discover_to_watchlist(
         self,

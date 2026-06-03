@@ -943,6 +943,80 @@ def test_exit_role_removes_from_watchlist():
     assert {r["ticker"] for r in rows} == {"005930", "000660"}  # 035420 퇴출돼 미진입
 
 
+def test_liquidation_role_triggers_stop_loss():
+    """청산 역할 배선 시 청산 노드가 손절을 트리거(체결가=stop 임계가). Trade의
+    hold_days(폴백)는 무시되고 청산 노드가 우선 — 미배선이면 hold_days=100으로
+    데이터 끝까지 안 팔려 end_of_data가 됨(RED). ADR 0008 슬라이스 3.
+    """
+    from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
+    from swing_trader.nodes.library.liquidation import LiquidationSignalNode
+    from swing_trader.nodes.library.sources import PositionsSourceNode
+    from swing_trader.nodes.registry import clear_registry, register_node
+
+    from .._dummies import DummySource
+
+    bdays = [date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6), date(2025, 1, 7)]
+    flat = ([100.0] * 4, [101.0] * 4, [99.0] * 4, [100.0] * 4)
+    drop = (
+        [100.0, 100.0, 98.0, 98.0],
+        [101.0, 101.0, 99.0, 99.0],
+        [99.0, 99.0, 93.0, 93.0],  # 1/6 저가 93 < 손절 95
+        [100.0, 100.0, 95.0, 95.0],
+    )
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("005930", bdays, *drop),  # 손절 트리거
+            _make_ohlcv("000660", bdays, *flat),  # 보합 → 미청산
+            _make_ohlcv("035420", bdays, *flat),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=bdays,
+        names={"005930": "삼성", "000660": "SK", "035420": "NAVER"},
+    )
+
+    clear_registry()
+    for n in (DummySource, PositionsSourceNode, LiquidationSignalNode, TradeNode):
+        register_node(n)
+    try:
+        spec = PipelineSpec(
+            nodes=[
+                NodeSpec(id="disc", type="dummy_source"),
+                NodeSpec(id="pos", type="positions_source"),
+                NodeSpec(
+                    id="liq", type="liquidation_signal",
+                    params={"stop_loss_pct": 0.05},
+                ),
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2025-01-02",
+                        "end_date": "2025-01-02",
+                        "max_positions": 3,
+                        "hold_days": 100,
+                    },
+                ),
+            ],
+            edges=[
+                EdgeSpec(source="disc", target="trade"),  # 발굴
+                EdgeSpec(source="pos", target="liq"),
+                EdgeSpec(source="liq", target="trade", target_port="청산"),
+            ],
+            reference_time=date(2025, 1, 2),
+        )
+        result = Pipeline(spec).run(
+            ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+        )
+    finally:
+        clear_registry()
+
+    by = {r["ticker"]: r for r in result.node_results["trade"]}
+    assert by["005930"]["exit_reason"] == "stop_loss"
+    assert by["005930"]["exit_price"] == 95.0  # 진입 100 × (1 − 0.05), 갭 아닌 장중 터치
+
+
 def test_interval_visits_every_n_business_days():
     """interval=2 → 영업일 캘린더 2일 간격으로만 sub-pipeline 실행."""
     business_days = [date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)]

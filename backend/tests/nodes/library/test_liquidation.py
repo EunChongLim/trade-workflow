@@ -54,6 +54,7 @@ def test_liquidation_triggers_stop_loss_intraday():
     assert list(out["ticker"]) == ["A"]
     assert out.iloc[0]["exit_reason"] == "stop_loss"
     assert out.iloc[0]["price_policy"] == "stop"
+    assert out.iloc[0]["exit_price"] == 95.0  # 평균단가 100 × (1 − 0.05)
 
 
 def test_liquidation_drops_untriggered():

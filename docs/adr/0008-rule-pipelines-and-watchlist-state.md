@@ -66,7 +66,7 @@ ADR 0003은 "진입/청산 규칙을 실행 노드 파라미터로 통합"하고
 
 함의 3(Trade 노드 stop/take 파라미터 → 청산 노드 이전)의 실현. 4역할(발굴/퇴출/타점/**청산**) 완전 노드화 완성.
 
-1. **통합 청산 노드** — 손절/익절/시간을 한 노드로(현 `decide_exit` 로직을 품음). 분리(노드별 Filter + Combine)는 first-trigger 우선순위·갭-체결(ADR 0001: 시가가 임계가를 갭으로 관통하면 *그 시가* 체결)·동시 트리거 시 체결가 충돌을 표현하지 못해 기각. 노드는 "청산 대상 + `exit_reason` + `price_policy`"를 결정하고, 엔진이 그 `price_policy`를 바에 해석해 체결가를 산출(`_resolve_sim_exit_price` 유지) — ADR 0008 경계(결정=노드, 체결=엔진) + ADR 0001 갭-체결 보존.
+1. **통합 청산 노드** — 손절/익절/시간을 한 노드로(현 `decide_exit` 로직을 품음). 분리(노드별 Filter + Combine)는 first-trigger 우선순위·갭-체결(ADR 0001: 시가가 임계가를 갭으로 관통하면 *그 시가* 체결)·동시 트리거 시 체결가 충돌을 표현하지 못해 기각. 노드는 "청산 대상 + `exit_reason` + `price_policy` + `exit_price`"를 결정한다 — **stop/take 체결가는 진입가 대비 노드 파라미터(pct)라 엔진이 모르므로 노드가 `exit_price`까지 산출**(갭-체결 시가도 노드가 당일 바를 갖고 해석). 엔진은 체결·자본 반영(`_finalize_trade`)만 한다. ADR 0008 경계는 *청산 체결가 결정=규칙=노드 / 자본 반영=엔진*으로 정착 + ADR 0001 갭-체결 보존. (구현 중 발견 — 초안의 "엔진이 체결가 산출"은 stop/take pct를 엔진이 모른다는 사실로 정정.)
 
 2. **positions 주입 스키마** — `PositionsSourceNode`가 `avg_price`(=진입가) + `days_held`(엔진이 영업일 인덱스로 계산해 주입) 방출. 청산 노드가 avg_price 대비 손절/익절, days_held 대비 시간 청산 판정. 실거래 positions(KIS 잔고)는 `days_held` 부재 → 시간 청산 자동 skip(기존 실테스트와 동일).
 
