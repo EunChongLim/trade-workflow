@@ -278,7 +278,8 @@ HYPOTHESES = [
             "+ 상대강도(지수 대비, 20일) ≥0 → watchlist 등록. "
             "타점=watchlist 중 단기선(10일) 되돌림(below) + 변동성 수축(비율 ≤0.8) → 진입. "
             "퇴출=watchlist 중 20일선 이탈 OR 변동성 이탈(비율 ≥2.0) → 관심종목 제거. "
-            "청산=손절 -3%/익절 +5%/보유 10일(스칼라, 청산 노드화는 후속). "
+            "청산=손절 -3%/익절 +5%/보유 10일(청산 노드, 슬라이스 3 — Trade의 같은 "
+            "파라미터는 청산 포트 배선 시 미사용 폴백). "
             "max_positions=3, 상대강도 상위 정렬. 임시값 1차 — 2차 백테스트 최적화 대기. "
             "시범 2024-01-01~03-31. 라이브 검증: backend+frontend 띄워 헤더 드롭다운 "
             "'Claude 캔버스'에서 선택 후 실행."
@@ -328,6 +329,13 @@ HYPOTHESES = [
                     params={"column": "score_volatility_ratio", "threshold": 2.0, "comparison": "gte"},
                 ),
                 NodeSpec(id="exit_or", type="set_combine", params={"mode": "OR"}),
+                # ── 청산: positions 손절/익절/시간 (슬라이스 3) ──
+                NodeSpec(id="pos", type="positions_source"),
+                NodeSpec(
+                    id="liq",
+                    type="liquidation_signal",
+                    params={"stop_loss_pct": 0.03, "take_profit_pct": 0.05, "hold_days": 10},
+                ),
                 # ── Trade 메타노드 (4역할 수신) ──
                 NodeSpec(
                     id="trade", type="trade",
@@ -365,6 +373,9 @@ HYPOTHESES = [
                 EdgeSpec(source="ma20", target="exit_or"),
                 EdgeSpec(source="vr_cut_e", target="exit_or"),
                 EdgeSpec(source="exit_or", target="trade", target_port="퇴출"),
+                # 청산
+                EdgeSpec(source="pos", target="liq"),
+                EdgeSpec(source="liq", target="trade", target_port="청산"),
             ],
         ),
     },

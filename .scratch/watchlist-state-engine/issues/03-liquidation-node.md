@@ -39,3 +39,14 @@ Trade 노드의 stop/take 스칼라 청산 → **통합 청산 노드**(position
 - 변동성 이탈/20일선 청산 노드(가격 기반, 퇴출 노드 재사용, 체결=종가)
 - 실테스트 청산 노드화 (`_run_paper._exit_held`)
 - 계좌 10% 차단기(자본 의존 → 엔진, 노드 불가 — 설계문서 §3.6)
+
+## 진행 (2026-06-03)
+
+- [x] 1 통합 청산 노드(`LiquidationSignalNode`) + `NodeCategory.LIQUIDATION` — `693001a`
+- [x] 2 positions 주입 `days_held`(엔진 영업일 계산) — `2e9f1b6`
+- [x] 3 청산 노드 `exit_price` + 엔진 `(B)청산` 분기 + `_apply_liquidation_role` — `2e9f1b6`
+- [x] 4 통합 tracer(손절 트리거 + 갭-체결 `exit_price`, 미배선 회귀) — `2e9f1b6`
+
+**🎉 슬라이스 3 완성 — 4역할(발굴/타점/퇴출/청산) 완전 노드화.** 백엔드 637 통과·ruff clean.
+
+**남은 것**: `jeonhwang-watchlist-v1` 시드에 청산 노드 배선(책 워크로드 완성) · 시황/섹터/비중 슬라이스 · 변동성/20일선 청산 노드 · 실테스트 청산 노드화.
