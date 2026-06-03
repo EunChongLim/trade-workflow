@@ -14,6 +14,7 @@ from swing_trader.nodes.library.scores import (
     DemandScoreNode,
     MomentumScoreNode,
     RelativeStrengthScoreNode,
+    SizeWeightScoreNode,
     VolatilityRatioScoreNode,
     VolatilityScoreNode,
     VolumeScoreNode,
@@ -923,3 +924,189 @@ def test_volatility_ratio_raises_when_no_data_source():
 def test_volatility_ratio_metadata():
     assert VolatilityRatioScoreNode.category == NodeCategory.SCORE
     assert VolatilityRatioScoreNode.type_name == "volatility_ratio_score"
+
+
+# ----------------------------- SizeWeightScoreNode -----------------------------
+
+
+def test_size_weight_metadata():
+    assert SizeWeightScoreNode.category == NodeCategory.SCORE
+    assert SizeWeightScoreNode.type_name == "size_weight_score"
+
+
+def test_size_weight_is_target_over_volatility(reference_time):
+    # period=2: 종가 [100, 110, 99] → 일간수익률 [+0.10, -0.10]
+    # 표본표준편차(ddof=1) = sqrt(0.02) ≈ 0.141421
+    # weight = clamp(target ÷ vol, [floor, cap]) = 0.1 / 0.141421 ≈ 0.7071 (clamp 안)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 110, 99],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(
+            target_volatility=0.1, floor=0.5, cap=2.0, period=2
+        )
+    )
+    out = node.run([df_in], ctx)
+
+    vol = float(pd.Series([0.10, -0.10]).std(ddof=1))
+    assert out["weight_size"].iloc[0] == pytest.approx(0.1 / vol)
+
+
+def test_size_weight_lower_volatility_gets_larger_weight(reference_time):
+    # ★ 핵심 수용기준: 저변동성일수록 큰 비중 배율 (변동성 반비례)
+    # A: 작은 출렁임 [100, 101, 100] → 낮은 vol → 큰 배율
+    # B: 큰 출렁임 [100, 110, 99]    → 높은 vol → 작은 배율
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 101, 100],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 110, 99],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(
+            target_volatility=0.05, floor=0.1, cap=10.0, period=2
+        )
+    )
+    out = node.run([df_in], ctx)
+    weights = dict(zip(out["ticker"], out["weight_size"]))
+    assert weights["A"] > weights["B"]
+
+
+def test_size_weight_clamps_to_cap_when_volatility_tiny(reference_time):
+    # 변동성이 target보다 훨씬 작으면 target/vol이 cap을 초과 → cap으로 잘림
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 100.1, 100],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(
+            target_volatility=0.5, floor=0.5, cap=2.0, period=2
+        )
+    )
+    out = node.run([df_in], ctx)
+    assert out["weight_size"].iloc[0] == pytest.approx(2.0)
+
+
+def test_size_weight_clamps_to_floor_when_volatility_huge(reference_time):
+    # 변동성이 target보다 훨씬 크면 target/vol이 floor 미만 → floor로 잘림
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 200, 100],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(
+            target_volatility=0.01, floor=0.5, cap=2.0, period=2
+        )
+    )
+    out = node.run([df_in], ctx)
+    assert out["weight_size"].iloc[0] == pytest.approx(0.5)
+
+
+def test_size_weight_returns_nan_for_insufficient_data(reference_time):
+    # period=3 → 일간수익률 3개 → 종가 4개 필요. B는 3개만 → NaN.
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 102, 101, 103],
+        )
+        + _ohlcv_rows(
+            "B", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 102, 101],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(target_volatility=0.02, period=3)
+    )
+    out = node.run([df_in], ctx)
+    weights = dict(zip(out["ticker"], out["weight_size"]))
+    assert not pd.isna(weights["A"])
+    assert pd.isna(weights["B"])
+
+
+def test_size_weight_returns_nan_when_close_non_positive(reference_time):
+    # 종가에 0 이하가 섞이면 수익률이 깨짐 → NaN 방어 (다른 변동성 노드 일관)
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0, 0], closes=[100, 0, 101, 103],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(target_volatility=0.02, period=3)
+    )
+    out = node.run([df_in], ctx)
+    assert pd.isna(out["weight_size"].iloc[0])
+
+
+def test_size_weight_preserves_input_columns(reference_time):
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows(
+            "A", ["2026-05-12", "2026-05-13", "2026-05-14"],
+            volumes=[0, 0, 0], closes=[100, 102, 101],
+        )
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A", "name": "에이", "score_rel_strength": 0.3}])
+
+    node = SizeWeightScoreNode(
+        SizeWeightScoreNode.Params(target_volatility=0.02, period=2)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out.columns) == {
+        "ticker", "name", "score_rel_strength", "weight_size"
+    }
+
+
+def test_size_weight_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = SizeWeightScoreNode(SizeWeightScoreNode.Params(target_volatility=0.02))
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_size_weight_params_validation():
+    with pytest.raises(Exception):
+        SizeWeightScoreNode.Params(target_volatility=0)  # > 0
+    with pytest.raises(Exception):
+        SizeWeightScoreNode.Params(target_volatility=0.02, floor=0)  # floor > 0
+    with pytest.raises(Exception):
+        # floor must be <= cap
+        SizeWeightScoreNode.Params(target_volatility=0.02, floor=3.0, cap=2.0)
+    with pytest.raises(Exception):
+        SizeWeightScoreNode.Params(target_volatility=0.02, period=1)  # period >= 2

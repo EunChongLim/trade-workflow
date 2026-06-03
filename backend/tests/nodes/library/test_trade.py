@@ -563,6 +563,58 @@ def test_paper_mode_sizing_zero_qty_surfaces_insufficient_cash():
     assert r["ordered_qty"] == 0
 
 
+def test_paper_mode_sizing_applies_weight_multiplier():
+    # equity 2M / max_positions=10 → 200k 할당. weight_size=2.0 → 400k; 단가 50k → 8주
+    # (발굴 sub-pipeline의 비중 배율 노드가 weight_size 운반 — ADR 0008 슬라이스 4)
+    tc = _FakeTradeClient(cash=2_000_000.0, equity=2_000_000.0)
+    sub = _SubRunner([{"ticker": "005930", "score_x": 1.0, "weight_size": 2.0}])
+    ds = _make_ohlcv_ds({"005930": 50_000.0})
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 19), trade_client=tc,
+        data_source=ds, ledger=_FakeLedger(),
+    )
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", max_positions=10,
+            sort_by_column="score_x", commission_pct=0.0,
+        )
+    )
+    out = node.run_meta(sub, ctx)
+    assert tc.orders == [("005930", 8)]
+    assert out.iloc[0]["ordered_qty"] == 8
+
+
+def test_paper_mode_account_breaker_sells_when_loss_exceeds_account_pct():
+    # 보유 005930 avg 70,000 × 10주, 종가 60,000 → 손실 100,000.
+    # KIS equity 800,000. 100,000/800,000 = 0.125 ≥ 0.10 → 차단기 시장가 청산.
+    held = [{"ticker": "005930", "qty": 10, "avg_price": 70000.0}]
+    tc = _FakeExitTradeClient(held, cash=200_000.0, equity=800_000.0)
+    ds = _make_ohlcv_ds(
+        {"035420": _DEFAULT_PRICE},
+        bars={
+            "005930": {
+                "open": 61000.0, "high": 61500.0,
+                "low": 59000.0, "close": 60000.0,
+            }
+        },
+    )
+    sub = _SubRunner([{"ticker": "035420", "score_x": 1.0}])
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 19), trade_client=tc,
+        data_source=ds, ledger=_FakeLedger(),
+    )
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", max_positions=5, sort_by_column="score_x",
+            account_stop_pct=0.10, commission_pct=0.0,
+        )
+    )
+    out = node.run_meta(sub, ctx)
+
+    assert tc.sells == [("005930", 10)]
+    assert "account_block" in list(out["reason"])
+
+
 def test_paper_mode_validates_max_positions_required():
     # ADR 0005 §sizing: 실테스트도 max_positions 필수 (자본 균등 분할 입력)
     with pytest.raises(ValueError, match="max_positions"):

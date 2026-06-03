@@ -23,7 +23,7 @@ from ..progress import (
     report_progress,
 )
 from ..rule_engine import Bar, EntryRule, decide_exit, decide_qty, select_entries
-from ..sim_adapter import run_backtest
+from ..sim_adapter import _weight_multiplier, run_backtest
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
 
@@ -65,6 +65,15 @@ class TradeParams(ParamsBase):
         description=(
             "위탁수수료율(분수). 백테스트=시뮬 수수료, 실테스트=sizing 안전마진. "
             "매수·매도 양방향."
+        ),
+    )
+    account_stop_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "계좌 차단기(손절 3겹 ③). 한 종목 평가손실이 계좌 총자산의 이 비율에 "
+            "도달하면 청산 (예: 0.1=계좌 10%). 백테스트=initial_capital, 실테스트=KIS "
+            "잔고 equity 기준. 미설정=off (ADR 0008 슬라이스 4)."
         ),
     )
     # ── 백테스트 모드 전용 (ADR 0005: 동일 규칙 파라미터 흡수). 실테스트/
@@ -225,6 +234,14 @@ class TradeNode(MetaNode):
             out_rows.extend(
                 self._exit_held(tc, ledger, context, params, held)
             )
+        # 계좌 차단기 (엔진, KIS equity 기준 종가 MTM) — _exit_held(stop/take) 통과
+        # 보유분 평가손실 ≥ account_stop_pct×equity면 청산 (ADR 0008 슬라이스 4).
+        if params.account_stop_pct is not None:
+            out_rows.extend(
+                self._apply_account_breaker_paper(
+                    tc, ledger, context, params, held
+                )
+            )
         # 진입 단계 — 공유 select_entries(보유분 배제)로 1종목 선택·매수.
         out_rows.extend(
             self._enter_top1(sub_runner, tc, ledger, context, params, held)
@@ -341,6 +358,72 @@ class TradeNode(MetaNode):
             )
         return rows
 
+    def _apply_account_breaker_paper(
+        self, tc, ledger, context: ExecutionContext, params: TradeParams,
+        held: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """실테스트 종가 MTM 계좌 차단기 (ADR 0008 슬라이스 4). _exit_held(stop/take)
+        통과 보유분을 KIS equity 기준 당일 종가에 평가 — 한 종목 평가손실 ≥
+        account_stop_pct×equity면 시장가 청산. 백테스트 ``_apply_account_breaker``와
+        동형(자본 출처만 KIS 잔고). 당일 이미 주문한 종목은 dedup으로 재발주 0.
+        """
+        ds = context.data_source
+        if ds is None:
+            raise NodeContractError(
+                type_name=self.type_name,
+                message=(
+                    "실테스트 계좌 차단기는 ExecutionContext.data_source(종가 "
+                    "조회용)가 필요합니다."
+                ),
+            )
+        today = context.now()
+        equity = tc.inquire_cash_balance()["equity"]
+        if equity <= 0:
+            return []
+        threshold = params.account_stop_pct * equity
+        rows: list[dict[str, Any]] = []
+        for pos in held:
+            ticker = str(pos["ticker"])
+            if self._dedup_already_ordered(ledger, tc, today, ticker):
+                continue  # _exit_held가 이미 청산했거나 당일 주문함 — 재발주 0
+            ohlcv = ds.get_ohlcv([ticker], today, today)
+            if len(ohlcv) == 0:
+                continue  # 데이터 없음(정지 등) — 다음 실행 재시도
+            close = float(ohlcv.iloc[0]["close"])
+            loss = (float(pos["avg_price"]) - close) * int(pos["qty"])
+            if loss < threshold:
+                continue
+            res = self._submit_and_record(
+                tc, ledger, today, ticker, "sell", int(pos["qty"]),
+                tc.order_cash_sell,
+            )
+            rows.append(
+                {
+                    "action": "청산",
+                    "ticker": ticker,
+                    "ordered_qty": int(pos["qty"]),
+                    "filled_qty": res["filled_qty"],
+                    "avg_price": res["avg_price"],
+                    "order_no": res["order_no"],
+                    "status": res["status"],
+                    "reason": "account_block",
+                }
+            )
+            report_partial_trades(
+                [
+                    {
+                        "action": "청산",
+                        "ticker": ticker,
+                        "name": None,
+                        "date": today.isoformat(),
+                        "price": float(res["avg_price"]),
+                        "qty": int(pos["qty"]),
+                        "reason": "account_block",
+                    }
+                ]
+            )
+        return rows
+
     def _enter_top1(
         self, sub_runner, tc, ledger, context: ExecutionContext,
         params: TradeParams, held: list[dict[str, Any]],
@@ -402,6 +485,7 @@ class TradeNode(MetaNode):
                 entry_price=entry_price,
                 max_positions=int(params.max_positions or 1),
                 commission_pct=params.commission_pct,
+                size_multiplier=_weight_multiplier(cand),
             )
             if qty < 1:
                 # 현금 부족 / 단가 너무 높음 — skip + 표면화 (은폐 금지).

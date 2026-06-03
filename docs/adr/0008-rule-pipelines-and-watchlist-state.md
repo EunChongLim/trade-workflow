@@ -77,3 +77,23 @@ ADR 0003은 "진입/청산 규칙을 실행 노드 파라미터로 통합"하고
 5. **청산 노드 카테고리** — 행 줄임(청산 대상) + 컬럼 추가(`exit_reason`/`price_policy`)는 기존 Filter(컬럼 보존)·Score(행 보존) 계약에 안 맞음 → tdd 첫 단계에서 인터페이스 설계(전용 베이스 또는 계약 완화). decide_exit를 품는 deep module이 목표.
 
 이슈: [.scratch/watchlist-state-engine/issues/03](../../.scratch/watchlist-state-engine/issues/03-liquidation-node.md).
+
+---
+
+## 구현 결정 — 슬라이스 4: 비중 (sizing) (2026-06-03, grill-with-docs)
+
+설계문서 §3.5 + §4 ADR감 4(sizing 엔진 확장)의 실현. "변동성 반비례 비중"을 이 ADR의 경계(**규칙=노드, 자본=엔진**)에 얹는다 — 가중치 *산출*은 노드(weight 컬럼), 자본 *배분*은 엔진(`decide_qty`).
+
+1. **고정 배율 모델** — 균등(`equity/max_positions`)에 종목별 배율을 곱한다. 진입이 시점에 걸쳐 1건씩 일어나 "동시 보유 집합 전체"를 진입 시점에 모르므로, `Σweight=1` 정규화(집합 의존)를 피하고 **종목 독립 배율**을 쓴다. cash 제약이 합 초과를 자연 흡수. 미배선/미운반 시 배율 1.0 = 균등 환원(후방호환·ON/OFF 실험). **기각**: 배치 정규화(같은 시점 진입분 합 1 — 슬롯·기보유와 상호작용 복잡), 동적 리밸런싱(전황 "타점에 사서 청산까지 보유" 철학과 불일치).
+
+2. **배율 = 노드 / 곱하기 = 엔진** (본 ADR 경계 일관). 신규 `SizeWeightScoreNode`(Score)가 `weight_size = clamp(목표일변동성 ÷ 종목일변동성, [floor, cap])` 산출 — 종목 독립이라 정규화 집합이 불필요(노드가 완결). 엔진 `decide_qty`에 `size_multiplier` 추가, `base_alloc = equity/max_positions × multiplier`. **기각**: 변동성을 엔진이 직접 조회(규칙을 엔진에 박기 — 본문 (가) 거부 일관).
+
+3. **발굴 시점 배치** — 배율 노드를 발굴 파이프라인에 둔다. 실테스트(`_enter_top1`의 `run_at`=발굴 별칭, pipeline.py)는 타점을 안 돌리므로, 발굴에 둬야 백테스트·실테스트 양쪽이 비중을 받는다. 변동성(20일 stdev)은 발굴~타점 며칠로 거의 안 변해 "등록 시점 변동성"을 수용. 운반: `score_*` 운반(`_discover_to_watchlist`·`_extract_score_cols`)을 `weight_*`까지 일반화해 발굴→watchlist→pending→진입까지 따라간다(노드는 어느 역할에 꽂든 운반됨).
+
+4. **계좌 10% 차단기 = 엔진 종가 MTM 최후체크** (손절 3겹 ③, 자본 의존이라 노드 불가 — 설계문서 §3.6). "한 종목 평가손실 ≥ 계좌 10%"는 *계좌 전체 평가*가 필요하고 일봉에선 종가에만 정합(장중 equity는 비현실 근사) → 매 영업일 장중 first-trigger 청산(고정%/변동성/익절) 통과분을 **종가에 평가**: `(진입가−종가)×주수 ≥ account_stop_pct × 당일 종가 MTM equity`면 종가 청산(`exit_reason=account_block`). "최우선"은 종가 단계 내 우선으로 정합 — 장중 stop이 먼저 터지면 그것이 우선이고, 차단기는 갭 등 특수상황의 최후방어(고정 손절이 켜지면 거의 미발동). **자본 레이어(`initial_capital`) 활성 시에만** — 퍼센트 모델은 equity가 없어 배율·차단기 모두 미적용(균등).
+
+5. **스코프 = 백테스트 + 실테스트** (`decide_qty` 공유). 실테스트는 4역할 미적용(발굴→즉시진입)이나 발굴 weight·decide_qty multiplier·`_exit_held` 후 종가 차단기로 비중·차단기가 적용된다. 실테스트 4역할化(타점·watchlist)는 별도 후속.
+
+6. **후방호환** — 배율 노드 미배선 spec은 `weight_size` 부재 → multiplier 1.0 → 균등. `account_stop_pct` None이면 차단기 off. 기존 백테스트 회귀 0이 기준. ON/OFF 비교는 시드 2벌(균등 `jeonhwang-watchlist-v1` / 비중 `jeonhwang-watchlist-sizing-v1`)로 기여도 분리.
+
+이슈: [.scratch/watchlist-state-engine/issues/04](../../.scratch/watchlist-state-engine/issues/04-position-sizing.md).

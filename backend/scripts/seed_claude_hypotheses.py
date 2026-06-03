@@ -380,6 +380,121 @@ HYPOTHESES = [
             ],
         ),
     },
+    {
+        "name": "jeonhwang-watchlist-sizing-v1",
+        "label": "전황 watchlist 4역할 + 비중 v1",
+        "description": (
+            "jeonhwang-watchlist-v1에 **비중(sizing)**을 더한 변종 (ADR 0008 슬라이스 4, "
+            "책 5층). 발굴 끝에 비중 배율 노드(size_weight_score)를 끼워 변동성 반비례 "
+            "비중을 부여 — 저변동성 종목에 큰 비중(목표 일변동성 2%, 배율 0.5~2.0배). "
+            "엔진이 균등몫(자본÷max_positions)에 배율을 곱해 매수(decide_qty). + 계좌 10% "
+            "차단기(account_stop_pct=0.10): 한 종목 평가손실이 계좌의 10%에 달하면 종가 청산. "
+            "자본 레이어 활성(initial_capital 1,000만) — 비중·차단기는 자본 모델 전용. "
+            "**ON/OFF 비교**: 이 워크스페이스에서 size_weight 노드만 떼면 같은 자본 레이어의 "
+            "균등판 — 비중 기여도를 분리 측정(설계문서 §3.5). 임시값 1차, 2차 백테스트 최적화 대기."
+        ),
+        "spec_factory": lambda: PipelineSpec(
+            nodes=[
+                # ── 발굴 (+ 비중 배율 노드) ──
+                NodeSpec(id="src", type="all_market_source", params={"include_kosdaq": False}),
+                NodeSpec(id="size", type="market_cap_size_filter", params={"sizes": ["large", "mid"]}),
+                NodeSpec(
+                    id="ma", type="moving_average_aligned_filter",
+                    params={"short": 20, "mid": 60, "long": 120},
+                ),
+                NodeSpec(
+                    id="value", type="trading_value_threshold_filter",
+                    params={"avg_period": 5, "min_value": 10_000_000_000},
+                ),
+                NodeSpec(id="rs_score", type="relative_strength_score", params={"index": "KOSPI", "period": 20}),
+                NodeSpec(
+                    id="rs_cut", type="score_threshold_filter",
+                    params={"column": "score_rel_strength", "threshold": 0.0},
+                ),
+                NodeSpec(
+                    id="size_weight", type="size_weight_score",
+                    params={"target_volatility": 0.02, "floor": 0.5, "cap": 2.0, "period": 20},
+                ),
+                # ── 타점: 시황 게이트 + watchlist 단기선 되돌림 + 변동성 수축 ──
+                NodeSpec(id="wl_t", type="watchlist_source"),
+                NodeSpec(
+                    id="trend_t", type="market_trend_filter",
+                    params={"index": "KOSPI", "ma_period": 20, "direction": "above"},
+                ),
+                NodeSpec(
+                    id="pullback", type="price_vs_ma_filter",
+                    params={"ma_period": 10, "direction": "below"},
+                ),
+                NodeSpec(id="vr_t", type="volatility_ratio_score", params={"short_period": 5, "long_period": 20}),
+                NodeSpec(
+                    id="vr_cut_t", type="score_threshold_filter",
+                    params={"column": "score_volatility_ratio", "threshold": 0.8, "comparison": "lte"},
+                ),
+                # ── 퇴출: watchlist 20일선 이탈 OR 변동성 이탈 ──
+                NodeSpec(id="wl_e", type="watchlist_source"),
+                NodeSpec(
+                    id="ma20", type="price_vs_ma_filter",
+                    params={"ma_period": 20, "direction": "below"},
+                ),
+                NodeSpec(id="vr_e", type="volatility_ratio_score", params={"short_period": 5, "long_period": 20}),
+                NodeSpec(
+                    id="vr_cut_e", type="score_threshold_filter",
+                    params={"column": "score_volatility_ratio", "threshold": 2.0, "comparison": "gte"},
+                ),
+                NodeSpec(id="exit_or", type="set_combine", params={"mode": "OR"}),
+                # ── 청산: positions 손절/익절/시간 ──
+                NodeSpec(id="pos", type="positions_source"),
+                NodeSpec(
+                    id="liq",
+                    type="liquidation_signal",
+                    params={"stop_loss_pct": 0.03, "take_profit_pct": 0.05, "hold_days": 10},
+                ),
+                # ── Trade 메타노드 (+ 자본 레이어 + 계좌 차단기) ──
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2024-01-01",
+                        "end_date": "2024-03-31",
+                        "max_positions": 3,
+                        "entry_rule": "next_day_open",
+                        "hold_days": 10,
+                        "stop_loss_pct": 0.03,
+                        "take_profit_pct": 0.05,
+                        "sort_by_column": "score_rel_strength",
+                        "initial_capital": 10_000_000,
+                        "account_stop_pct": 0.10,
+                    },
+                ),
+            ],
+            edges=[
+                # 발굴 (rs_cut → 비중 배율 → 발굴 포트)
+                EdgeSpec(source="src", target="size"),
+                EdgeSpec(source="size", target="ma"),
+                EdgeSpec(source="ma", target="value"),
+                EdgeSpec(source="value", target="rs_score"),
+                EdgeSpec(source="rs_score", target="rs_cut"),
+                EdgeSpec(source="rs_cut", target="size_weight"),
+                EdgeSpec(source="size_weight", target="trade"),  # 발굴 포트
+                # 타점
+                EdgeSpec(source="wl_t", target="trend_t"),
+                EdgeSpec(source="trend_t", target="pullback"),
+                EdgeSpec(source="pullback", target="vr_t"),
+                EdgeSpec(source="vr_t", target="vr_cut_t"),
+                EdgeSpec(source="vr_cut_t", target="trade", target_port="타점"),
+                # 퇴출 (20일선 이탈 OR 변동성 이탈)
+                EdgeSpec(source="wl_e", target="ma20"),
+                EdgeSpec(source="wl_e", target="vr_e"),
+                EdgeSpec(source="vr_e", target="vr_cut_e"),
+                EdgeSpec(source="ma20", target="exit_or"),
+                EdgeSpec(source="vr_cut_e", target="exit_or"),
+                EdgeSpec(source="exit_or", target="trade", target_port="퇴출"),
+                # 청산
+                EdgeSpec(source="pos", target="liq"),
+                EdgeSpec(source="liq", target="trade", target_port="청산"),
+            ],
+        ),
+    },
 ]
 
 

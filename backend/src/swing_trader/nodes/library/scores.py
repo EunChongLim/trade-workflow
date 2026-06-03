@@ -430,3 +430,83 @@ class VolatilityRatioScoreNode(ScoreNode):
 
         out["score_volatility_ratio"] = out["ticker"].map(ratios).astype("float64")
         return out
+
+
+class SizeWeightScoreParams(ParamsBase):
+    target_volatility: float = Field(
+        default=0.02,
+        gt=0,
+        description=(
+            "목표 일간 변동성(분수). 배율 = clamp(목표 ÷ 종목변동성, [floor, cap]). "
+            "기본 0.02 = 2%. 종목 변동성이 이보다 낮으면 배율 > 1(큰 비중)."
+        ),
+    )
+    floor: float = Field(
+        default=0.5,
+        gt=0,
+        description="배율 하한. 고변동성 종목의 최소 비중 배율 (과소 비중 방지).",
+    )
+    cap: float = Field(
+        default=2.0,
+        gt=0,
+        description="배율 상한. 저변동성 종목의 최대 비중 배율 (과집중 방지).",
+    )
+    period: int = Field(
+        default=20,
+        ge=2,
+        description="일간 수익률 표준편차 계산 기간 (영업일, 수익률 N개)",
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "SizeWeightScoreParams":
+        if self.floor > self.cap:
+            raise ValueError("floor must be <= cap")
+        return self
+
+
+class SizeWeightScoreNode(ScoreNode):
+    """종목 일간 변동성에 *반비례*하는 비중 배율을 산출 (변동성 반비례 sizing).
+
+    ``weight_size = clamp(target_volatility ÷ stdev(최근 period개 일간 수익률), [floor, cap])``.
+    저변동성 종목일수록 배율이 커진다(전황 "저변동성 큰 비중", 책 p143·p153). 균등몫
+    (자본 ÷ max_positions)에 엔진(``decide_qty``)이 이 배율을 곱한다 — 종목 독립이라 "비중
+    합 1" 정규화 집합이 불필요(ADR 0008 슬라이스 4). 배율 산출=노드 / 자본 곱하기=엔진
+    경계. 미배선/NaN 시 엔진은 배율 1.0(균등)으로 폴백. 종목 데이터가 ``period + 1`` 행
+    미만이거나 종가에 0 이하가 있거나 변동성이 0이면 NaN.
+    """
+
+    type_name = "size_weight_score"
+    display_name = "비중 배율 (변동성 반비례)"
+    Params = SizeWeightScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        out = df.copy()
+        if len(df) == 0:
+            out["weight_size"] = pd.Series(dtype="float64")
+            return out
+
+        period = self.params.period
+        target = self.params.target_volatility
+        floor = self.params.floor
+        cap = self.params.cap
+        today = context.now()
+        start = today - timedelta(days=period * 2 + 14)
+
+        tickers = df["ticker"].tolist()
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        weights: dict[str, float] = {}
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker]
+            vol = _return_volatility(group, period)
+            if vol is None or vol <= 0:
+                continue
+            weights[ticker] = min(cap, max(floor, target / vol))
+
+        out["weight_size"] = out["ticker"].map(weights).astype("float64")
+        return out

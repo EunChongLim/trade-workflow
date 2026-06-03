@@ -102,6 +102,15 @@ class BacktestParams(ParamsBase):
         gt=0,
         description="익절 비율. 진입가 대비 이만큼 상승하면 청산 (예: 0.2 = +20%).",
     )
+    account_stop_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "계좌 차단기(손절 3겹 ③). 한 종목 평가손실이 계좌 총자산의 이 비율에 "
+            "도달하면 종가 청산 (예: 0.1 = 계좌 10%). initial_capital 설정 시에만 "
+            "동작(자본 의존). 미설정이면 off (ADR 0008 슬라이스 4)."
+        ),
+    )
     sort_by_column: str | None = Field(
         default=None,
         description=(
@@ -211,12 +220,14 @@ class _CapitalBook:
         ds,
         d: date,
         max_positions: int,
+        size_multiplier: float = 1.0,
     ) -> tuple[int, float]:
         """진입 1건 사이징 + 매수(현금 차감). (shares, invested) 반환, 0이면 skip.
 
         sizing 공식은 rule_engine.decide_qty 공유 — 백테스트·실테스트가 같은
         결정을 내리도록 ADR 0005(개정 2026-05-20) 정합. 어댑터는 자본 출처만
-        제공(시뮬 equity vs KIS balance).
+        제공(시뮬 equity vs KIS balance). ``size_multiplier``는 변동성 반비례
+        비중 배율(ADR 0008 슬라이스 4) — 균등몫에 곱한다(기본 1.0=균등).
         """
         from .rule_engine import decide_qty
 
@@ -231,6 +242,7 @@ class _CapitalBook:
             entry_price=entry_price,
             max_positions=max_positions,
             commission_pct=self.commission,
+            size_multiplier=size_multiplier,
         )
         if shares < 1:
             return 0, 0.0
@@ -352,6 +364,14 @@ class _BacktestEngine:
                         trades.append(trade)
                         report_partial_trades([_trade_to_partial(trade, "청산")])
                 positions = survivors
+
+            # 계좌 차단기 (엔진, 종가 MTM 최후체크) — 장중 first-trigger 청산
+            # 통과분을 종가에 계좌 단위로 평가 (ADR 0008 슬라이스 4). book 활성 시만.
+            if book is not None and params.account_stop_pct is not None:
+                positions, breaker_trades = self._apply_account_breaker(
+                    d, positions, ds, bday_index, params, book
+                )
+                trades.extend(breaker_trades)
 
             # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
             if book is not None:
@@ -507,7 +527,11 @@ class _BacktestEngine:
                 "register_date": visit_t,
             }
             entry.update(
-                {k: v for k, v in row.items() if k.startswith("score_")}
+                {
+                    k: v
+                    for k, v in row.items()
+                    if k.startswith(("score_", "weight_"))
+                }
             )
             watchlist.append(entry)
             existing.add(ticker)
@@ -635,7 +659,8 @@ class _BacktestEngine:
         )
         if book is not None:
             shares, invested = book.size_and_buy(
-                entry_price, open_positions, ds, d, params.max_positions
+                entry_price, open_positions, ds, d, params.max_positions,
+                size_multiplier=_weight_multiplier(entry.score_cols),
             )
             if shares < 1:
                 # 현금 부족 — 라이브 모니터링에 skip 행 표시(은폐 0)
@@ -758,6 +783,52 @@ class _BacktestEngine:
             book,
         )
 
+    def _apply_account_breaker(
+        self,
+        d: date,
+        positions: list[_Position],
+        ds,
+        bday_index: dict[date, int],
+        params: BacktestParams,
+        book: _CapitalBook,
+    ) -> tuple[list[_Position], list[dict[str, Any]]]:
+        """종가 MTM 계좌 차단기 — 한 종목 평가손실 ≥ account_stop_pct×계좌 → 종가 청산.
+
+        일봉에선 계좌 전체 평가가 종가에만 정합하므로(장중 equity는 비현실 근사),
+        장중 first-trigger 청산을 통과한 보유분을 종가에 평가한다. 계좌 equity는
+        차단 판정 전 전체(현 보유 종가 MTM)로 한 번 고정 — 한 종목 청산이 다른
+        종목의 판정 기준을 흔들지 않는다. 진입 당일은 보유(d > entry_date).
+        exit_reason=account_block, 종가 체결 (ADR 0008 슬라이스 4).
+        """
+        eligible = [p for p in positions if d > p.entry_date]
+        if not eligible:
+            return positions, []
+        equity = book._equity(positions, ds, d)
+        if equity <= 0:
+            return positions, []
+        threshold = params.account_stop_pct * equity
+        survivors = [p for p in positions if d <= p.entry_date]
+        trades: list[dict[str, Any]] = []
+        for p in eligible:
+            close = _day_close(ds, p.ticker, d)
+            if close is None:
+                survivors.append(p)
+                continue
+            loss = (p.entry_price - close) * p.shares
+            if loss >= threshold:
+                trade = _finalize_trade(
+                    _trade_dict(
+                        p, d, close, "account_block", bday_index,
+                        params.commission_pct, params.tax_pct,
+                    ),
+                    p, close, book,
+                )
+                trades.append(trade)
+                report_partial_trades([_trade_to_partial(trade, "청산")])
+            else:
+                survivors.append(p)
+        return survivors, trades
+
 
 def run_backtest(
     params: BacktestParams,
@@ -777,7 +848,29 @@ def run_backtest(
 
 
 def _extract_score_cols(row: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in row.items() if k.startswith("score_")}
+    # score_*(점수) + weight_*(비중 배율, ADR 0008 슬라이스 4)를 발굴→watchlist→
+    # pending→진입까지 운반. weight_*는 _open_position이 사이징 배율로 읽는다.
+    return {
+        k: v for k, v in row.items() if k.startswith(("score_", "weight_"))
+    }
+
+
+def _weight_multiplier(score_cols: dict[str, Any]) -> float:
+    """pending에 운반된 ``weight_size``를 사이징 배율로 해석 (ADR 0008 슬라이스 4).
+
+    부재/NaN/비양수면 1.0(균등 폴백) — 배율 노드 미배선이나 변동성 데이터 부족
+    종목이 균등으로 안전하게 환원된다(decide_qty는 유효 배율을 가정).
+    """
+    w = score_cols.get("weight_size")
+    if w is None:
+        return 1.0
+    try:
+        wf = float(w)
+    except (TypeError, ValueError):
+        return 1.0
+    if wf != wf or wf <= 0:  # NaN 또는 비양수
+        return 1.0
+    return wf
 
 
 def _lookup_name(ds, ticker: str) -> str | None:

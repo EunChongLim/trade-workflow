@@ -255,3 +255,30 @@ def test_decide_qty_zero_entry_price_returns_zero() -> None:
         max_positions=5, commission_pct=0.0,
     ) == 0
 
+
+def test_decide_qty_applies_size_multiplier() -> None:
+    # 균등 할당 200,000에 비중 배율 2.0 → 400,000; 단가 10,000 → 40주
+    assert decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0, size_multiplier=2.0,
+    ) == 40
+
+
+def test_decide_qty_default_multiplier_is_unit() -> None:
+    # size_multiplier 기본 1.0 = 기존 균등과 비트 동일 (후방호환 — 미배선 spec)
+    assert decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0,
+    ) == decide_qty(
+        equity=1_000_000.0, cash=1_000_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0, size_multiplier=1.0,
+    )
+
+
+def test_decide_qty_multiplier_still_capped_by_cash() -> None:
+    # 배율로 할당이 커도 가용 현금이 상한: 200,000*5=1,000,000인데 현금 50,000 → 5주
+    assert decide_qty(
+        equity=1_000_000.0, cash=50_000.0, entry_price=10_000.0,
+        max_positions=5, commission_pct=0.0, size_multiplier=5.0,
+    ) == 5
+

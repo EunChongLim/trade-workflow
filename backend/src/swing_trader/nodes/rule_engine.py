@@ -17,7 +17,9 @@ from typing import Any, Literal
 import pandas as pd
 
 EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
-ExitReason = Literal["time", "stop_loss", "take_profit", "end_of_data"]
+ExitReason = Literal[
+    "time", "stop_loss", "take_profit", "end_of_data", "account_block"
+]
 # 어댑터가 의도를 체결가로 해석하는 정책 (엔진은 가격을 내지 않는다):
 #  open=바 시가, stop=stop 임계가, take=take 임계가, close=바 종가,
 #  limit=시가·entry_limit_pct로 산출한 지정가
@@ -109,13 +111,19 @@ def decide_qty(
     entry_price: float,
     max_positions: int,
     commission_pct: float,
+    size_multiplier: float = 1.0,
 ) -> int:
-    """진입 1건 사이징 — 자본/max_positions 균등 분할 - 가용 현금 제약 - 단가
+    """진입 1건 사이징 — (자본/max_positions × 비중 배율) - 가용 현금 제약 - 단가
     /수수료 안전마진. ADR 0005(개정 2026-05-20): 백테스트·실테스트가 같은
     함수를 호출해 sim/live sizing 드리프트 0. 0주 반환은 어댑터가 진입
     skip(현금 부족 / 단가 너무 높음 / 잘못된 입력)으로 해석.
+
+    ``size_multiplier``(ADR 0008 슬라이스 4): 균등몫에 곱하는 변동성 반비례
+    비중 배율. 기본 1.0 = 균등(미배선/폴백, 후방호환 비트-동일). 배율 *산출*은
+    노드(``SizeWeightScoreNode``), *곱하기*는 엔진 — NaN→1.0 폴백은 호출부 책임.
     """
     base_alloc = equity / max_positions if max_positions > 0 else 0.0
+    base_alloc *= size_multiplier
     budget = min(base_alloc, cash)
     unit = entry_price * (1.0 + commission_pct)
     if unit <= 0 or budget <= 0:

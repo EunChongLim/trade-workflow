@@ -18,6 +18,7 @@ import pytest
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext
 from swing_trader.nodes.library.trade import TradeNode, TradeParams
+from swing_trader.nodes.sim_adapter import _extract_score_cols
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -693,6 +694,127 @@ def test_no_sort_uses_row_order():
 
     # 행 순서 A, B 상위 2개
     assert set(out["ticker"]) == {"A", "B"}
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 비중 (sizing) — 변동성 반비례 배율 (ADR 0008 슬라이스 4)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_carry_cols_include_weight_for_sizing():
+    """발굴→watchlist→pending 운반은 score_* 뿐 아니라 weight_*(비중 배율)도 나른다."""
+    row = {
+        "ticker": "A", "name": "에이",
+        "score_rel_strength": 0.3, "weight_size": 1.5, "other": 99,
+    }
+    carried = _extract_score_cols(row)
+    assert carried == {"score_rel_strength": 0.3, "weight_size": 1.5}
+
+
+def test_size_weight_multiplier_scales_entry_shares():
+    """발굴 weight_size가 진입 수량에 배율로 반영 (3:1) — 운반+곱 end-to-end.
+
+    A(배율 1.5)·B(배율 0.5) 동일 가격. base_alloc=10,000,000/2=5,000,000, 단가 10,000.
+    A: ×1.5=7,500,000→750주, B: ×0.5=2,500,000→250주 (현금 10M 충분, 합 10M).
+    """
+    business_days = [date(2025, 1, 3), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)]
+    px_days = [date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = pd.concat(
+        [
+            _make_ohlcv("A", px_days, [10000.0] * 2, [10100.0] * 2, [9900.0] * 2, [10000.0] * 2),
+            _make_ohlcv("B", px_days, [10000.0] * 2, [10100.0] * 2, [9900.0] * 2, [10000.0] * 2),
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A", "B": "B"})
+    sub_runner = _FakeSubRunner(
+        {
+            date(2025, 1, 3): [
+                {"ticker": "A", "weight_size": 1.5},
+                {"ticker": "B", "weight_size": 0.5},
+            ]
+        }
+    )
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 3),
+        max_positions=2,
+        hold_days=1,
+        initial_capital=10_000_000,
+        compounding=False,
+        commission_pct=0.0,
+        tax_pct=0.0,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 3))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    shares = dict(zip(out["ticker"], out["shares"]))
+    assert shares["A"] == 750
+    assert shares["B"] == 250
+
+
+def test_account_breaker_liquidates_when_loss_exceeds_account_pct():
+    """한 종목 평가손실 ≥ 계좌 10% → 종가 청산 account_block (계좌 차단기, 종가 MTM).
+
+    max_positions=1 전액 집중. 진입 10,000 → 100주. 1/7 종가 8,800 → 손실 120,000.
+    계좌 equity = cash(0) + 100×8,800 = 880,000. 120,000/880,000 ≈ 0.136 ≥ 0.10 → 청산.
+    """
+    business_days = [date(2025, 1, 3), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = _make_ohlcv(
+        "A", [date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[10000.0, 8800.0], highs=[10100.0, 8900.0],
+        lows=[9900.0, 8700.0], closes=[10000.0, 8800.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 3): [{"ticker": "A"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 3),
+        max_positions=1,
+        hold_days=10,  # 시간 청산은 안 닿게 — 차단기만 검증
+        account_stop_pct=0.10,
+        initial_capital=1_000_000,
+        compounding=False,
+        commission_pct=0.0,
+        tax_pct=0.0,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 3))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    assert out.iloc[0]["exit_reason"] == "account_block"
+    assert out.iloc[0]["exit_date"] == date(2025, 1, 7)
+    assert out.iloc[0]["exit_price"] == pytest.approx(8800.0)  # 종가 청산
+
+
+def test_account_breaker_does_not_trigger_below_threshold():
+    """손실이 계좌 10% 미만이면 차단기 미발동 — 정상 보유(여기선 데이터끝 청산)."""
+    business_days = [date(2025, 1, 3), date(2025, 1, 6), date(2025, 1, 7)]
+    ohlcv = _make_ohlcv(
+        "A", [date(2025, 1, 6), date(2025, 1, 7)],
+        opens=[10000.0, 9700.0], highs=[10100.0, 9800.0],
+        lows=[9900.0, 9600.0], closes=[10000.0, 9700.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 3): [{"ticker": "A"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 3),
+        max_positions=1,
+        hold_days=10,
+        account_stop_pct=0.10,
+        initial_capital=1_000_000,
+        compounding=False,
+        commission_pct=0.0,
+        tax_pct=0.0,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 3))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    # 손실 30,000 / equity 970,000 ≈ 0.031 < 0.10 → 차단기 미발동 → 데이터끝 청산
+    assert out.iloc[0]["exit_reason"] == "end_of_data"
 
 
 def test_max_positions_full_skips_new_discoveries():
