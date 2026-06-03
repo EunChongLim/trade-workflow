@@ -274,9 +274,10 @@ HYPOTHESES = [
         "description": (
             "전황 방법론을 4역할(발굴/타점/퇴출) watchlist 파이프라인으로 표현 "
             "(ADR 0008, watchlist-state-engine 슬라이스 1·2). "
-            "발굴=대/중형 + 시황(지수 50일선 위) + 60/120 정배열 + 거래대금 ≥100억 "
+            "발굴=대/중형 + 60/120 정배열 + 거래대금 ≥100억 "
             "+ 상대강도(지수 대비, 20일) ≥0 → watchlist 등록. "
-            "타점=watchlist 중 단기선(10일) 되돌림(below) + 변동성 수축(비율 ≤0.8) → 진입. "
+            "타점=watchlist 중 시황(지수 20일선 위 — 약세장이면 진입 OFF·watchlist 계속) "
+            "+ 단기선(10일) 되돌림 + 변동성 수축(비율 ≤0.8) → 진입. "
             "퇴출=watchlist 중 20일선 이탈 OR 변동성 이탈(비율 ≥2.0) → 관심종목 제거. "
             "청산=손절 -3%/익절 +5%/보유 10일(청산 노드, 슬라이스 3 — Trade의 같은 "
             "파라미터는 청산 포트 배선 시 미사용 폴백). "
@@ -290,10 +291,6 @@ HYPOTHESES = [
                 NodeSpec(id="src", type="all_market_source", params={"include_kosdaq": False}),
                 NodeSpec(id="size", type="market_cap_size_filter", params={"sizes": ["large", "mid"]}),
                 NodeSpec(
-                    id="trend", type="market_trend_filter",
-                    params={"index": "KOSPI", "ma_period": 50, "direction": "above"},
-                ),
-                NodeSpec(
                     id="ma", type="moving_average_aligned_filter",
                     params={"short": 20, "mid": 60, "long": 120},
                 ),
@@ -306,8 +303,12 @@ HYPOTHESES = [
                     id="rs_cut", type="score_threshold_filter",
                     params={"column": "score_rel_strength", "threshold": 0.0},
                 ),
-                # ── 타점: watchlist 단기선 되돌림 + 변동성 수축 ──
+                # ── 타점: 시황 게이트 + watchlist 단기선 되돌림 + 변동성 수축 ──
                 NodeSpec(id="wl_t", type="watchlist_source"),
+                NodeSpec(
+                    id="trend_t", type="market_trend_filter",
+                    params={"index": "KOSPI", "ma_period": 20, "direction": "above"},
+                ),
                 NodeSpec(
                     id="pullback", type="price_vs_ma_filter",
                     params={"ma_period": 10, "direction": "below"},
@@ -353,16 +354,16 @@ HYPOTHESES = [
                 ),
             ],
             edges=[
-                # 발굴
+                # 발굴 (시황은 타점 게이트로 이동 — 약세장에도 watchlist 계속)
                 EdgeSpec(source="src", target="size"),
-                EdgeSpec(source="size", target="trend"),
-                EdgeSpec(source="trend", target="ma"),
+                EdgeSpec(source="size", target="ma"),
                 EdgeSpec(source="ma", target="value"),
                 EdgeSpec(source="value", target="rs_score"),
                 EdgeSpec(source="rs_score", target="rs_cut"),
                 EdgeSpec(source="rs_cut", target="trade"),  # 발굴 포트
                 # 타점
-                EdgeSpec(source="wl_t", target="pullback"),
+                EdgeSpec(source="wl_t", target="trend_t"),
+                EdgeSpec(source="trend_t", target="pullback"),
                 EdgeSpec(source="pullback", target="vr_t"),
                 EdgeSpec(source="vr_t", target="vr_cut_t"),
                 EdgeSpec(source="vr_cut_t", target="trade", target_port="타점"),
