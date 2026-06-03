@@ -268,6 +268,106 @@ HYPOTHESES = [
             ],
         ),
     },
+    {
+        "name": "jeonhwang-watchlist-v1",
+        "label": "전황 watchlist 4역할 v1",
+        "description": (
+            "전황 방법론을 4역할(발굴/타점/퇴출) watchlist 파이프라인으로 표현 "
+            "(ADR 0008, watchlist-state-engine 슬라이스 1·2). "
+            "발굴=대/중형 + 시황(지수 50일선 위) + 60/120 정배열 + 거래대금 ≥100억 "
+            "+ 상대강도(지수 대비, 20일) ≥0 → watchlist 등록. "
+            "타점=watchlist 중 단기선(10일) 되돌림(below) + 변동성 수축(비율 ≤0.8) → 진입. "
+            "퇴출=watchlist 중 20일선 이탈 OR 변동성 이탈(비율 ≥2.0) → 관심종목 제거. "
+            "청산=손절 -3%/익절 +5%/보유 10일(스칼라, 청산 노드화는 후속). "
+            "max_positions=3, 상대강도 상위 정렬. 임시값 1차 — 2차 백테스트 최적화 대기. "
+            "시범 2024-01-01~03-31. 라이브 검증: backend+frontend 띄워 헤더 드롭다운 "
+            "'Claude 캔버스'에서 선택 후 실행."
+        ),
+        "spec_factory": lambda: PipelineSpec(
+            nodes=[
+                # ── 발굴 (target_port 미지정 = 발굴) ──
+                NodeSpec(id="src", type="all_market_source", params={"include_kosdaq": False}),
+                NodeSpec(id="size", type="market_cap_size_filter", params={"sizes": ["large", "mid"]}),
+                NodeSpec(
+                    id="trend", type="market_trend_filter",
+                    params={"index": "KOSPI", "ma_period": 50, "direction": "above"},
+                ),
+                NodeSpec(
+                    id="ma", type="moving_average_aligned_filter",
+                    params={"short": 20, "mid": 60, "long": 120},
+                ),
+                NodeSpec(
+                    id="value", type="trading_value_threshold_filter",
+                    params={"avg_period": 5, "min_value": 10_000_000_000},
+                ),
+                NodeSpec(id="rs_score", type="relative_strength_score", params={"index": "KOSPI", "period": 20}),
+                NodeSpec(
+                    id="rs_cut", type="score_threshold_filter",
+                    params={"column": "score_rel_strength", "threshold": 0.0},
+                ),
+                # ── 타점: watchlist 단기선 되돌림 + 변동성 수축 ──
+                NodeSpec(id="wl_t", type="watchlist_source"),
+                NodeSpec(
+                    id="pullback", type="price_vs_ma_filter",
+                    params={"ma_period": 10, "direction": "below"},
+                ),
+                NodeSpec(id="vr_t", type="volatility_ratio_score", params={"short_period": 5, "long_period": 20}),
+                NodeSpec(
+                    id="vr_cut_t", type="score_threshold_filter",
+                    params={"column": "score_volatility_ratio", "threshold": 0.8, "comparison": "lte"},
+                ),
+                # ── 퇴출: watchlist 20일선 이탈 OR 변동성 이탈 ──
+                NodeSpec(id="wl_e", type="watchlist_source"),
+                NodeSpec(
+                    id="ma20", type="price_vs_ma_filter",
+                    params={"ma_period": 20, "direction": "below"},
+                ),
+                NodeSpec(id="vr_e", type="volatility_ratio_score", params={"short_period": 5, "long_period": 20}),
+                NodeSpec(
+                    id="vr_cut_e", type="score_threshold_filter",
+                    params={"column": "score_volatility_ratio", "threshold": 2.0, "comparison": "gte"},
+                ),
+                NodeSpec(id="exit_or", type="set_combine", params={"mode": "OR"}),
+                # ── Trade 메타노드 (4역할 수신) ──
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트",
+                        "start_date": "2024-01-01",
+                        "end_date": "2024-03-31",
+                        "max_positions": 3,
+                        "entry_rule": "next_day_open",
+                        "hold_days": 10,
+                        "stop_loss_pct": 0.03,
+                        "take_profit_pct": 0.05,
+                        "sort_by_column": "score_rel_strength",
+                    },
+                ),
+            ],
+            edges=[
+                # 발굴
+                EdgeSpec(source="src", target="size"),
+                EdgeSpec(source="size", target="trend"),
+                EdgeSpec(source="trend", target="ma"),
+                EdgeSpec(source="ma", target="value"),
+                EdgeSpec(source="value", target="rs_score"),
+                EdgeSpec(source="rs_score", target="rs_cut"),
+                EdgeSpec(source="rs_cut", target="trade"),  # 발굴 포트
+                # 타점
+                EdgeSpec(source="wl_t", target="pullback"),
+                EdgeSpec(source="pullback", target="vr_t"),
+                EdgeSpec(source="vr_t", target="vr_cut_t"),
+                EdgeSpec(source="vr_cut_t", target="trade", target_port="타점"),
+                # 퇴출 (20일선 이탈 OR 변동성 이탈)
+                EdgeSpec(source="wl_e", target="ma20"),
+                EdgeSpec(source="wl_e", target="vr_e"),
+                EdgeSpec(source="vr_e", target="vr_cut_e"),
+                EdgeSpec(source="ma20", target="exit_or"),
+                EdgeSpec(source="vr_cut_e", target="exit_or"),
+                EdgeSpec(source="exit_or", target="trade", target_port="퇴출"),
+            ],
+        ),
+    },
 ]
 
 

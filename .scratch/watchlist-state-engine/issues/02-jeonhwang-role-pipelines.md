@@ -41,3 +41,23 @@ Parent: [전황 마스터 설계문서](../../../docs/superpowers/specs/2026-05-
 - 청산 stop/take 파라미터 → 청산 노드 이전 (ADR 0008 함의 3)
 - 시황 3구간 게이트 · 섹터 노드군 · ⑥ LLM 이슈 노드
 - 프론트 4핸들 연결 UI
+
+## 진행 (2026-06-02)
+
+- [x] 1 ScoreThreshold comparison(gte/lte) — `2f1e8c6`
+- [x] 2 `run_role_at` watchlist/positions 주입 (ExecutionContext) — `62bc8ed`
+- [x] 3 Watchlist/PositionsSourceNode registry 등록 — `62bc8ed`
+- [x] 4 엔진 `_apply_exit_role`(퇴출) + 하루 1스텝 진입→청산→퇴출→발굴→타점 — `62bc8ed`
+- [x] 5 4역할 JSON 시드(`claude/jeonhwang-watchlist-v1`) — seed 스크립트 항목 + spec 정합 검증(roles=발굴/타점/퇴출). 라이브 백테스트 실행은 사용자 KIS.
+
+통합 tracer 2건(타점 주입 시 눌림만 진입 / 퇴출 시 잔류 이탈 종목 제거) GREEN.
+백엔드 633 통과·ruff clean.
+
+**🎉 슬라이스 2 완료** — 전황 타점/퇴출 규칙 4역할 조립 + watchlist 주입 + 시드.
+라이브 검증(사용자): `cd backend && .venv/Scripts/python.exe scripts/seed_claude_hypotheses.py`로
+시드 후 backend+frontend 띄워 헤더 'Claude 캔버스' → `전황 watchlist 4역할 v1` 선택·실행.
+
+## 범위 밖 → 다음 슬라이스
+
+청산 stop/take→노드 이전(ADR감 3) · 시황 게이트 · 섹터(④⑤) · ⑥ LLM 이슈 · 프론트 4핸들 UI ·
+임시값 2차 백테스트 최적화(단기선/수축/이탈 임계).
