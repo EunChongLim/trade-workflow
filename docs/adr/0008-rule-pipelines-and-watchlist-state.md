@@ -59,3 +59,21 @@ ADR 0003은 "진입/청산 규칙을 실행 노드 파라미터로 통합"하고
 6. **범위 = 백엔드 + `claude/*` 워크스페이스 JSON 시드** (claude-canvas-sync에서 정착한 검증 경로). 프론트 4핸들 연결 UI는 후속 슬라이스.
 
 이슈: [.scratch/watchlist-state-engine/issues/01](../../.scratch/watchlist-state-engine/issues/01-meta-node-four-roles-infra.md).
+
+---
+
+## 구현 결정 — 슬라이스 3: 청산 노드화 (2026-06-03, grill-with-docs)
+
+함의 3(Trade 노드 stop/take 파라미터 → 청산 노드 이전)의 실현. 4역할(발굴/퇴출/타점/**청산**) 완전 노드화 완성.
+
+1. **통합 청산 노드** — 손절/익절/시간을 한 노드로(현 `decide_exit` 로직을 품음). 분리(노드별 Filter + Combine)는 first-trigger 우선순위·갭-체결(ADR 0001: 시가가 임계가를 갭으로 관통하면 *그 시가* 체결)·동시 트리거 시 체결가 충돌을 표현하지 못해 기각. 노드는 "청산 대상 + `exit_reason` + `price_policy`"를 결정하고, 엔진이 그 `price_policy`를 바에 해석해 체결가를 산출(`_resolve_sim_exit_price` 유지) — ADR 0008 경계(결정=노드, 체결=엔진) + ADR 0001 갭-체결 보존.
+
+2. **positions 주입 스키마** — `PositionsSourceNode`가 `avg_price`(=진입가) + `days_held`(엔진이 영업일 인덱스로 계산해 주입) 방출. 청산 노드가 avg_price 대비 손절/익절, days_held 대비 시간 청산 판정. 실거래 positions(KIS 잔고)는 `days_held` 부재 → 시간 청산 자동 skip(기존 실테스트와 동일).
+
+3. **후방호환** — 청산 포트 미배선 시 기존 스칼라 `decide_exit` 경로 유지(슬라이스 1·2 일관). Trade 노드 stop/take 파라미터는 폴백으로 보존(완전 제거 아님 — 미배선 워크스페이스 보호). 기존 백테스트 테스트 회귀 0이 기준.
+
+4. **스코프** — 이번 슬라이스는 백테스트 청산만. 실테스트(`_run_paper._exit_held`) 청산 노드화는 후속(같은 `decide_exit` 공유라 자연 확장).
+
+5. **청산 노드 카테고리** — 행 줄임(청산 대상) + 컬럼 추가(`exit_reason`/`price_policy`)는 기존 Filter(컬럼 보존)·Score(행 보존) 계약에 안 맞음 → tdd 첫 단계에서 인터페이스 설계(전용 베이스 또는 계약 완화). decide_exit를 품는 deep module이 목표.
+
+이슈: [.scratch/watchlist-state-engine/issues/03](../../.scratch/watchlist-state-engine/issues/03-liquidation-node.md).

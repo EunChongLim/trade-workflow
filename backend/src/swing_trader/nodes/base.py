@@ -73,6 +73,7 @@ class NodeCategory(str, Enum):
     COMBINE = "combine"
     OUTPUT = "output"
     META = "meta"
+    LIQUIDATION = "liquidation"
 
 
 class ParamsBase(BaseModel):
