@@ -24,6 +24,7 @@ from .filters import (
     TradingValueThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
+from .issue import IssueScoreNode
 from .liquidation import LiquidationSignalNode
 from .notify import TelegramNotifyOutputNode
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
@@ -73,6 +74,7 @@ ALL_LIBRARY_NODES = [
     SizeWeightScoreNode,
     DemandScoreNode,
     TotalScoreNode,
+    IssueScoreNode,
     ScoreThresholdFilterNode,
     TradingValueThresholdFilterNode,
     RSIRangeFilterNode,
@@ -115,6 +117,7 @@ __all__ = [
     "ForeignNetBuyFilterNode",
     "GoldenCrossFilterNode",
     "InstitutionNetBuyFilterNode",
+    "IssueScoreNode",
     "ListedPeriodFilterNode",
     "LiquidationSignalNode",
     "MarketCapRangeFilterNode",

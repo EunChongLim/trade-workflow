@@ -47,6 +47,12 @@ class ExecutionContext:
     # 노드는 stateless 유지 — Watchlist/PositionsSourceNode가 이 필드를 방출한다.
     watchlist: tuple[dict, ...] | None = None
     positions: tuple[dict, ...] | None = None
+    # ⑥ LLM 이슈 노드 (jeonhwang-llm-issue, 설계 §3.3): DART 공시 소스 +
+    # LLM 판단 어댑터. data_source/trade_client/ledger와 동일 duck-typed 주입
+    # 채널. IssueScoreNode가 disclosure_source.get_disclosures + issue_judge.score
+    # 를 호출한다(claude -p 어댑터는 6c 후속). 노드는 stateless 유지.
+    disclosure_source: object | None = None
+    issue_judge: object | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""

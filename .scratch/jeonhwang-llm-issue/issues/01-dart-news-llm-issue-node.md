@@ -46,6 +46,10 @@ Parent: 설계문서 §3.3 (⑥) · §4 ADR감2 · [ADR 0004](../../../docs/adr/
   - **기본 ⓐ**(키 회피), 첫 백테스트 대량 성능이 막히면 ⓑ로 교체.
 - **결정성·성능 = 판단 캐시가 핵심**: (종목,시점,입력해시) 캐시 → 백테스트 재현(temperature 무관) + 재실행 호출 0. ⚠️ ⓐ는 **첫 백테스트(캐시 미스 대량)가 느림**(프로세스 오버헤드·순차) → 어댑터로 ⓑ 교체 여지 확보. look-ahead 가드.
 
+**✅ 6c 노드 완료 (2026-06-04, tdd)**: `IssueScoreNode`(Score) — `disclosure_source.get_disclosures(ref−90일, ref)` → 종목별 공시 → `issue_judge.score` → `score_issue`(0~100). `ExecutionContext.disclosure_source`+`issue_judge` duck-typed 주입(`data_source` 패턴). fake judge로 LLM 격리 단위 테스트. look-ahead 접수일≤ref. 684 통과·ruff clean. **6b Naver는 백테스트 제외(실테스트에서)** — 사용자 결정 2026-06-04.
+
+**남은 것 (6c 어댑터·배선)**: ⓐ `claude -p` issue_judge 어댑터(subprocess + `--json-schema` + 판단 캐시) + ExecutionContext 주입 배선(앱 시동/시드). 그 후 전황 워크플로우에 `issue_score` 배선 → 백테스트.
+
 ## ADR감
 
 새 외부 소스 2종(DART·Naver) + LLM 노드 = ADR 0004(시세=KIS)와 별개 카테고리 → 별도 ADR(설계 §3.3). 결정성·look-ahead 가드가 핵심 근거.
