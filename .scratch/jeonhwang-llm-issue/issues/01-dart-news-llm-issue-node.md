@@ -1,0 +1,49 @@
+> *grill-with-docs 2026-06-04. jeonhwang ⑥ LLM 이슈 노드.*
+
+# [Feature] ⑥ LLM 이슈 노드 — DART 공시 + Naver 뉴스 → Claude 판단 (종목선정 ⑥)
+
+Status: ready-for-agent (6a부터)
+Category: feature
+
+Parent: 설계문서 §3.3 (⑥) · §4 ADR감2 · [ADR 0004](../../../docs/adr/0004-kis-sole-data-source.md)(데이터)
+
+## 목표
+
+종목의 "의미있는 이슈"(증자·합병·대규모계약·악재 등)를 LLM이 판단해 발굴 점수화(⑥). 책 종목선정 마지막 조건. 6층 중 **유일 미구현**.
+
+## 확정 (grill-with-docs 2026-06-04)
+
+- **데이터**: DART 공시(주요사항보고서 `pblntf_ty=B`) + Naver 뉴스 검색 API. **판단**: Claude API.
+- **키 3개 사용자 확보** — DART · Naver · Anthropic (⚠️ `.env` 설정 필요: `DART_API_KEY`, `NAVER_CLIENT_ID`/`NAVER_CLIENT_SECRET`, `ANTHROPIC_API_KEY`).
+- **3 슬라이스**: 6a DART 어댑터 → 6b Naver 뉴스 어댑터 → 6c LLM 판단 노드.
+- **look-ahead**: DART 접수일(`rcept_dt`)·Naver `pubDate` ≤ reference_time만. 가드 2종(ON/OFF 비교 + 자료 날짜 감사, 설계 §3.3).
+- **결정성**: Claude temperature 0 + 판단 (종목,시점,입력해시) 캐시 → 백테스트 재현.
+
+## 슬라이스 6a — DART 공시 어댑터 (다음 작업)
+
+- **corp_code 매핑**: DART `corpCode.xml`(stock_code↔corp_code, 키로 1회 다운로드·캐시 — KIS `.mst` 패턴 동형).
+- **`get_disclosures(tickers, start, end)`** → DataFrame[ticker, rcept_dt, report_nm, rcept_no, …]. open DART `list.json`, `pblntf_ty=B`.
+- **미결(6a grill 첫 결정)**: DART 소스 위치 — ⓐ 별도 `DisclosureSource`를 `ExecutionContext`에 주입(KIS와 분리, ADR 0004 "KIS 시세 단독" 유지, `trade_client`/`ledger` 패턴) vs ⓑ `DataSource` 확장. **권장 ⓐ**.
+- 키 미설정이면 fake TDD, 라이브는 `.env` 후(⑤ 업종지수 패턴).
+
+## 슬라이스 6b — Naver 뉴스 어댑터 (후속)
+
+- Naver 검색 API(종목명 키워드) → 뉴스(title, pubDate, description, link). ⚠️ **시점격리 핵심 난관**: `pubDate ≤ t` 필터(Naver는 최신 위주라 과거 깊이·정확도 검증 필요 — 백테스트 신뢰도 직결).
+
+## 슬라이스 6c — LLM 판단 노드 (후속)
+
+- 입력: DART 공시 + Naver 뉴스(종목·시점) → Claude → **이슈 점수**(`score_issue` 0~100). 노드 카테고리 = Score(유연, TotalScore 조합).
+- **LLM 호출 = 어댑터 추상화** (사용자 확인 2026-06-04): 인터페이스 하나로 백엔드 교체.
+  - ⓐ **`claude -p` subprocess** (사용자 선호) — headless, **`ANTHROPIC_API_KEY` 불필요**(claude CLI 로그인·구독 재사용). 1인 로컬 도구라 정합(guide의 "서버 인증 의존" 우려는 이 맥락 무관). `--json-schema`(구조화 강제)·`--system-prompt`·`--bare`(빠른 시작) 사용. ⚠️ `--temperature` 플래그 없음 + 매 호출 새 프로세스(1~5초, async 불가).
+  - ⓑ **`anthropic` SDK** — `temperature 0`·async 대량·토큰/비용 추적. 신규 의존 + `ANTHROPIC_API_KEY`.
+  - **기본 ⓐ**(키 회피), 첫 백테스트 대량 성능이 막히면 ⓑ로 교체.
+- **결정성·성능 = 판단 캐시가 핵심**: (종목,시점,입력해시) 캐시 → 백테스트 재현(temperature 무관) + 재실행 호출 0. ⚠️ ⓐ는 **첫 백테스트(캐시 미스 대량)가 느림**(프로세스 오버헤드·순차) → 어댑터로 ⓑ 교체 여지 확보. look-ahead 가드.
+
+## ADR감
+
+새 외부 소스 2종(DART·Naver) + LLM 노드 = ADR 0004(시세=KIS)와 별개 카테고리 → 별도 ADR(설계 §3.3). 결정성·look-ahead 가드가 핵심 근거.
+
+## 범위 밖 / 위험
+
+- 뉴스 과거 아카이브 한계 시 백테스트 제외(fallback, 라이브 유지) — 설계 §3.3.
+- LLM 판단 비용(백테스트 시점×종목 = 호출 폭증) → 캐시 필수.
