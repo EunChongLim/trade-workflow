@@ -139,3 +139,16 @@ class DataSource(ABC):
         """
         raise NotImplementedError
 
+    def get_industry(self, tickers: list[str]) -> pd.DataFrame:
+        """N개 종목의 KRX 업종 코드를 반환. 컬럼: ``ticker``, ``industry_code``.
+
+        업종 코드 = ``.mst`` 내장 지수업종 분류(KOSPI 중분류 폴백 대분류) = KRX
+        업종지수 코드라 ``get_index_ohlcv``에 그대로 넣어 그 업종지수 OHLCV를 조회한다.
+        시점 비의존(외부 시세 호출 없음). 마스터에 없거나 미분류("")인 ticker는 결과에서
+        제외(``get_ticker_names`` 누락 규약과 동일). ``SectorTrendFilterNode``(⑤)가 쓴다.
+
+        기본 ``NotImplementedError`` — ``get_listing_dates``와 동일 trade-off(업종을
+        쓰지 않는 mock의 일괄 파손 회피).
+        """
+        raise NotImplementedError
+

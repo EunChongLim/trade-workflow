@@ -448,6 +448,22 @@ class KisDataSource(DataSource):
         ]
         return pd.DataFrame(rows, columns=["ticker", "cap_size"])
 
+    def get_industry(self, tickers: list[str]) -> pd.DataFrame:
+        # 업종 코드(.mst 내장 지수업종 분류) — KIS HTTP 호출 0회. 미분류("")·미상 제외.
+        if not tickers:
+            return pd.DataFrame(columns=["ticker", "industry_code"])
+        by_code = {
+            r.ticker: r.industry_code
+            for r in self._master()
+            if r.industry_code  # 미분류("")는 제외
+        }
+        rows = [
+            {"ticker": t, "industry_code": by_code[t]}
+            for t in tickers
+            if t in by_code
+        ]
+        return pd.DataFrame(rows, columns=["ticker", "industry_code"])
+
     def get_listing_dates(self, tickers: list[str]) -> pd.DataFrame:
         # 상장일자(.mst 내장) — KIS HTTP 호출 0회 (마스터는 1일 캐시).
         if not tickers:

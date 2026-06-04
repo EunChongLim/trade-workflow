@@ -19,6 +19,7 @@ from .filters import (
     PriceVsMovingAverageFilterNode,
     RSIRangeFilterNode,
     ScoreThresholdFilterNode,
+    SectorTrendFilterNode,
     TradingValueThresholdFilterNode,
     VolumeSurgeFilterNode,
 )
@@ -61,6 +62,7 @@ ALL_LIBRARY_NODES = [
     MarketCapRangeFilterNode,
     MarketCapSizeFilterNode,
     MarketTrendFilterNode,
+    SectorTrendFilterNode,
     VolumeScoreNode,
     MomentumScoreNode,
     RelativeStrengthScoreNode,
@@ -126,6 +128,7 @@ __all__ = [
     "RSIRangeFilterNode",
     "ResultListOutputNode",
     "ScoreThresholdFilterNode",
+    "SectorTrendFilterNode",
     "SetCombineNode",
     "SizeWeightScoreNode",
     "StockDetailCardOutputNode",

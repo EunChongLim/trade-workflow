@@ -85,6 +85,9 @@ class CachedDataSource(DataSource):
     def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_market_cap_size(tickers)
 
+    def get_industry(self, tickers: list[str]) -> pd.DataFrame:
+        return self._base.get_industry(tickers)
+
     def get_listing_dates(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_listing_dates(tickers)
 

@@ -348,6 +348,97 @@ class MovingAverageSlopeFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
+class SectorTrendFilterParams(ParamsBase):
+    short: int = Field(
+        default=60, ge=1, description="단기 이평 기간(영업일). 정배열 short>long."
+    )
+    long: int = Field(default=120, ge=1, description="장기 이평 기간(영업일).")
+    require_slope: bool = Field(
+        default=True, description="장기선 우상향(기울기 > min_slope_pct) 요구 여부."
+    )
+    slope_period: int = Field(
+        default=20, ge=1, description="장기선 기울기 비교 기간(영업일)."
+    )
+    min_slope_pct: float = Field(
+        default=0.0,
+        description="장기선 변화율 임계(%, 초과 시 통과). 0이면 우상향만 — 임시값→2차.",
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "SectorTrendFilterParams":
+        if self.short >= self.long:
+            raise ValueError("short must be less than long")
+        return self
+
+
+class SectorTrendFilterNode(FilterNode):
+    """종목이 속한 *업종지수*가 short/long(기본 60/120) 정배열+우상향이면 통과 (⑤ 섹터 추세).
+
+    입력 종목 → ``get_industry``(.mst)로 업종 코드 → 고유 업종지수 ``get_index_ohlcv`` →
+    short일선 > long일선(정배열) + (``require_slope``면 long선 우상향 기울기) → 그 조건을
+    만족하는 업종에 속한 종목만 통과. 개별 종목이 아니라 그 종목의 *업종 전체*가 추세인지를
+    본다(설계 §3.2). 업종 미상·데이터 부족 업종 종목은 보수적 탈락. 업종지수는 KIS 업종지수
+    (``get_index_ohlcv``, MRKT_DIV="U") — 종목 이평이 아니다. 업종 단위로 1회 판정(종목 수와
+    무관하게 고유 업종 수만큼만 지수 조회).
+    """
+
+    type_name = "sector_trend_filter"
+    display_name = "섹터 추세"
+    Params = SectorTrendFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        if len(df) == 0:
+            return df.iloc[0:0].copy()
+
+        ds = context.data_source
+        tickers = df["ticker"].tolist()
+        ind = ds.get_industry(tickers)
+        ind_by = dict(zip(ind["ticker"], ind["industry_code"]))
+        codes = set(ind_by.values())
+        if not codes:
+            return df.iloc[0:0].copy()
+
+        today = context.now()
+        span = self.params.long + (
+            self.params.slope_period if self.params.require_slope else 0
+        )
+        start = today - timedelta(days=span * 2 + 14)
+
+        trending: set[str] = set()
+        for code in codes:
+            idx = ds.get_index_ohlcv(code, start, today)
+            if self._is_trending(idx):
+                trending.add(code)
+
+        passed = [t for t in tickers if ind_by.get(t) in trending]
+        return df[df["ticker"].isin(passed)].copy()
+
+    def _is_trending(self, idx: pd.DataFrame) -> bool:
+        need = self.params.long + (
+            self.params.slope_period if self.params.require_slope else 0
+        )
+        if len(idx) < need:
+            return False  # 데이터 부족 — 보수적 탈락
+        closes = idx.sort_values("date")["close"].astype("float64")
+        ma_short = closes.rolling(self.params.short).mean()
+        ma_long = closes.rolling(self.params.long).mean()
+        s_now = ma_short.iloc[-1]
+        l_now = ma_long.iloc[-1]
+        if pd.isna(s_now) or pd.isna(l_now) or not (s_now > l_now):
+            return False  # 정배열 아님
+        if not self.params.require_slope:
+            return True
+        l_past = ma_long.iloc[-(self.params.slope_period + 1)]
+        if pd.isna(l_past) or l_past <= 0:
+            return False
+        slope = (l_now - l_past) / l_past
+        return slope > self.params.min_slope_pct / 100.0
+
+
 class PriceVsMovingAverageFilterParams(ParamsBase):
     ma_period: int = Field(default=20, ge=2, description="이동평균 기간 (영업일)")
     direction: Literal["above", "below"] = Field(

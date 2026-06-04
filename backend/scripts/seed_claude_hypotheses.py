@@ -382,7 +382,7 @@ HYPOTHESES = [
     },
     {
         "name": "jeonhwang-watchlist-sizing-v1",
-        "label": "전황 watchlist 4역할 + 비중 v1",
+        "label": "전황 watchlist 4역할 + 비중 + 섹터 v1",
         "description": (
             "jeonhwang-watchlist-v1에 **비중(sizing)**을 더한 변종 (ADR 0008 슬라이스 4, "
             "책 5층). 발굴 끝에 비중 배율 노드(size_weight_score)를 끼워 변동성 반비례 "
@@ -410,6 +410,10 @@ HYPOTHESES = [
                 NodeSpec(
                     id="rs_cut", type="score_threshold_filter",
                     params={"column": "score_rel_strength", "threshold": 0.0},
+                ),
+                NodeSpec(
+                    id="sector", type="sector_trend_filter",
+                    params={"short": 60, "long": 120, "require_slope": True, "slope_period": 20},
                 ),
                 NodeSpec(
                     id="size_weight", type="size_weight_score",
@@ -474,7 +478,8 @@ HYPOTHESES = [
                 EdgeSpec(source="ma", target="value"),
                 EdgeSpec(source="value", target="rs_score"),
                 EdgeSpec(source="rs_score", target="rs_cut"),
-                EdgeSpec(source="rs_cut", target="size_weight"),
+                EdgeSpec(source="rs_cut", target="sector"),
+                EdgeSpec(source="sector", target="size_weight"),
                 EdgeSpec(source="size_weight", target="trade"),  # 발굴 포트
                 # 타점
                 EdgeSpec(source="wl_t", target="trend_t"),

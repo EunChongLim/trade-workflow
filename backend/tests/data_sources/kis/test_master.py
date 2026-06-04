@@ -17,16 +17,21 @@ def _kospi_line(
     name: str,
     group: str = "S",
     size: str = "0",
+    big: str = "0000",
+    mid: str = "0000",
     listing: str = "        ",
     shares: str = "0",
 ) -> str:
     # part1: code(0:9) + 표준코드(9:21) + name(21:) ; part2: 228자.
-    # part2[0:2]=그룹코드, part2[3]=시총규모, part2[106:114]=상장일자(YYYYMMDD),
+    # part2[0:2]=그룹코드, part2[3]=시총규모, part2[4:8]=지수업종 대분류,
+    # part2[8:12]=지수업종 중분류, part2[106:114]=상장일자(YYYYMMDD),
     # part2[114:129]=상장주수(천 단위).
     part1 = code.ljust(9) + "X" * 12 + name
     part2 = list(" " * 228)
     part2[0:2] = list(group.ljust(2))
     part2[3] = size
+    part2[4:8] = list(big.ljust(4))
+    part2[8:12] = list(mid.ljust(4))
     part2[106:114] = list(listing.ljust(8))
     part2[114:129] = list(shares.rjust(15, "0"))
     return part1 + "".join(part2)
@@ -76,6 +81,57 @@ def test_parse_kospi_cap_size_code_mapped():
         "100000": "mid",
         "001525": "",
     }
+
+
+def test_parse_kospi_industry_mid_with_big_fallback():
+    # 종목 업종 = 중분류(part2[8:12])≠0000이면 중분류, else 대분류(part2[4:8]).
+    # = KRX 업종지수 코드 (probe 실측: 0013 전기전자·0008 화학·0021 금융).
+    lines = [
+        _kospi_line("005930", "삼성전자", big="0027", mid="0013"),  # 제조→전기전자
+        _kospi_line("051910", "LG화학", big="0027", mid="0008"),  # 제조→화학
+        _kospi_line("105560", "KB금융", big="0021", mid="0000"),  # 금융→대분류 폴백
+    ]
+    rows = _master.parse_master_lines(lines, "KOSPI")
+    by = {r.ticker: r.industry_code for r in rows}
+    assert by["005930"] == "0013"
+    assert by["051910"] == "0008"
+    assert by["105560"] == "0021"
+
+
+def test_parse_kospi_industry_blank_when_unclassified():
+    # 대·중분류 모두 0000(미분류) → industry_code "" (섹터 필터 보수적 탈락)
+    rows = _master.parse_master_lines(
+        [_kospi_line("099999", "미분류", big="0000", mid="0000")], "KOSPI"
+    )
+    assert rows[0].industry_code == ""
+
+
+def test_parse_kosdaq_industry_blank_first_phase():
+    # KOSDAQ 업종 오프셋은 미검증(1차 KOSPI 단독) → industry_code "" (후속 슬라이스)
+    rows = _master.parse_master_lines(
+        [_kosdaq_line("035720", "카카오")], "KOSDAQ"
+    )
+    assert rows[0].industry_code == ""
+
+
+def test_cache_roundtrip_preserves_industry_code(tmp_path):
+    def dl(market):
+        return (
+            [_kospi_line("005930", "삼성전자", big="0027", mid="0013")]
+            if market == "KOSPI"
+            else []
+        )
+
+    _master.build_master_index(tmp_path, download=dl, today=lambda: "20260604")
+
+    def boom(market):
+        raise AssertionError("should read from cache")
+
+    idx = _master.build_master_index(
+        tmp_path, download=boom, today=lambda: "20260604"
+    )
+    by = {r.ticker: r.industry_code for r in idx}
+    assert by["005930"] == "0013"
 
 
 def test_parse_kosdaq_part1_group():

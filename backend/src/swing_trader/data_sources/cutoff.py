@@ -45,6 +45,9 @@ class CutoffDataSource(DataSource):
     def get_market_cap_size(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_market_cap_size(tickers)
 
+    def get_industry(self, tickers: list[str]) -> pd.DataFrame:
+        return self._base.get_industry(tickers)
+
     def get_listed_shares(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_listed_shares(tickers)
 

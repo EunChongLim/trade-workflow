@@ -26,11 +26,12 @@ KOSDAQ_PART2_LEN = 222
 _MASTER_URL = (
     "https://new.real.download.dws.co.kr/common/master/{name}_code.mst.zip"
 )
-# v5: 2026-05-22 — .mst 내장 상장주수(listed_shares) 필드 추가. 옛 6-튜플
-# 캐시를 무시하고 7-튜플로 재다운로드. get_market_cap Template Method가
-# 발행주식수 출처로 쓴다 (ADR 0004 "추가 — 2026-05-22").
+# v6: 2026-06-04 — .mst 내장 지수업종 분류(industry_code) 필드 추가. 옛 7-튜플
+# 캐시를 무시하고 8-튜플로 재다운로드. 섹터 추세 필터(⑤)가 종목→업종지수 매핑에
+# 쓴다 (.scratch/sector-industry probe 실측).
+# v5: 2026-05-22 — .mst 내장 상장주수(listed_shares) 필드 추가.
 # v4: 2026-05-20 — .mst 내장 상장일자(listing_date) 필드 추가.
-_CACHE_NAME = "kis_master_v5.json"
+_CACHE_NAME = "kis_master_v6.json"
 
 # part2[3] 시총규모 코드 → KRX 분류 (KOSPI 실측: 1대형/2중형/3소형,
 # 0·공백=미분류). KOSDAQ도 동일 오프셋 가정.
@@ -57,6 +58,7 @@ class MasterRow:
     cap_size: str  # KRX 시총규모: "large"|"mid"|"small"|"" (미분류)
     listing_date: date | None  # 상장일자. 파싱 불가 시 None (보수적 탈락 의도).
     listed_shares: int | None  # 발행주식수(실제 주식수, .mst 천 단위×1000). 불가 시 None.
+    industry_code: str  # KRX 업종지수 코드(KOSPI 중분류 폴백 대분류; KOSDAQ "" 1차). 미분류 "".
 
 
 def _parse_listing(raw: str) -> date | None:
@@ -76,6 +78,24 @@ def _parse_shares(raw: str) -> int | None:
         return None
     shares = int(s) * 1000
     return shares if shares > 0 else None
+
+
+def _parse_industry(part2: str, market: str) -> str:
+    """KIS 지수업종 분류 → 종목 업종 코드(=KRX 업종지수 코드).
+
+    제조업 종목은 중분류(part2[8:12])가 세부 업종(전기전자 0013·화학 0008 등),
+    비제조는 대분류(part2[4:8])에 직접(금융 0021·전기가스 0017 등, 중분류 0000) —
+    중분류≠0000이면 중분류, 아니면 대분류. 둘 다 0000(미분류)이면 "". 이 코드는
+    ``get_index_ohlcv``에 넣는 업종지수 코드와 동일 체계라 바로 조회 가능
+    (.scratch/sector-industry probe 실측). KOSDAQ 오프셋은 미검증이라 1차는
+    KOSPI만 파싱(KOSDAQ ""; 1차 KOSPI 단독, 후속 슬라이스).
+    """
+    if market != "KOSPI":
+        return ""
+    big = part2[4:8].strip()
+    mid = part2[8:12].strip()
+    code = mid if (mid and mid != "0000") else big
+    return code if (code and code != "0000") else ""
 
 
 def parse_master_lines(lines: Iterable[str], market: str) -> list[MasterRow]:
@@ -98,6 +118,7 @@ def parse_master_lines(lines: Iterable[str], market: str) -> list[MasterRow]:
         part2 = row[len(row) - part2_len :]
         group_code = part2[0:2].strip()
         cap_size = _CAP_SIZE.get(part2[3:4].strip(), "")
+        industry_code = _parse_industry(part2, market)
         listing_date = _parse_listing(part2[listing_off : listing_off + 8])
         listed_shares = _parse_shares(
             part2[shares_off : shares_off + _LISTED_SHARES_WIDTH]
@@ -111,6 +132,7 @@ def parse_master_lines(lines: Iterable[str], market: str) -> list[MasterRow]:
                 cap_size,
                 listing_date,
                 listed_shares,
+                industry_code,
             )
         )
     return rows
@@ -172,6 +194,7 @@ def _read_cache(path: Path) -> tuple[str, list[MasterRow]] | None:
                 r[4],
                 date.fromisoformat(r[5]) if r[5] else None,
                 r[6],
+                r[7] if len(r) > 7 else "",
             )
             for r in raw["rows"]
         ]
@@ -195,6 +218,7 @@ def _write_cache(path: Path, day: str, rows: list[MasterRow]) -> None:
                         r.cap_size,
                         r.listing_date.isoformat() if r.listing_date else "",
                         r.listed_shares,
+                        r.industry_code,
                     ]
                     for r in rows
                 ],
