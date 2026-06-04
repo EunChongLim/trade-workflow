@@ -2,3 +2,7 @@
 
 KIS(시세)와 별개 외부 소스 (설계문서 §3.3). corpCode 매핑 + 주요사항보고서 조회.
 """
+
+from .source import DartDisclosureSource
+
+__all__ = ["DartDisclosureSource"]

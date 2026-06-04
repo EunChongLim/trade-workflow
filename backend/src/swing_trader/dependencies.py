@@ -41,6 +41,20 @@ def get_ledger(request: Request):
     return getattr(request.app.state, "ledger", None)
 
 
+def get_disclosure_source(request: Request):
+    """lifespan이 세팅한 DART 공시 소스(또는 None). ⑥ IssueScoreNode가
+    ExecutionContext로 받는다 (ADR 0009). DART_API_KEY 없으면 호출 시 에러.
+    """
+    return getattr(request.app.state, "disclosure_source", None)
+
+
+def get_issue_judge(request: Request):
+    """lifespan이 세팅한 LLM 판단 어댑터(또는 None). ⑥ IssueScoreNode가
+    ExecutionContext로 받는다 (ADR 0009). claude -p OAuth 재사용 — 키 불요.
+    """
+    return getattr(request.app.state, "issue_judge", None)
+
+
 def get_workspaces(request: Request) -> WorkspaceStore:
     """lifespan이 세팅한 ``app.state.workspaces`` 단일 저장소를 반환.
 

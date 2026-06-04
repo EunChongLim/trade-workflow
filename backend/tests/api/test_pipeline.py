@@ -7,7 +7,13 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from swing_trader.data_sources import DataSource
-from swing_trader.dependencies import get_data_source, get_ledger, get_trade_client
+from swing_trader.dependencies import (
+    get_data_source,
+    get_disclosure_source,
+    get_issue_judge,
+    get_ledger,
+    get_trade_client,
+)
 from swing_trader.main import app
 
 
@@ -369,5 +375,57 @@ def test_paper_mode_threads_ledger_through_real_http_di(client):
         assert tc.orders == [("005930", 1000)]
         # 실 DI seam 관통 증거 (미관통이면 ledger 필요 에러로 500)
         assert led.was_ordered(date(2026, 5, 19), "005930") is True
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_issue_score_threads_disclosure_and_judge_through_http_di(client):
+    # ⑥ seam — IssueScoreNode가 Depends(get_disclosure_source/get_issue_judge)
+    # → ExecutionContext로 둘을 받는가. 미관통이면 "requires ... ExecutionContext" 500.
+    class _NamesDS:
+        def get_ticker_names(self, tickers):
+            return pd.DataFrame(
+                [{"ticker": t, "name": t} for t in tickers],
+                columns=["ticker", "name"],
+            )
+
+    class _FakeDisc:
+        def get_disclosures(self, tickers, start, end):
+            return pd.DataFrame(
+                [
+                    {
+                        "ticker": "005930",
+                        "rcept_dt": date(2024, 3, 15),
+                        "report_nm": "유상증자결정",
+                        "rcept_no": "r1",
+                    }
+                ],
+                columns=["ticker", "rcept_dt", "report_nm", "rcept_no"],
+            )
+
+    class _FakeJudge:
+        def score(self, ticker, reference_time, disclosures):
+            return 88
+
+    app.dependency_overrides[get_data_source] = lambda: _NamesDS()
+    app.dependency_overrides[get_disclosure_source] = lambda: _FakeDisc()
+    app.dependency_overrides[get_issue_judge] = lambda: _FakeJudge()
+    try:
+        payload = {
+            "nodes": [
+                {
+                    "id": "src",
+                    "type": "custom_tickers_source",
+                    "params": {"tickers": ["005930"]},
+                },
+                {"id": "iss", "type": "issue_score", "params": {"lookback_days": 90}},
+            ],
+            "edges": [{"source": "src", "target": "iss"}],
+            "reference_time": "2024-06-01",
+        }
+        resp = client.post("/pipeline/run", json=payload)
+        assert resp.status_code == 200, resp.text
+        rows = resp.json()["node_results"]["iss"]
+        assert rows[0]["score_issue"] == 88  # DI seam 관통 (미관통이면 None judge → 500)
     finally:
         app.dependency_overrides.clear()

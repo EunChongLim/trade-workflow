@@ -50,6 +50,24 @@ Parent: 설계문서 §3.3 (⑥) · §4 ADR감2 · [ADR 0004](../../../docs/adr/
 
 **남은 것 (6c 어댑터·배선)**: ⓐ `claude -p` issue_judge 어댑터(subprocess + `--json-schema` + 판단 캐시) + ExecutionContext 주입 배선(앱 시동/시드). 그 후 전황 워크플로우에 `issue_score` 배선 → 백테스트.
 
+## 6c 어댑터 구현 결정 (grill-with-docs 2026-06-04 → [ADR 0009](../../../docs/adr/0009-llm-issue-node-cached-nondeterminism.md))
+
+`ClaudeIssueJudge` (`backend/src/swing_trader/llm/judge.py`, duck-typed) — `score(ticker, ref, disclosures_df) → int(0~100)`.
+
+1. **인증·격리** — `--bare` 안 씀(OAuth/keychain 미독해 → `ANTHROPIC_API_KEY` 강제 모순 발견). `claude -p`를 subprocess `cwd`=임시 빈 디렉토리(이 저장소 CLAUDE.md/hooks 자동발견 회피) + `--tools "" --disable-slash-commands --no-session-persistence`로 격리. 키 불필요(구독 OAuth 재사용).
+2. **점수 의미 = 호재성** — 호재↑(80~100)/무이슈 중립(~50)/악재↓(0~20). TotalScore 가중합 가산.
+3. **판단 캐시** — 키 = (ticker, ref, lookback, 공시내용해시, **prompt+schema+model 해시**), 위치 `.cache/issue_judge/`. `--temperature` 없으니 캐시 = 백테스트 진실원본. seam 변경 자동 무효화.
+4. **무이슈 단축** — 공시 0건이면 LLM 호출 없이 즉시 50.
+5. **모델 = sonnet** (`claude-sonnet-4-6`). 캐시라 비용 1회성.
+6. **에러 = fail-fast** — 타임아웃 + N회 재시도 후 실패면 예외(캐시로 성공분 보존).
+7. **스키마** — `{score: int(0~100), reasoning: str}`. 노드는 `score`만; `reasoning`은 로깅·텔레그램 투명성.
+
+**호출 플래그**: `claude -p --model claude-sonnet-4-6 --output-format json --json-schema <{score,reasoning}> --system-prompt <호재성 판단기준> --tools "" --disable-slash-commands --no-session-persistence`. (⚠️ 실증 2회: `--append`가 아닌 `--system-prompt` *대체* — 글로벌 `~/.claude/CLAUDE.md`가 cwd 무관 로드돼 결과 오염. 출력은 `structured_output` 키(자유 `result` 아님). 입력은 `report_nm` 제목만 → 프롬프트가 "본문 없이 제목 판단" 명시 안 하면 모델이 50 보류. 토큰·비용 haiku에서도 큼 → 라이브 재확인.)
+
+**테스트**: `runner` Callable 주입(`corp_loader`/`list_fetcher` 패턴) → subprocess fake. tdd 전 `claude -p` 실제 출력 형태 1회 실증으로 fake 정합(메모리 cache_invalidation·verify_exact_path).
+
+**배선 4곳**: `dependencies.get_issue_judge` + `main` lifespan `app.state.issue_judge` + `api/pipeline` ExecutionContext + `run_hypothesis_backtest`. (6a `disclosure_source` 주입 동반.)
+
 ## ADR감
 
 새 외부 소스 2종(DART·Naver) + LLM 노드 = ADR 0004(시세=KIS)와 별개 카테고리 → 별도 ADR(설계 §3.3). 결정성·look-ahead 가드가 핵심 근거.

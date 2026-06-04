@@ -13,7 +13,13 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from ..data_sources import DataSource
-from ..dependencies import get_data_source, get_ledger, get_trade_client
+from ..dependencies import (
+    get_data_source,
+    get_disclosure_source,
+    get_issue_judge,
+    get_ledger,
+    get_trade_client,
+)
 from ..nodes import ExecutionContext, Pipeline, PipelineResult, PipelineSpec
 from ..nodes.errors import (
     NodeContractError,
@@ -51,12 +57,16 @@ def run_pipeline(
     data_source: DataSource = Depends(get_data_source),
     trade_client=Depends(get_trade_client),
     ledger=Depends(get_ledger),
+    disclosure_source=Depends(get_disclosure_source),
+    issue_judge=Depends(get_issue_judge),
 ) -> PipelineResult:
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,
         trade_client=trade_client,
         ledger=ledger,
+        disclosure_source=disclosure_source,
+        issue_judge=issue_judge,
     )
     return Pipeline(spec).run(context)
 
@@ -88,6 +98,8 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
     data_source: DataSource = websocket.app.state.data_source
     trade_client = getattr(websocket.app.state, "trade_client", None)
     ledger = getattr(websocket.app.state, "ledger", None)
+    disclosure_source = getattr(websocket.app.state, "disclosure_source", None)
+    issue_judge = getattr(websocket.app.state, "issue_judge", None)
     cancel_event = threading.Event()
     event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -103,6 +115,8 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 reference_time=spec.reference_time,
                 trade_client=trade_client,
                 ledger=ledger,
+                disclosure_source=disclosure_source,
+                issue_judge=issue_judge,
                 cancel_event=cancel_event,
             )
             result = Pipeline(spec).run_with_progress(

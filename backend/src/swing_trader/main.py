@@ -60,6 +60,14 @@ async def lifespan(app: FastAPI):
     from .autotrade.ledger import PaperLedger
 
     app.state.ledger = PaperLedger(cache_dir / "swing-trader.db")
+    # ⑥ LLM 이슈 노드 (ADR 0009) — DART 공시 소스 + claude -p 판단 어댑터.
+    # 키 불요 조립(DART_API_KEY는 호출 시 검증, claude는 OAuth 재사용). IssueScoreNode가
+    # ExecutionContext로 받는다 — data_source/ledger와 동일 주입 채널.
+    from .data_sources.dart import DartDisclosureSource
+    from .llm import ClaudeIssueJudge
+
+    app.state.disclosure_source = DartDisclosureSource(cache_dir)
+    app.state.issue_judge = ClaudeIssueJudge(cache_dir / "issue_judge")
     # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
     # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
     # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.
