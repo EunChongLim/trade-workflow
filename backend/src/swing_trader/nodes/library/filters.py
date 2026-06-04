@@ -439,6 +439,66 @@ class SectorTrendFilterNode(FilterNode):
         return slope > self.params.min_slope_pct / 100.0
 
 
+class SectorMomentumFilterParams(ParamsBase):
+    period: int = Field(
+        default=20, ge=1, description="업종지수 상승률 측정 기간(영업일). 임시값→2차."
+    )
+    top_n: int = Field(
+        default=3, ge=1, description="통과시킬 상위 업종 수(상승률 순위). 임시값→2차."
+    )
+
+
+class SectorMomentumFilterNode(FilterNode):
+    """전체 시장 업종 중 상승률 상위 ``top_n`` 업종에 속한 종목만 통과 (④ 업종 쏠림).
+
+    시장 전체 업종(``get_all_tickers``→``get_industry`` 고유 업종)의 업종지수 ``period``일
+    수익률을 순위 매겨 상위 ``top_n`` 업종을 고르고, 입력 종목 중 그 업종에 속한 것만 통과.
+    "시장에서 지금 주도하는 동네"를 본다(설계 §3.2; 절대 추세 ⑤와 달리 *상대 순위*).
+    업종 미상·데이터 부족 업종 종목은 탈락. 동률은 업종 코드 오름차순으로 결정적(백테스트
+    재현성). 1차 KOSPI 단독 모집단.
+    """
+
+    type_name = "sector_momentum_filter"
+    display_name = "섹터 쏠림"
+    Params = SectorMomentumFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        from .scores import _period_return
+
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        if len(df) == 0:
+            return df.iloc[0:0].copy()
+
+        ds = context.data_source
+        in_ind = ds.get_industry(df["ticker"].tolist())
+        in_by = dict(zip(in_ind["ticker"], in_ind["industry_code"]))
+        if not in_by:
+            return df.iloc[0:0].copy()
+
+        # 전체 시장 업종 모집단 (1차 KOSPI). 고유 업종만 — get_industry가 미분류 제외.
+        universe = ds.get_all_tickers(include_kosdaq=False)
+        uni_ind = ds.get_industry(universe["ticker"].tolist())
+        all_codes = sorted(set(uni_ind["industry_code"]))
+
+        today = context.now()
+        start = today - timedelta(days=self.params.period * 2 + 14)
+        returns: dict[str, float] = {}
+        for code in all_codes:
+            r = _period_return(
+                ds.get_index_ohlcv(code, start, today), self.params.period
+            )
+            if r is not None:
+                returns[code] = r
+
+        ranked = sorted(returns.items(), key=lambda kv: (-kv[1], kv[0]))
+        top = {code for code, _ in ranked[: self.params.top_n]}
+        passed = [t for t in df["ticker"].tolist() if in_by.get(t) in top]
+        return df[df["ticker"].isin(passed)].copy()
+
+
 class PriceVsMovingAverageFilterParams(ParamsBase):
     ma_period: int = Field(default=20, ge=2, description="이동평균 기간 (영업일)")
     direction: Literal["above", "below"] = Field(

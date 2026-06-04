@@ -54,4 +54,11 @@ Parent: 설계문서 §3.2 (섹터 층) · [ADR 0004](../../../docs/adr/0004-kis
 
 **🎉 섹터 슬라이스 1 완성 — ⑤ 섹터 추세.** 백엔드 668 통과·ruff clean. ADR 0004 업종 절 + CONTEXT "업종" 용어.
 
-**남은 것**: ④ 업종 쏠림(상승률 순위) · KOSDAQ 업종 오프셋 · 업종지수 OHLCV 라이브 응답 검증(KIS 인증, tdd 중) · probe의 group_code ST 0종목 미스터리.
+## 슬라이스 2 — ④ 업종 쏠림 (2026-06-04)
+
+- [x] `SectorMomentumFilterNode`(Filter) — 전체 시장 업종(`get_all_tickers`→`get_industry` 고유) 업종지수 20일 상승률 순위 상위 3 업종 종목만 통과. 절대 추세(⑤)와 달리 상대 순위(시장 주도 업종). 동률 코드 오름차순 결정적. `_period_return` 재활용. test_sector_momentum_filter 6건.
+- [x] 시드 sizing-v1 발굴에 `sector_mom` 배선(sector→sector_mom→size_weight).
+
+**🎉 섹터 ④⑤ 완성 — 책 2층(섹터) 노드화 완료.** 백엔드 674 통과·ruff clean·5 specs valid.
+
+**남은 것**: KOSDAQ 업종 오프셋 · 업종지수 OHLCV 라이브 응답 검증(KIS 인증) · probe의 group_code ST 0종목 미스터리.

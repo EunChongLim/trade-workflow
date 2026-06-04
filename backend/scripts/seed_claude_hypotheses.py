@@ -416,6 +416,10 @@ HYPOTHESES = [
                     params={"short": 60, "long": 120, "require_slope": True, "slope_period": 20},
                 ),
                 NodeSpec(
+                    id="sector_mom", type="sector_momentum_filter",
+                    params={"period": 20, "top_n": 3},
+                ),
+                NodeSpec(
                     id="size_weight", type="size_weight_score",
                     params={"target_volatility": 0.02, "floor": 0.5, "cap": 2.0, "period": 20},
                 ),
@@ -479,7 +483,8 @@ HYPOTHESES = [
                 EdgeSpec(source="value", target="rs_score"),
                 EdgeSpec(source="rs_score", target="rs_cut"),
                 EdgeSpec(source="rs_cut", target="sector"),
-                EdgeSpec(source="sector", target="size_weight"),
+                EdgeSpec(source="sector", target="sector_mom"),
+                EdgeSpec(source="sector_mom", target="size_weight"),
                 EdgeSpec(source="size_weight", target="trade"),  # 발굴 포트
                 # 타점
                 EdgeSpec(source="wl_t", target="trend_t"),
