@@ -26,6 +26,13 @@ Parent: 설계문서 §3.3 (⑥) · §4 ADR감2 · [ADR 0004](../../../docs/adr/
 - **미결(6a grill 첫 결정)**: DART 소스 위치 — ⓐ 별도 `DisclosureSource`를 `ExecutionContext`에 주입(KIS와 분리, ADR 0004 "KIS 시세 단독" 유지, `trade_client`/`ledger` 패턴) vs ⓑ `DataSource` 확장. **권장 ⓐ**.
 - 키 미설정이면 fake TDD, 라이브는 `.env` 후(⑤ 업종지수 패턴).
 
+**✅ 6a 완료 (2026-06-04, tdd + 라이브 검증)**:
+- `data_sources/dart/_corp_master`(corpCode.xml 파서 + 1일 캐시 + stale, KIS `.mst` 패턴) — corpCode.xml 실측: 118,224 기업/상장 3,967, 005930→00126380 등.
+- `DartDisclosureSource.get_disclosures(tickers, start, end)`(corp_code 매핑 → list.json `pblntf_ty=B` 페이지네이션 → `ticker`/`rcept_dt`[date]/`report_nm`/`rcept_no`). 매핑 없는 종목·status=013(0건) 안전 처리.
+- **라이브 검증** — 삼성·하이닉스 2024 주요사항보고서 7건 실조회(자기주식취득·해외상장 등). ⑤ 업종지수와 달리 키가 있어 실제 작동 확인.
+- 소스 위치 = 별도 `DisclosureSource`(duck-typed, 추상 클래스 불필요 — `trade_client`/`ledger` 패턴). 680 통과·ruff clean. probe `.scratch/dart-probe`.
+- **남은 것**: `ExecutionContext.disclosure_source` 필드 주입은 6c 노드 연결 시(어댑터 단독은 완성).
+
 ## 슬라이스 6b — Naver 뉴스 어댑터 (후속)
 
 - Naver 검색 API(종목명 키워드) → 뉴스(title, pubDate, description, link). ⚠️ **시점격리 핵심 난관**: `pubDate ≤ t` 필터(Naver는 최신 위주라 과거 깊이·정확도 검증 필요 — 백테스트 신뢰도 직결).
