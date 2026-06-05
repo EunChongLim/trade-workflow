@@ -455,7 +455,15 @@ HYPOTHESES = [
                 NodeSpec(
                     id="liq",
                     type="liquidation_signal",
-                    params={"stop_loss_pct": 0.03, "take_profit_pct": 0.05, "hold_days": 10},
+                    params={
+                        # 슬라이스 5 추세 청산 — 고정 익절·타이트 손절 제거(ADR 0008)
+                        "ma_break_period": 20,
+                        "vol_short_period": 5,
+                        "vol_long_period": 20,
+                        "vol_exit_ratio": 2.0,
+                        "disaster_stop_pct": 0.10,
+                        "hold_days": 60,
+                    },
                 ),
                 # ── Trade 메타노드 (+ 자본 레이어 + 계좌 차단기) ──
                 NodeSpec(
@@ -585,7 +593,15 @@ HYPOTHESES = [
                 NodeSpec(
                     id="liq",
                     type="liquidation_signal",
-                    params={"stop_loss_pct": 0.03, "take_profit_pct": 0.05, "hold_days": 10},
+                    params={
+                        # 슬라이스 5 추세 청산 — 고정 익절·타이트 손절 제거(ADR 0008)
+                        "ma_break_period": 20,
+                        "vol_short_period": 5,
+                        "vol_long_period": 20,
+                        "vol_exit_ratio": 2.0,
+                        "disaster_stop_pct": 0.10,
+                        "hold_days": 60,
+                    },
                 ),
                 # ── Trade 메타노드 (+ 자본 레이어 + 계좌 차단기) ──
                 NodeSpec(

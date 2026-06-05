@@ -116,6 +116,98 @@ def test_disabled_rules_are_skipped() -> None:
     assert intent is None
 
 
+# ----- 슬라이스 5: 추세 이탈 청산 (ADR 0008) -----
+
+
+def test_decide_exit_ma_break_when_close_below_ma() -> None:
+    # 종가(95)가 20MA(97) 아래 → 추세 이탈 청산, 체결=종가
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=100.0, high=101.0, low=94.0, close=95.0),
+        days_held=5,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        ma_break_price=97.0,
+    )
+    assert intent == ExitIntent(reason="ma_break", price_policy="close")
+
+
+def test_decide_exit_no_ma_break_when_close_at_or_above_ma() -> None:
+    # 종가(98)가 20MA(97) 이상 → 추세 유지, 청산 없음
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=100.0, high=101.0, low=96.0, close=98.0),
+        days_held=5,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        ma_break_price=97.0,
+    )
+    assert intent is None
+
+
+def test_decide_exit_volatility_exit_at_threshold() -> None:
+    # 변동성 비율(2.0)이 임계(2.0) 이상 → 변동성 이탈 청산, 체결=종가
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=100.0, high=101.0, low=99.0, close=100.5),
+        days_held=5,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        vol_ratio=2.0,
+        vol_exit_ratio=2.0,
+    )
+    assert intent == ExitIntent(reason="volatility_exit", price_policy="close")
+
+
+def test_decide_exit_volatility_priority_over_ma_break() -> None:
+    # 변동성 이탈 + 20일선 이탈 동시 → 변동성(조기 위험)이 우선
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=100.0, high=101.0, low=94.0, close=95.0),
+        days_held=5,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        ma_break_price=97.0,
+        vol_ratio=2.5,
+        vol_exit_ratio=2.0,
+    )
+    assert intent == ExitIntent(reason="volatility_exit", price_policy="close")
+
+
+def test_decide_exit_disaster_gap_down_at_open() -> None:
+    # 시가(88)가 재앙선(90=진입가 -10%)을 갭 관통 → disaster_stop, 체결=open
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=88.0, high=92.0, low=85.0, close=90.0),
+        days_held=1,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        disaster_stop_pct=0.10,
+    )
+    assert intent == ExitIntent(reason="disaster_stop", price_policy="open")
+
+
+def test_decide_exit_disaster_intraday_at_threshold() -> None:
+    # 장중 저가(89)가 재앙선(90) 터치 → disaster_stop, 체결=disaster_stop(임계가)
+    intent = decide_exit(
+        entry_price=100.0,
+        bar=Bar(open=95.0, high=96.0, low=89.0, close=92.0),
+        days_held=1,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        hold_days=None,
+        disaster_stop_pct=0.10,
+    )
+    assert intent == ExitIntent(
+        reason="disaster_stop", price_policy="disaster_stop"
+    )
+
+
 def test_entry_next_day_open_fills_at_open_policy() -> None:
     intent = decide_entry(
         entry_rule="next_day_open",

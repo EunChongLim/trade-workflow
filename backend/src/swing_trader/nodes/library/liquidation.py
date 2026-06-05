@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pandas as pd
 from pydantic import Field, model_validator
 
@@ -18,6 +20,7 @@ from ..base import (
 )
 from ..errors import NodeContractError
 from ..rule_engine import Bar, decide_exit
+from .scores import _return_volatility
 
 
 class LiquidationParams(ParamsBase):
@@ -30,18 +33,64 @@ class LiquidationParams(ParamsBase):
     hold_days: int | None = Field(
         default=None, ge=1, description="보유 영업일 경과 시 시간 청산 (positions의 days_held 기준)."
     )
+    ma_break_period: int | None = Field(
+        default=None,
+        ge=2,
+        description=(
+            "이동평균 기간(예 20). 종가 < 직전 N일 종가 평균이면 추세 이탈 청산 "
+            "(종가 체결, ADR 0008 슬라이스 5)."
+        ),
+    )
+    disaster_stop_pct: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "재앙 손절 비율(예 0.10=-10%). 갭 등 추세지표 전 큰 손실 방어 최후선 "
+            "(갭-체결, ADR 0008 슬라이스 5)."
+        ),
+    )
+    vol_short_period: int | None = Field(
+        default=None,
+        ge=2,
+        description="단기(현재) 변동성 기간. vol_long_period·vol_exit_ratio와 함께 변동성 이탈 청산.",
+    )
+    vol_long_period: int | None = Field(
+        default=None, ge=2, description="장기(평소) 변동성 기간."
+    )
+    vol_exit_ratio: float | None = Field(
+        default=None,
+        gt=0,
+        description="변동성 이탈 임계. 단기/장기 변동성 비율 ≥ 이 값이면 청산(종가, 평소 N배 급변).",
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "LiquidationParams":
+        vol_on = self.vol_exit_ratio is not None
         if (
             self.stop_loss_pct is None
             and self.take_profit_pct is None
             and self.hold_days is None
+            and self.ma_break_period is None
+            and self.disaster_stop_pct is None
+            and not vol_on
         ):
             raise ValueError(
                 "LiquidationParams: 청산 규칙 최소 1개 "
-                "(stop_loss_pct / take_profit_pct / hold_days)"
+                "(stop_loss_pct / take_profit_pct / hold_days / ma_break_period / "
+                "disaster_stop_pct / vol_exit_ratio)"
             )
+        if vol_on and (
+            self.vol_short_period is None or self.vol_long_period is None
+        ):
+            raise ValueError(
+                "vol_exit_ratio는 vol_short_period·vol_long_period가 필요합니다"
+            )
+        if (
+            self.vol_short_period is not None
+            and self.vol_long_period is not None
+            and self.vol_short_period >= self.vol_long_period
+        ):
+            raise ValueError("vol_short_period must be < vol_long_period")
         return self
 
 
@@ -83,18 +132,33 @@ class LiquidationSignalNode(RegularNode):
             return pd.DataFrame(columns=out_cols)
 
         today = context.now()
+        ma_period = self.params.ma_break_period
+        vol_long = self.params.vol_long_period
+        # 추세 트리거(20MA·변동성)는 과거 종가가 필요 — 없으면 당일 1봉만(후방호환).
+        hist = max(ma_period or 0, vol_long or 0)
+        start = today - timedelta(days=hist * 2 + 14) if hist else today
         out_rows: list[dict] = []
         for _, row in df.iterrows():
-            ohlcv = ds.get_ohlcv([row["ticker"]], today, today)
+            ohlcv = ds.get_ohlcv([row["ticker"]], start, today)
             if len(ohlcv) == 0:
                 continue  # 당일 데이터 없음(정지 등) — 다음 시점 재시도
-            r = ohlcv.iloc[0]
+            ohlcv = ohlcv.sort_values("date")
+            r = ohlcv.iloc[-1]  # 당일 = 최신 바
             bar = Bar(
                 open=float(r["open"]),
                 high=float(r["high"]),
                 low=float(r["low"]),
                 close=float(r["close"]),
             )
+            ma_break_price = None
+            if ma_period is not None and len(ohlcv) >= ma_period:
+                ma_break_price = float(ohlcv["close"].iloc[-ma_period:].mean())
+            vol_ratio = None
+            if self.params.vol_exit_ratio is not None:
+                short_vol = _return_volatility(ohlcv, self.params.vol_short_period)
+                long_vol = _return_volatility(ohlcv, vol_long)
+                if short_vol is not None and long_vol is not None and long_vol > 0:
+                    vol_ratio = short_vol / long_vol
             intent = decide_exit(
                 entry_price=float(row["avg_price"]),
                 bar=bar,
@@ -102,6 +166,10 @@ class LiquidationSignalNode(RegularNode):
                 stop_loss_pct=self.params.stop_loss_pct,
                 take_profit_pct=self.params.take_profit_pct,
                 hold_days=self.params.hold_days,
+                ma_break_price=ma_break_price,
+                vol_ratio=vol_ratio,
+                vol_exit_ratio=self.params.vol_exit_ratio,
+                disaster_stop_pct=self.params.disaster_stop_pct,
             )
             if intent is None:
                 continue
@@ -128,4 +196,6 @@ class LiquidationSignalNode(RegularNode):
             return bar.close
         if policy == "stop":
             return entry_price * (1.0 - self.params.stop_loss_pct)
+        if policy == "disaster_stop":
+            return entry_price * (1.0 - self.params.disaster_stop_pct)
         return entry_price * (1.0 + self.params.take_profit_pct)  # take

@@ -18,12 +18,19 @@ import pandas as pd
 
 EntryRule = Literal["next_day_open", "next_day_close", "limit_price"]
 ExitReason = Literal[
-    "time", "stop_loss", "take_profit", "end_of_data", "account_block"
+    "time",
+    "stop_loss",
+    "take_profit",
+    "end_of_data",
+    "account_block",
+    "ma_break",
+    "volatility_exit",
+    "disaster_stop",
 ]
 # 어댑터가 의도를 체결가로 해석하는 정책 (엔진은 가격을 내지 않는다):
 #  open=바 시가, stop=stop 임계가, take=take 임계가, close=바 종가,
 #  limit=시가·entry_limit_pct로 산출한 지정가
-ExitPricePolicy = Literal["open", "stop", "take", "close"]
+ExitPricePolicy = Literal["open", "stop", "take", "close", "disaster_stop"]
 EntryPricePolicy = Literal["open", "close", "limit"]
 
 
@@ -77,12 +84,22 @@ def decide_exit(
     stop_loss_pct: float | None,
     take_profit_pct: float | None,
     hold_days: int | None,
+    ma_break_price: float | None = None,
+    vol_ratio: float | None = None,
+    vol_exit_ratio: float | None = None,
+    disaster_stop_pct: float | None = None,
 ) -> ExitIntent | None:
     """일봉 1개 기준 청산 *결정*. 체결가는 내지 않는다(어댑터가 정책 해석).
 
-    first-trigger 우선순위(ADR 0001): 갭-down stop → 갭-up take →
-    장중 stop → 장중 take → 시간. 트리거 없으면 ``None``.
+    first-trigger 우선순위(ADR 0001·0008 슬라이스 5): 갭-down stop → 갭-up take →
+    장중 stop → 장중 take → 20일선 이탈(종가) → 시간. 추세 트리거(``ma_break_price``)는
+    종가 기준(추세 판정은 종가 확정 후). 트리거 없으면 ``None``.
     """
+    disaster_price = (
+        entry_price * (1.0 - disaster_stop_pct)
+        if disaster_stop_pct is not None
+        else None
+    )
     stop_price = (
         entry_price * (1.0 - stop_loss_pct) if stop_loss_pct is not None else None
     )
@@ -91,14 +108,27 @@ def decide_exit(
         if take_profit_pct is not None
         else None
     )
+    # 재앙 손절 최우선 (갭-down은 시가, 장중은 임계가) — ADR 0008 슬라이스 5
+    if disaster_price is not None and bar.open <= disaster_price:
+        return ExitIntent("disaster_stop", "open")
     if stop_price is not None and bar.open <= stop_price:
         return ExitIntent("stop_loss", "open")
     if take_price is not None and bar.open >= take_price:
         return ExitIntent("take_profit", "open")
+    if disaster_price is not None and bar.low <= disaster_price:
+        return ExitIntent("disaster_stop", "disaster_stop")
     if stop_price is not None and bar.low <= stop_price:
         return ExitIntent("stop_loss", "stop")
     if take_price is not None and bar.high >= take_price:
         return ExitIntent("take_profit", "take")
+    if (
+        vol_ratio is not None
+        and vol_exit_ratio is not None
+        and vol_ratio >= vol_exit_ratio
+    ):
+        return ExitIntent("volatility_exit", "close")
+    if ma_break_price is not None and bar.close < ma_break_price:
+        return ExitIntent("ma_break", "close")
     if hold_days is not None and days_held >= hold_days:
         return ExitIntent("time", "close")
     return None
