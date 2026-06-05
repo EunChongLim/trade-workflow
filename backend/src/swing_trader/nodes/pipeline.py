@@ -5,6 +5,7 @@ import threading
 from collections import defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
 from typing import Any, Literal
 
@@ -406,10 +407,12 @@ class SubPipelineRunner:
         sub_spec = self._role_sub_specs.get(role)
         if sub_spec is None or not sub_spec.nodes:
             return PipelineResult(node_results={}, terminal_node_ids=[])
-        ctx = ExecutionContext(
-            data_source=self._base_context.data_source,
+        # base_context를 replace — data_source/trade_client/ledger/disclosure_source/
+        # issue_judge 등 모든 주입 채널을 자동 보존(화이트리스트 누락 방지, ADR 0009).
+        # 역할별로 reference_time·watchlist·positions만 덮어쓴다.
+        ctx = replace(
+            self._base_context,
             reference_time=reference_time,
-            cancel_event=self._base_context.cancel_event,
             watchlist=tuple(watchlist) if watchlist is not None else None,
             positions=tuple(positions) if positions is not None else None,
         )

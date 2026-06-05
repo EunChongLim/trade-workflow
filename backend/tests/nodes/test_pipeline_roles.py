@@ -47,3 +47,46 @@ def test_meta_receives_role_separated_subspecs():
 
     assert by_role.get("발굴") == {"005930", "000660", "035420"}
     assert by_role.get("퇴출") == {"068270", "005380"}
+
+
+def test_run_role_at_preserves_injected_adapters():
+    # ROOT CAUSE 회귀 (ADR 0009): 메타노드 sub-pipeline ctx가 base_context의
+    # disclosure_source/issue_judge를 보존하는가. 화이트리스트식 ExecutionContext
+    # 재구성이 새 주입 필드를 누락시켜 issue_score가 백테스트(메타 경유)에서만 터졌다.
+    from datetime import date
+
+    import pandas as pd
+
+    from swing_trader.nodes.base import ExecutionContext
+    from swing_trader.nodes.library.issue import IssueScoreNode
+    from swing_trader.nodes.pipeline import SubPipelineRunner
+
+    register_node(IssueScoreNode)
+
+    class _FakeDisc:
+        def get_disclosures(self, tickers, start, end):
+            return pd.DataFrame(
+                columns=["ticker", "rcept_dt", "report_nm", "rcept_no"]
+            )
+
+    class _FakeJudge:
+        def score(self, ticker, reference_time, disclosures):
+            return 77
+
+    sub_spec = PipelineSpec(
+        nodes=[
+            NodeSpec(id="src", type="dummy_source"),
+            NodeSpec(id="iss", type="issue_score"),
+        ],
+        edges=[EdgeSpec(source="src", target="iss")],
+    )
+    base = ExecutionContext(
+        disclosure_source=_FakeDisc(), issue_judge=_FakeJudge()
+    )
+    runner = SubPipelineRunner({"발굴": sub_spec}, base)
+
+    # 미보존(화이트리스트 버그)이면 issue_score가 RuntimeError로 죽는다.
+    result = runner.run_role_at("발굴", date(2024, 6, 1))
+    rows = result.node_results["iss"]
+    assert rows  # DummySource가 종목을 방출
+    assert all(r["score_issue"] == 77 for r in rows)
