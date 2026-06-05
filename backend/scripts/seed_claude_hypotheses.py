@@ -456,13 +456,15 @@ HYPOTHESES = [
                     id="liq",
                     type="liquidation_signal",
                     params={
-                        # 슬라이스 5 추세 청산 — 고정 익절·타이트 손절 제거(ADR 0008)
-                        "ma_break_period": 20,
+                        # 책 충실 (전황 손익비 p158·손절 3겹, ADR 0008 슬라이스 5):
+                        # 2~5% 익절 빈도 누적('큰 한 방' 아님) + 3~5% 고정 손절②
+                        # + 변동성 이탈①(평소 N배). 계좌 10%③는 엔진. ma_break/disaster는
+                        # 노드 옵션이나 전황엔 미배선(책에 없음 — 20일선은 watchlist 퇴출에).
+                        "stop_loss_pct": 0.03,
+                        "take_profit_pct": 0.05,
                         "vol_short_period": 5,
                         "vol_long_period": 20,
                         "vol_exit_ratio": 2.0,
-                        "disaster_stop_pct": 0.10,
-                        "hold_days": 60,
                     },
                 ),
                 # ── Trade 메타노드 (+ 자본 레이어 + 계좌 차단기) ──
@@ -594,13 +596,15 @@ HYPOTHESES = [
                     id="liq",
                     type="liquidation_signal",
                     params={
-                        # 슬라이스 5 추세 청산 — 고정 익절·타이트 손절 제거(ADR 0008)
-                        "ma_break_period": 20,
+                        # 책 충실 (전황 손익비 p158·손절 3겹, ADR 0008 슬라이스 5):
+                        # 2~5% 익절 빈도 누적('큰 한 방' 아님) + 3~5% 고정 손절②
+                        # + 변동성 이탈①(평소 N배). 계좌 10%③는 엔진. ma_break/disaster는
+                        # 노드 옵션이나 전황엔 미배선(책에 없음 — 20일선은 watchlist 퇴출에).
+                        "stop_loss_pct": 0.03,
+                        "take_profit_pct": 0.05,
                         "vol_short_period": 5,
                         "vol_long_period": 20,
                         "vol_exit_ratio": 2.0,
-                        "disaster_stop_pct": 0.10,
-                        "hold_days": 60,
                     },
                 ),
                 # ── Trade 메타노드 (+ 자본 레이어 + 계좌 차단기) ──
