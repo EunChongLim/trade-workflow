@@ -18,7 +18,7 @@ import pytest
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext
 from swing_trader.nodes.library.trade import TradeNode, TradeParams
-from swing_trader.nodes.sim_adapter import _extract_score_cols
+from swing_trader.nodes.sim_adapter import _compute_diagnostics, _extract_score_cols
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1214,6 +1214,137 @@ def test_empty_discovery_at_visit_yields_no_trade():
     expected_cols = {"ticker", "name", "entry_date", "entry_price", "exit_date",
                      "exit_price", "hold_days", "return_pct", "exit_reason"}
     assert expected_cols.issubset(set(out.columns))
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 진단 계측 (diagnostics) — exit 분포·손익비·분기분해·funnel.
+# 목적: 성과(metrics)와 분리된 별도 nested 컬럼으로, "본전/손실"의 원인을
+# 진입량 병목(발굴/타점/슬롯) vs 진입품질 병목(손익)으로 가른다.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_diagnostics_exit_breakdown_counts_and_avg_return():
+    """exit_reason별 거래 수 + 평균 수익률 — 손절 과다/익절 부족 진단."""
+    trades = [
+        {"exit_reason": "take_profit", "return_pct": 0.05,
+         "entry_date": date(2024, 1, 10), "hold_days": 3},
+        {"exit_reason": "take_profit", "return_pct": 0.03,
+         "entry_date": date(2024, 2, 10), "hold_days": 2},
+        {"exit_reason": "stop_loss", "return_pct": -0.03,
+         "entry_date": date(2024, 3, 10), "hold_days": 1},
+    ]
+    diag = _compute_diagnostics(trades)
+    eb = diag["exit_breakdown"]
+    assert eb["take_profit"]["count"] == 2
+    assert eb["take_profit"]["avg_return"] == pytest.approx(0.04)
+    assert eb["stop_loss"]["count"] == 1
+    assert eb["stop_loss"]["avg_return"] == pytest.approx(-0.03)
+
+
+def test_diagnostics_payoff_separates_wins_and_losses():
+    """손익비 — 익절/손절 건수·평균%, payoff ratio. 책 손익비(2~5% 익절) 검증."""
+    trades = [
+        {"exit_reason": "take_profit", "return_pct": 0.05,
+         "entry_date": date(2024, 1, 10), "hold_days": 3},
+        {"exit_reason": "take_profit", "return_pct": 0.03,
+         "entry_date": date(2024, 2, 10), "hold_days": 2},
+        {"exit_reason": "stop_loss", "return_pct": -0.04,
+         "entry_date": date(2024, 3, 10), "hold_days": 1},
+    ]
+    p = _compute_diagnostics(trades)["payoff"]
+    assert p["win_count"] == 2
+    assert p["loss_count"] == 1
+    assert p["avg_win_pct"] == pytest.approx(0.04)
+    assert p["avg_loss_pct"] == pytest.approx(-0.04)
+    # payoff ratio = avg_win / |avg_loss|
+    assert p["payoff_ratio"] == pytest.approx(1.0)
+
+
+def test_diagnostics_quarter_breakdown_buckets_by_entry_quarter():
+    """분기별 분해 — 진입일 기준 분기 버킷의 거래수·평균수익. 국면 의존성 진단."""
+    trades = [
+        {"exit_reason": "take_profit", "return_pct": 0.05,
+         "entry_date": date(2023, 2, 10), "hold_days": 3},   # 2023Q1
+        {"exit_reason": "stop_loss", "return_pct": -0.03,
+         "entry_date": date(2023, 3, 20), "hold_days": 1},   # 2023Q1
+        {"exit_reason": "take_profit", "return_pct": 0.04,
+         "entry_date": date(2024, 8, 5), "hold_days": 2},    # 2024Q3
+    ]
+    qb = _compute_diagnostics(trades)["quarter_breakdown"]
+    assert qb["2023Q1"]["trade_count"] == 2
+    assert qb["2023Q1"]["avg_return"] == pytest.approx(0.01)  # (0.05−0.03)/2
+    assert qb["2024Q3"]["trade_count"] == 1
+    assert qb["2024Q3"]["avg_return"] == pytest.approx(0.04)
+
+
+def test_diagnostics_attached_to_each_trade_row():
+    """run_meta 결과 각 행에 diagnostics nested 컬럼 부착 (metrics와 동형)."""
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7),
+        date(2025, 1, 8), date(2025, 1, 9),
+    ]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 100.0, 100.0, 100.0],
+        highs=[105.0, 105.0, 105.0, 105.0],
+        lows=[99.0, 99.0, 99.0, 99.0],
+        closes=[100.0, 110.0, 100.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    assert "diagnostics" in out.columns
+    diag = out.iloc[0]["diagnostics"]
+    assert set(diag.keys()) >= {"exit_breakdown", "payoff", "quarter_breakdown"}
+    # 1거래(hold_days=1 시간청산) → exit_breakdown에 time 1건
+    assert diag["exit_breakdown"]["time"]["count"] == 1
+
+
+def test_diagnostics_funnel_counts_discover_timing_and_entry():
+    """funnel — 발굴/타점 통과 연인원·슬롯부족·진입수를 엔진이 누적 (진입량 병목).
+
+    1/5에 A 1종목 발굴 → 타점(미배선=빈통과) 통과 → 1/6 진입 → 1/7 시간청산.
+    발굴 1회 1종목, 타점 통과 1, 진입 1, 슬롯은 안 막힘(max 2).
+    """
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7),
+        date(2025, 1, 8), date(2025, 1, 9),
+    ]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 100.0, 100.0, 100.0],
+        highs=[105.0, 105.0, 105.0, 105.0],
+        lows=[99.0, 99.0, 99.0, 99.0],
+        closes=[100.0, 110.0, 100.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    f = out.iloc[0]["diagnostics"]["funnel"]
+    assert f["discover_passes_total"] == 1
+    assert f["timing_passes_total"] == 1
+    assert f["entry_count"] == 1
+    assert f["slot_blocked_days"] == 0
 
 
 def test_metrics_attached_to_each_trade_row():

@@ -306,6 +306,14 @@ class _BacktestEngine:
         # 후보 풀 (ADR 0008 슬라이스 1). 항목 = ticker/name/register_date/score_*.
         watchlist: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
+        # 진단 funnel 누적기 — 발굴/타점 통과 연인원·슬롯부족·watchlist 크기.
+        # 거래 레코드엔 없는 "진입량 병목" 계측 (성과 metrics와 분리).
+        self._funnel: dict[str, Any] = {
+            "discover_passes_total": 0,
+            "timing_passes_total": 0,
+            "slot_blocked_days": 0,
+            "watchlist_sizes": [],
+        }
 
         book: _CapitalBook | None = None
         if params.initial_capital is not None:
@@ -397,6 +405,8 @@ class _BacktestEngine:
                 bday_index,
                 params,
             )
+            # 하루 처리(발굴·퇴출·타점) 후 잔류 watchlist 크기 — 후보 적체 진단
+            self._funnel["watchlist_sizes"].append(len(watchlist))
 
         # 잔여 포지션 — 마지막 영업일 종가로 강제 청산
         if positions:
@@ -409,7 +419,7 @@ class _BacktestEngine:
                     trades.append(trade)
                     report_partial_trades([_trade_to_partial(trade, "청산")])
 
-        return _build_trades_df(trades, params.max_positions, book)
+        return _build_trades_df(trades, params.max_positions, book, self._funnel)
 
     # ------------------------------------------------------------------
     # 단계별 헬퍼
@@ -516,6 +526,7 @@ class _BacktestEngine:
         if not result.terminal_node_ids:
             return
         rows = result.node_results.get(result.terminal_node_ids[0], [])
+        self._funnel["discover_passes_total"] += len(rows)
         existing = {w["ticker"] for w in watchlist}
         for row in rows:
             ticker = row.get("ticker")
@@ -557,6 +568,8 @@ class _BacktestEngine:
             return
         slots = params.max_positions - len(positions) - len(pending)
         if slots <= 0:
+            # watchlist에 후보가 있는데 슬롯이 없어 진입 못 한 날 — 진입량 병목
+            self._funnel["slot_blocked_days"] += 1
             return
         if sub_runner.has_role("타점"):
             # 타점 역할 sub-pipeline — 현재 watchlist 주입(WatchlistSource가 방출)
@@ -568,6 +581,7 @@ class _BacktestEngine:
             )
         else:
             candidates = list(watchlist)  # 빈통과 — watchlist 전부 타점 통과
+        self._funnel["timing_passes_total"] += len(candidates)
         held_or_queued = {p.ticker for p in positions} | {
             e.ticker for e in pending
         }
@@ -1006,6 +1020,7 @@ def _build_trades_df(
     trades: list[dict[str, Any]],
     max_positions: int,
     book: _CapitalBook | None = None,
+    funnel: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -1036,6 +1051,11 @@ def _build_trades_df(
 
     df["metrics"] = [dict(metrics) for _ in range(len(df))]
     df["equity_curve"] = [list(equity_curve) for _ in range(len(df))]
+
+    diagnostics = _compute_diagnostics(trades)
+    if funnel is not None:
+        diagnostics["funnel"] = _summarize_funnel(funnel, entry_count=len(trades))
+    df["diagnostics"] = [dict(diagnostics) for _ in range(len(df))]
     return df
 
 
@@ -1105,4 +1125,70 @@ def _compute_metrics(
         "trade_count": n,
         "avg_return": mean_r,
         "avg_hold_days": avg_hold,
+    }
+
+
+def _compute_diagnostics(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """거래 레코드 집계 진단 — 성과(``_compute_metrics``)와 분리된 별도 계측.
+
+    "본전/손실"의 원인을 진입품질(손익 분포)로 들여다본다. funnel(진입량)은
+    엔진이 누적해 따로 합친다(거래 레코드엔 발굴/타점 통과량이 없음).
+    """
+    by_reason: dict[str, list[float]] = {}
+    for t in trades:
+        by_reason.setdefault(str(t["exit_reason"]), []).append(
+            float(t["return_pct"])
+        )
+    exit_breakdown = {
+        reason: {"count": len(rets), "avg_return": statistics.mean(rets)}
+        for reason, rets in by_reason.items()
+    }
+
+    returns = [float(t["return_pct"]) for t in trades]
+    wins = [r for r in returns if r > 0]
+    losses = [r for r in returns if r < 0]
+    avg_win = statistics.mean(wins) if wins else 0.0
+    avg_loss = statistics.mean(losses) if losses else 0.0
+    payoff = {
+        "win_count": len(wins),
+        "loss_count": len(losses),
+        "avg_win_pct": avg_win,
+        "avg_loss_pct": avg_loss,
+        # 손익비 = 평균 익절 ÷ |평균 손절|. 손절 0건이면 0.0(미정의 회피).
+        "payoff_ratio": avg_win / abs(avg_loss) if avg_loss != 0 else 0.0,
+    }
+
+    by_quarter: dict[str, list[float]] = {}
+    for t in trades:
+        d = t["entry_date"]
+        quarter = f"{d.year}Q{(d.month - 1) // 3 + 1}"
+        by_quarter.setdefault(quarter, []).append(float(t["return_pct"]))
+    quarter_breakdown = {
+        q: {"trade_count": len(rets), "avg_return": statistics.mean(rets)}
+        for q, rets in sorted(by_quarter.items())
+    }
+
+    return {
+        "exit_breakdown": exit_breakdown,
+        "payoff": payoff,
+        "quarter_breakdown": quarter_breakdown,
+    }
+
+
+def _summarize_funnel(
+    funnel: dict[str, Any], *, entry_count: int
+) -> dict[str, Any]:
+    """엔진이 누적한 raw funnel 카운터를 진단 요약으로 변환.
+
+    discover/timing 통과는 시점 합(연인원), watchlist 크기는 일별 평균/최대,
+    entry_count는 최종 체결 거래 수. "발굴→watchlist→타점→진입" 적체 위치를 본다.
+    """
+    sizes = funnel["watchlist_sizes"]
+    return {
+        "discover_passes_total": funnel["discover_passes_total"],
+        "timing_passes_total": funnel["timing_passes_total"],
+        "slot_blocked_days": funnel["slot_blocked_days"],
+        "watchlist_avg_size": statistics.mean(sizes) if sizes else 0.0,
+        "watchlist_max_size": max(sizes) if sizes else 0,
+        "entry_count": entry_count,
     }
