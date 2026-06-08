@@ -13,6 +13,7 @@ from swing_trader.nodes.base import ExecutionContext, NodeCategory
 from swing_trader.nodes.library.scores import (
     DemandScoreNode,
     MomentumScoreNode,
+    RegimeWeightScoreNode,
     RelativeStrengthScoreNode,
     SizeWeightScoreNode,
     VolatilityRatioScoreNode,
@@ -1110,3 +1111,175 @@ def test_size_weight_params_validation():
         SizeWeightScoreNode.Params(target_volatility=0.02, floor=3.0, cap=2.0)
     with pytest.raises(Exception):
         SizeWeightScoreNode.Params(target_volatility=0.02, period=1)  # period >= 2
+
+
+# ----------------------------- RegimeWeightScoreNode -----------------------------
+
+
+def test_regime_weight_full_in_index_uptrend(reference_time):
+    # 지수 MA 정배열(short>mid>long) + 종가>short MA → 1번 구간 = regime1_weight
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-09", "2026-05-10", "2026-05-11",
+                 "2026-05-12", "2026-05-13", "2026-05-14"],
+                [100, 101, 102, 103, 104, 105],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(
+            index="KOSPI", short=2, mid=3, long=4,
+            regime1_weight=1.0, regime2_weight=0.8, regime3_weight=0.0,
+        )
+    )
+    out = node.run([df_in], ctx)
+
+    assert out["weight_regime"].iloc[0] == pytest.approx(1.0)
+    assert out["weight_regime"].iloc[1] == pytest.approx(1.0)  # 전 종목 동일
+
+
+def test_regime_weight_reduced_above_ma_not_aligned(reference_time):
+    # 종가 > 20MA(short) 이지만 정배열 아님(short<mid<long 역배열) → 2번 = regime2_weight
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-09", "2026-05-10", "2026-05-11",
+                 "2026-05-12", "2026-05-13", "2026-05-14"],
+                [110, 108, 106, 104, 102, 103],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(
+            index="KOSPI", short=2, mid=3, long=4,
+            regime1_weight=1.0, regime2_weight=0.8, regime3_weight=0.0,
+        )
+    )
+    out = node.run([df_in], ctx)
+    assert out["weight_regime"].iloc[0] == pytest.approx(0.8)
+
+
+def test_regime_weight_zero_below_ma20(reference_time):
+    # 종가 < 20MA(short) → 3번 = regime3_weight (게이트 중복 안전망)
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-09", "2026-05-10", "2026-05-11",
+                 "2026-05-12", "2026-05-13", "2026-05-14"],
+                [105, 104, 103, 102, 101, 100],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(
+            index="KOSPI", short=2, mid=3, long=4,
+            regime1_weight=1.0, regime2_weight=0.8, regime3_weight=0.0,
+        )
+    )
+    out = node.run([df_in], ctx)
+    assert out["weight_regime"].iloc[0] == pytest.approx(0.0)
+
+
+def test_regime_weight_nan_for_insufficient_index_data(reference_time):
+    # 지수 데이터가 long 미만 → NaN → 엔진 폴백 1.0(균등)
+    index_ohlcv = {
+        "0001": pd.DataFrame(_index_rows(["2026-05-13", "2026-05-14"], [100, 101]))
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(index="KOSPI", short=2, mid=3, long=4)
+    )
+    out = node.run([df_in], ctx)
+    assert pd.isna(out["weight_regime"].iloc[0])
+
+
+def test_regime_weight_empty_input_yields_empty_column(reference_time):
+    fake = _IndexFakeDataSource(index_ohlcv={})
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    out = RegimeWeightScoreNode(RegimeWeightScoreNode.Params()).run(
+        [pd.DataFrame(columns=["ticker"])], ctx
+    )
+    assert "weight_regime" in out.columns
+    assert len(out) == 0
+
+
+def test_regime_weight_preserves_input_columns(reference_time):
+    # weight_size(발굴 운반)와 공존 — 둘 다 진입까지 운반되어 엔진이 곱한다
+    index_ohlcv = {
+        "0001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-09", "2026-05-10", "2026-05-11",
+                 "2026-05-12", "2026-05-13", "2026-05-14"],
+                [100, 101, 102, 103, 104, 105],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame(
+        [{"ticker": "A", "name": "에이", "score_rel_strength": 0.3, "weight_size": 1.5}]
+    )
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(index="KOSPI", short=2, mid=3, long=4)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out.columns) == {
+        "ticker", "name", "score_rel_strength", "weight_size", "weight_regime"
+    }
+
+
+def test_regime_weight_maps_index_label_to_kis_code(reference_time):
+    index_ohlcv = {
+        "1001": pd.DataFrame(
+            _index_rows(
+                ["2026-05-09", "2026-05-10", "2026-05-11",
+                 "2026-05-12", "2026-05-13", "2026-05-14"],
+                [100, 101, 102, 103, 104, 105],
+            )
+        )
+    }
+    fake = _IndexFakeDataSource(index_ohlcv=index_ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}])
+
+    node = RegimeWeightScoreNode(
+        RegimeWeightScoreNode.Params(index="KOSDAQ", short=2, mid=3, long=4)
+    )
+    node.run([df_in], ctx)
+    assert any(call[0] == "1001" for call in fake.index_calls)
+
+
+def test_regime_weight_raises_when_no_data_source():
+    df_in = pd.DataFrame([{"ticker": "A"}])
+    node = RegimeWeightScoreNode(RegimeWeightScoreNode.Params())
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([df_in], ExecutionContext())
+
+
+def test_regime_weight_metadata():
+    assert RegimeWeightScoreNode.category == NodeCategory.SCORE
+    assert RegimeWeightScoreNode.type_name == "regime_weight_score"
+
+
+def test_regime_weight_params_validation():
+    with pytest.raises(Exception):
+        RegimeWeightScoreNode.Params(short=60, mid=20, long=120)  # short<mid<long 위반
+    with pytest.raises(Exception):
+        RegimeWeightScoreNode.Params(regime1_weight=-0.1)  # ge=0.0

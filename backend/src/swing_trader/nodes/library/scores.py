@@ -510,3 +510,97 @@ class SizeWeightScoreNode(ScoreNode):
 
         out["weight_size"] = out["ticker"].map(weights).astype("float64")
         return out
+
+
+class RegimeWeightScoreParams(ParamsBase):
+    index: Literal["KOSPI", "KOSDAQ"] = Field(
+        default="KOSPI", description="시황 추세를 판정할 기준 지수"
+    )
+    short: int = Field(default=20, ge=2, description="단기 이동평균 (영업일, 20일선)")
+    mid: int = Field(default=60, ge=2, description="중기 이동평균 (영업일)")
+    long: int = Field(default=120, ge=2, description="장기 이동평균 (영업일)")
+    regime1_weight: float = Field(
+        default=1.0,
+        ge=0.0,
+        description="1번 구간(정배열 short>mid>long = 자산증식) 비중 배율",
+    )
+    regime2_weight: float = Field(
+        default=0.8,
+        ge=0.0,
+        description="2번 구간(20일선 위·정배열 아님 = 수익) 비중 배율",
+    )
+    regime3_weight: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="3번 구간(20일선 아래 = 계좌보존) 비중 배율 — 게이트와 중복 안전망",
+    )
+
+    @model_validator(mode="after")
+    def _validate(self) -> "RegimeWeightScoreParams":
+        if not (self.short < self.mid < self.long):
+            raise ValueError(
+                f"Must satisfy short ({self.short}) < mid ({self.mid}) < long ({self.long})"
+            )
+        return self
+
+
+class RegimeWeightScoreNode(ScoreNode):
+    """지수 3구간(전황 시황)에 따른 *시장 와이드* 비중 배율을 산출.
+
+    책 시황: 지수 추세는 "비중과 매수 타점 조정의 기준". 3구간 — 1번(정배열
+    20>60>120 = 자산증식) / 2번(20일선 위 = 수익) / 3번(20일선 아래 = 계좌보존).
+    각 구간 배율을 ``weight_regime`` 컬럼에 *전 종목 동일* 값으로 부여(시장 전체
+    1개 상태) — 엔진이 균등몫에 곱한다(``_weight_multiplier``가 ``weight_size`` 등
+    다른 ``weight_*``와 함께 곱). 배율은 축소 전용(≤1.0)이 전황 정체성 —
+    ``size_weight_score``가 변동성 기반 증폭을 담당하고 시황은 약세 국면 *사전
+    노출 축소*만 맡아 이중 증폭을 피한다.
+
+    MA는 정배열 필터(``moving_average_aligned_filter``)와 동일하게 기준일 포함 직전
+    N일 종가 평균. 판정 우선순위: 종가 < 20MA → 3번 / 20MA>60MA>120MA → 1번 /
+    else → 2번. look-ahead 0(지수 OHLCV 끝날짜=기준일까지만).
+
+    ⚠️ 3번 *진입 OFF* 는 게이트(``market_trend_filter`` direction=above)가 담당한다 —
+    이 노드의 ``regime3_weight``는 게이트와 병용 시 중복 안전망일 뿐, 게이트 없이
+    단독 쓰면 0.0이 ``_weight_multiplier`` 폴백(비양수→1.0)으로 흡수돼 3번 OFF가
+    보장되지 않는다(게이트 병용 전제). 데이터 부족(< long) 시 NaN → 엔진 폴백
+    1.0(균등). DataSource 미주입 시 RuntimeError.
+    """
+
+    type_name = "regime_weight_score"
+    display_name = "시황 구간 배율 (지수 3구간)"
+    Params = RegimeWeightScoreParams
+
+    def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+
+        out = df.copy()
+        if len(df) == 0:
+            out["weight_regime"] = pd.Series(dtype="float64")
+            return out
+
+        today = context.now()
+        lookback_days = self.params.long * 2 + 14
+        start = today - timedelta(days=lookback_days)
+        index_code = _INDEX_CODES[self.params.index]
+        idx = context.data_source.get_index_ohlcv(index_code, start, today)
+
+        out["weight_regime"] = self._regime_weight(idx)
+        return out
+
+    def _regime_weight(self, idx: pd.DataFrame) -> float:
+        """지수 일봉으로 3구간 판정 → 배율. 데이터 부족 시 NaN(엔진 폴백)."""
+        if len(idx) < self.params.long:
+            return float("nan")
+        closes = idx.sort_values("date")["close"].astype("float64")
+        current = float(closes.iloc[-1])
+        ma_short = float(closes.iloc[-self.params.short :].mean())
+        ma_mid = float(closes.iloc[-self.params.mid :].mean())
+        ma_long = float(closes.iloc[-self.params.long :].mean())
+        if current < ma_short:
+            return self.params.regime3_weight
+        if ma_short > ma_mid > ma_long:
+            return self.params.regime1_weight
+        return self.params.regime2_weight
