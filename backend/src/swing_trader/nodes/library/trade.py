@@ -124,6 +124,16 @@ class TradeParams(ParamsBase):
         ge=0,
         description="[백테스트] 증권거래세율(분수). 매도 시에만.",
     )
+    block_readd_same_day: bool = Field(
+        default=False,
+        description=(
+            "[실험/strict 모드] 같은 거래일에 퇴출된 종목의 당일 재등록·매수 금지 "
+            "(당일 재진입 cooldown 정책, 20-A). 기본 False — 백테스트상 이 패턴"
+            "(20선 아래 깊은 눌림 재진입)이 수익원이라 on 시 성과 훼손"
+            "(2023-24 capital +4.1%→-15.7%, MDD -15%→-22%). 순수 전황식에 가까운 "
+            "보수 모드이나 미채택, 실험 옵션으로만 유지(성과 적응형 변형과 분리)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "TradeParams":

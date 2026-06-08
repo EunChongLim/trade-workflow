@@ -149,6 +149,13 @@ class BacktestParams(ParamsBase):
             "기본 0.0020 = 0.20% (2026 코스피·코스닥 기준)."
         ),
     )
+    block_readd_same_day: bool = Field(
+        default=False,
+        description=(
+            "같은 거래일에 퇴출된 종목의 당일 재등록·매수 금지 "
+            "(처리순서 버그 수정 20-A). 기본 False=기존 동작 보존."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "BacktestParams":
@@ -385,13 +392,21 @@ class _BacktestEngine:
             if book is not None:
                 book.record_day(d, positions, ds)
 
-            # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op)
+            # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op).
+            # 20-A: 당일 실제 제거분(evicted_today)을 같은 날 발굴 재등록·타점에서
+            # 배제해 "퇴출→발굴 재등록→매수" 처리순서 충돌을 막는다(block 시).
+            evicted_today: set[str] = set()
             if sub_runner.has_role("퇴출"):
-                self._apply_exit_role(d, sub_runner, watchlist)
+                evicted_today = self._apply_exit_role(d, sub_runner, watchlist)
+            exclude_today: frozenset[str] | set[str] = (
+                evicted_today if params.block_readd_same_day else frozenset()
+            )
 
             # (D) 발굴 → watchlist 등록 (visit_day만)
             if d in visit_set:
-                self._discover_to_watchlist(d, sub_runner, watchlist)
+                self._discover_to_watchlist(
+                    d, sub_runner, watchlist, exclude_today
+                )
 
             # (E) 타점 → pending 진입 예약 (타점 역할 미배선 시 watchlist 전부
             # 타점 통과 = 빈통과; 슬롯 부족분은 watchlist 잔류해 다음 시점 재평가)
@@ -404,6 +419,7 @@ class _BacktestEngine:
                 business_days,
                 bday_index,
                 params,
+                exclude_today,
             )
             # 하루 처리(발굴·퇴출·타점) 후 잔류 watchlist 크기 — 후보 적체 진단
             self._funnel["watchlist_sizes"].append(len(watchlist))
@@ -430,26 +446,31 @@ class _BacktestEngine:
         d: date,
         sub_runner,
         watchlist: list[dict[str, Any]],
-    ) -> None:
+    ) -> set[str]:
         """퇴출 역할 sub-pipeline 통과 종목(추세 이탈)을 watchlist에서 제거.
 
         현재 watchlist를 주입해 실행하고 통과한(=퇴출 대상) ticker를 뺀다. 같은
         추세이탈 노드가 보유분엔 청산으로 적용되나(설계문서 §3.6), 이번 슬라이스는
         청산 역할 미배선(기존 스칼라 유지).
+
+        반환: 이번 호출에서 *실제로 watchlist에서 제거된* ticker 집합
+        (= 퇴출 통과 ∩ 제거 전 watchlist). 20-A evicted_today 산정용(조건 1).
         """
         if not watchlist:
-            return
+            return set()
+        before = {w["ticker"] for w in watchlist}
         result = sub_runner.run_role_at("퇴출", d, watchlist=tuple(watchlist))
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
             if result.terminal_node_ids
             else []
         )
-        exit_tickers = {r["ticker"] for r in rows}
-        if exit_tickers:
+        removed = {r["ticker"] for r in rows} & before  # 실제 제거분만
+        if removed:
             watchlist[:] = [
-                w for w in watchlist if w["ticker"] not in exit_tickers
+                w for w in watchlist if w["ticker"] not in removed
             ]
+        return removed
 
     def _apply_liquidation_role(
         self,
@@ -509,9 +530,11 @@ class _BacktestEngine:
         visit_t: date,
         sub_runner,
         watchlist: list[dict[str, Any]],
+        exclude: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         """발굴 역할 sub-pipeline을 시점 ``visit_t``로 실행해 통과 종목을
         watchlist에 등록한다. 이미 있으면 register_date를 유지(갈래B 이월).
+        ``exclude``: 당일 퇴출돼 같은 날 재등록 금지할 ticker(20-A).
         """
         result = sub_runner.run_role_at("발굴", visit_t)
         # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
@@ -530,8 +553,8 @@ class _BacktestEngine:
         existing = {w["ticker"] for w in watchlist}
         for row in rows:
             ticker = row.get("ticker")
-            if ticker is None or ticker in existing:
-                continue  # 재발굴 — register_date 최초값 유지
+            if ticker is None or ticker in existing or ticker in exclude:
+                continue  # 재발굴 / 당일 퇴출(20-A) — 등록 안 함
             entry = {
                 "ticker": ticker,
                 "name": row.get("name"),
@@ -557,6 +580,7 @@ class _BacktestEngine:
         business_days: list[date],
         bday_index: dict[date, int],
         params: BacktestParams,
+        exclude: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         """watchlist 중 타점 도달 종목을 다음 영업일 진입으로 예약(pending).
 
@@ -582,9 +606,11 @@ class _BacktestEngine:
         else:
             candidates = list(watchlist)  # 빈통과 — watchlist 전부 타점 통과
         self._funnel["timing_passes_total"] += len(candidates)
-        held_or_queued = {p.ticker for p in positions} | {
-            e.ticker for e in pending
-        }
+        held_or_queued = (
+            {p.ticker for p in positions}
+            | {e.ticker for e in pending}
+            | set(exclude)  # 20-A: 당일 퇴출 종목 같은 날 매수 금지(이중 안전)
+        )
         # 선택 결정은 공유 규칙 엔진 (ADR 0005). 다음 영업일·진입은 어댑터.
         selected = list(
             select_entries(
@@ -870,21 +896,26 @@ def _extract_score_cols(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _weight_multiplier(score_cols: dict[str, Any]) -> float:
-    """pending에 운반된 ``weight_size``를 사이징 배율로 해석 (ADR 0008 슬라이스 4).
+    """운반된 모든 ``weight_*`` 배율을 곱해 최종 사이징 배율 (ADR 0008 슬라이스 4·7).
 
-    부재/NaN/비양수면 1.0(균등 폴백) — 배율 노드 미배선이나 변동성 데이터 부족
-    종목이 균등으로 안전하게 환원된다(decide_qty는 유효 배율을 가정).
+    발굴 변동성 배율(``weight_size``)과 타점 시황 구간 배율(``weight_regime``)이
+    함께 곱해진다 — 균등몫에 한 번에 적용. 각 항목이 부재/NaN/비양수면 그 항목만
+    1.0(균등)으로 폴백 — 배율 노드 미배선이나 데이터 부족 종목이 안전하게
+    환원된다(decide_qty는 유효 배율을 가정). 모든 weight_* 부재 시 1.0(균등,
+    후방호환 비트 동일).
     """
-    w = score_cols.get("weight_size")
-    if w is None:
-        return 1.0
-    try:
-        wf = float(w)
-    except (TypeError, ValueError):
-        return 1.0
-    if wf != wf or wf <= 0:  # NaN 또는 비양수
-        return 1.0
-    return wf
+    mult = 1.0
+    for key, raw in score_cols.items():
+        if not key.startswith("weight_"):
+            continue
+        try:
+            wf = float(raw)
+        except (TypeError, ValueError):
+            continue  # 폴백: 이 항목 1.0
+        if wf != wf or wf <= 0:  # NaN 또는 비양수 → 폴백 1.0
+            continue
+        mult *= wf
+    return mult
 
 
 def _lookup_name(ds, ticker: str) -> str | None:

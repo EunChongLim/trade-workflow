@@ -18,6 +18,7 @@ from swing_trader.nodes.library.filters import (
     MovingAverageAlignedFilterNode,
     MovingAverageSlopeFilterNode,
     NDayHighFilterNode,
+    OverheatFilterNode,
     PriceVsMovingAverageFilterNode,
     VolumeSurgeFilterNode,
 )
@@ -100,6 +101,104 @@ def _ohlcv_rows(
 def reference_time():
     """``ExecutionContext.reference_time``으로 명시할 기준일 (테스트 결정성용)."""
     return date(2026, 5, 14)
+
+
+# ----------------------------- OverheatFilterNode -----------------------------
+
+
+def test_overheat_metadata():
+    assert OverheatFilterNode.category == NodeCategory.FILTER
+    assert OverheatFilterNode.type_name == "overheat_filter"
+
+
+def test_overheat_all_off_is_passthrough(reference_time):
+    # 모든 가설 None(기본) → 전부 통과 (no-op, 후방호환)
+    dates = ["2026-05-12", "2026-05-13", "2026-05-14"]
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", dates, [100, 150, 200], [100, 150, 200], [100, 150, 200])
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    out = OverheatFilterNode(OverheatFilterNode.Params()).run(
+        [pd.DataFrame([{"ticker": "A"}])], ctx
+    )
+    assert set(out["ticker"]) == {"A"}
+
+
+def test_overheat_excludes_far_above_mid_ma(reference_time):
+    # 가설 B: 종가가 중기선(mid_period) 대비 max_dev_mid_pct 이상 위 = 과열 → 제외
+    dates = ["2026-05-09", "2026-05-12", "2026-05-13", "2026-05-14"]
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", dates, [100, 100, 100, 150], [100, 100, 100, 150], [100, 100, 100, 150])
+        + _ohlcv_rows("B", dates, [100, 101, 102, 103], [100, 101, 102, 103], [100, 101, 102, 103])
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+    node = OverheatFilterNode(
+        OverheatFilterNode.Params(mid_period=3, max_dev_mid_pct=0.2)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"B"}  # A(이격 28.6%)는 과열 제외
+
+
+def test_overheat_excludes_high_gain(reference_time):
+    # 가설 A: 최근 gain_lookback일 상승률 ≥ max_gain_pct → 제외
+    dates = ["2026-05-08", "2026-05-09", "2026-05-12", "2026-05-13", "2026-05-14"]
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", dates, [90, 100, 100, 100, 140], [90, 100, 100, 100, 140], [90, 100, 100, 100, 140])
+        + _ohlcv_rows("B", dates, [100, 101, 102, 103, 104], [100, 101, 102, 103, 104], [100, 101, 102, 103, 104])
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+    node = OverheatFilterNode(
+        OverheatFilterNode.Params(gain_lookback=3, max_gain_pct=0.3)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"B"}  # A(+40%)는 과열 제외
+
+
+def test_overheat_excludes_far_above_long_ma(reference_time):
+    # 가설 C: 종가가 장기선(long_period) 대비 max_dev_long_pct 이상 위 → 제외
+    dates = ["2026-05-09", "2026-05-12", "2026-05-13", "2026-05-14"]
+    ohlcv = pd.DataFrame(
+        _ohlcv_rows("A", dates, [100, 100, 100, 150], [100, 100, 100, 150], [100, 100, 100, 150])
+        + _ohlcv_rows("B", dates, [100, 101, 102, 103], [100, 101, 102, 103], [100, 101, 102, 103])
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+    node = OverheatFilterNode(
+        OverheatFilterNode.Params(long_period=3, max_dev_long_pct=0.2)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"B"}
+
+
+def test_overheat_excludes_falling_knife(reference_time):
+    # 가설 E: 최근 high_lookback일 고점 대비 (고점−종가)/고점 ≥ max_drop_pct → 제외
+    dates = ["2026-05-09", "2026-05-12", "2026-05-13", "2026-05-14"]
+    ohlcv = pd.DataFrame(
+        # A: 고점 125 후 종가 90으로 급락 (-28%) → 떨어지는 칼날
+        _ohlcv_rows("A", dates, [100, 120, 110, 90], [100, 125, 115, 95], [98, 118, 108, 88])
+        # B: 완만 상승, 고점 대비 거의 안 빠짐
+        + _ohlcv_rows("B", dates, [100, 101, 102, 103], [101, 102, 103, 104], [99, 100, 101, 102])
+    )
+    fake = _FakeDataSource(ohlcv=ohlcv)
+    ctx = ExecutionContext(data_source=fake, reference_time=reference_time)
+    df_in = pd.DataFrame([{"ticker": "A"}, {"ticker": "B"}])
+    node = OverheatFilterNode(
+        OverheatFilterNode.Params(high_lookback=4, max_drop_pct=0.2)
+    )
+    out = node.run([df_in], ctx)
+    assert set(out["ticker"]) == {"B"}  # A(고점대비 -28%)는 떨어지는 칼날 제외
+
+
+def test_overheat_raises_when_no_data_source():
+    node = OverheatFilterNode(OverheatFilterNode.Params(max_gain_pct=0.3))
+    with pytest.raises(RuntimeError, match="DataSource"):
+        node.run([pd.DataFrame([{"ticker": "A"}])], ExecutionContext())
 
 
 def test_box_breakout_metadata():

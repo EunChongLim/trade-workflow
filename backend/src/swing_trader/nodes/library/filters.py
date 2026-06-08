@@ -551,6 +551,100 @@ class PriceVsMovingAverageFilterNode(FilterNode):
         return df[df["ticker"].isin(passed)].copy()
 
 
+class OverheatFilterParams(ParamsBase):
+    # 가설 A — 최근 N일 상승률 과열
+    max_gain_pct: float | None = Field(
+        default=None, description="최근 gain_lookback일 상승률 ≥ 이면 제외 (None=off)"
+    )
+    gain_lookback: int = Field(default=20, ge=2, description="상승률 측정 기간(영업일)")
+    # 가설 B — 중기선(60) 이격 과열
+    max_dev_mid_pct: float | None = Field(
+        default=None, description="(종가/mid_MA − 1) ≥ 이면 제외 (None=off)"
+    )
+    mid_period: int = Field(default=60, ge=2, description="중기 이동평균 기간")
+    # 가설 C — 장기선(120) 이격 과열
+    max_dev_long_pct: float | None = Field(
+        default=None, description="(종가/long_MA − 1) ≥ 이면 제외 (None=off)"
+    )
+    long_period: int = Field(default=120, ge=2, description="장기 이동평균 기간")
+    # 가설 E — 고점 대비 단기 급락(떨어지는 칼날)
+    max_drop_pct: float | None = Field(
+        default=None,
+        description="(고점−종가)/고점 ≥ 이면 제외 — 최근 high_lookback일 고점 (None=off)",
+    )
+    high_lookback: int = Field(default=20, ge=2, description="고점 측정 기간(영업일)")
+
+
+class OverheatFilterNode(FilterNode):
+    """과열/끝물 종목을 제외 (전황 "거래량 동반 급등 후 끝물·고점 추격 금지").
+
+    켜진 가설(None 아님) 중 **하나라도 위반이면 제외**(OR). 모두 None이면 전부
+    통과(no-op) — 필터별 on/off로 개별 백테스트 가능. 기준일 포함 직전 N일 종가로
+    계산(look-ahead 0). 데이터가 기간에 못 미치는 가설은 건너뛴다(보수적 통과).
+
+    - A ``max_gain_pct``: 최근 ``gain_lookback``일 상승률 ≥ → 과열
+    - B ``max_dev_mid_pct``: 종가가 중기선 대비 과이격 → 과열
+    - C ``max_dev_long_pct``: 종가가 장기선 대비 과이격 → 과열
+    - E ``max_drop_pct``: 최근 ``high_lookback``일 고점 대비 급락 → 떨어지는 칼날
+    """
+
+    type_name = "overheat_filter"
+    display_name = "과열/끝물 제외"
+    Params = OverheatFilterParams
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        if context.data_source is None:
+            raise RuntimeError(
+                f"{self.type_name} requires DataSource via ExecutionContext.data_source"
+            )
+        tickers = df["ticker"].tolist()
+        if not tickers:
+            return df.iloc[0:0].copy()
+
+        p = self.params
+        today = context.now()
+        max_lb = max(p.gain_lookback, p.mid_period, p.long_period, p.high_lookback)
+        start = today - timedelta(days=max_lb * 2 + 14)
+        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+
+        passed: list[str] = []
+        for ticker in tickers:
+            group = ohlcv[ohlcv["ticker"] == ticker].sort_values("date")
+            if not self._overheated(group):
+                passed.append(ticker)
+        return df[df["ticker"].isin(passed)].copy()
+
+    def _overheated(self, group: pd.DataFrame) -> bool:
+        """켜진 가설 중 하나라도 과열이면 True(제외). 데이터 부족 가설은 skip."""
+        p = self.params
+        closes = group["close"].astype("float64")
+        if len(closes) == 0:
+            return False
+        cur = float(closes.iloc[-1])
+        if cur <= 0:
+            return False
+
+        if p.max_gain_pct is not None and len(closes) > p.gain_lookback:
+            past = float(closes.iloc[-(p.gain_lookback + 1)])
+            if past > 0 and (cur / past - 1.0) >= p.max_gain_pct:
+                return True
+        if p.max_dev_mid_pct is not None and len(closes) >= p.mid_period:
+            ma = float(closes.iloc[-p.mid_period :].mean())
+            if ma > 0 and (cur / ma - 1.0) >= p.max_dev_mid_pct:
+                return True
+        if p.max_dev_long_pct is not None and len(closes) >= p.long_period:
+            ma = float(closes.iloc[-p.long_period :].mean())
+            if ma > 0 and (cur / ma - 1.0) >= p.max_dev_long_pct:
+                return True
+        if p.max_drop_pct is not None:
+            highs = group["high"].astype("float64")
+            if len(highs) >= p.high_lookback:
+                hi = float(highs.iloc[-p.high_lookback :].max())
+                if hi > 0 and (hi - cur) / hi >= p.max_drop_pct:
+                    return True
+        return False
+
+
 class NDayHighFilterParams(ParamsBase):
     period: int = Field(default=60, ge=2, description="직전 N일 신고가 비교 기간")
     tolerance_pct: float = Field(

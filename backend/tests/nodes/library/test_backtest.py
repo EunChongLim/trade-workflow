@@ -18,7 +18,11 @@ import pytest
 from swing_trader.data_sources import DataSource
 from swing_trader.nodes.base import ExecutionContext
 from swing_trader.nodes.library.trade import TradeNode, TradeParams
-from swing_trader.nodes.sim_adapter import _compute_diagnostics, _extract_score_cols
+from swing_trader.nodes.sim_adapter import (
+    _compute_diagnostics,
+    _extract_score_cols,
+    _weight_multiplier,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -711,6 +715,33 @@ def test_carry_cols_include_weight_for_sizing():
     assert carried == {"score_rel_strength": 0.3, "weight_size": 1.5}
 
 
+def test_weight_multiplier_combines_size_and_regime():
+    """여러 weight_*(발굴 size + 타점 regime)가 곱해져 최종 배율 = size×regime.
+
+    시황 구간 배율(weight_regime)이 변동성 배율(weight_size)과 *곱*해진다 —
+    엔진이 균등몫에 한 번에 적용 (ADR 0008 슬라이스 7).
+    """
+    assert _weight_multiplier(
+        {"weight_size": 1.5, "weight_regime": 0.8}
+    ) == pytest.approx(1.2)
+
+
+def test_weight_multiplier_backward_compat_size_only():
+    """weight_regime 없으면 weight_size만 (후방호환 — 미배선 spec, 비트 동일)."""
+    assert _weight_multiplier({"weight_size": 1.5}) == pytest.approx(1.5)
+    assert _weight_multiplier({}) == pytest.approx(1.0)
+
+
+def test_weight_multiplier_skips_nan_and_nonpositive():
+    """NaN·비양수 weight_*는 1.0 폴백(그 항목만 무시) — 데이터 부족 안전."""
+    assert _weight_multiplier(
+        {"weight_size": 1.5, "weight_regime": float("nan")}
+    ) == pytest.approx(1.5)
+    assert _weight_multiplier(
+        {"weight_size": 2.0, "weight_regime": 0.0}
+    ) == pytest.approx(2.0)
+
+
 def test_size_weight_multiplier_scales_entry_shares():
     """발굴 weight_size가 진입 수량에 배율로 반영 (3:1) — 운반+곱 end-to-end.
 
@@ -983,6 +1014,159 @@ def test_timing_role_injects_watchlist_and_filters_pullback():
 
     rows = result.node_results["trade"]
     assert {r["ticker"] for r in rows} == {"000660"}  # 눌림만 진입
+
+
+def test_timing_ma_survival_blocks_below_ma():
+    """타점에 '종가 > ma(생존)' 필터를 AND로 넣으면, ma 아래로 떨어진 종목은
+    발굴이 재등록해도 진입 차단 — 20일선 생존 필터 + 퇴출/발굴 충돌 무력화
+    (1차 패치 1순위, SK텔레콤 케이스).
+
+    005930=ma 아래(생존 차단), 000660=ma 위+단기선 아래(눌림 진입),
+    035420=단기선 위(눌림 아님). survive 노드를 빼면 005930도 단기선 아래라
+    진입됨(=기존 버그) → survive가 그걸 막는다.
+    """
+    from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
+    from swing_trader.nodes.library.filters import PriceVsMovingAverageFilterNode
+    from swing_trader.nodes.library.sources import WatchlistSourceNode
+    from swing_trader.nodes.registry import clear_registry, register_node
+
+    from .._dummies import DummySource
+
+    bdays = [date(2025, 1, d) for d in (2, 3, 6, 7, 8, 9)]
+
+    def mk(tk, closes):
+        return _make_ohlcv(
+            tk, bdays, closes,
+            [c + 1 for c in closes], [c - 1 for c in closes], closes,
+        )
+
+    # 신호일 = 1/8 (closes[0:5]로 ma 판정), 진입 = 1/9
+    ohlcv = pd.concat(
+        [
+            mk("005930", [120, 114, 108, 102, 96, 96]),    # ma5=108, 종가96<108 → 생존 차단
+            mk("000660", [100, 108, 116, 124, 118, 119]),  # ma5=113.2<118, ma3=119.3>118 → 진입
+            mk("035420", [100, 108, 116, 124, 126, 127]),  # ma3=122<126 → 눌림 아님
+        ],
+        ignore_index=True,
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=bdays,
+        names={"005930": "삼성전자", "000660": "SK하이닉스", "035420": "NAVER"},
+    )
+    clear_registry()
+    for n in (DummySource, WatchlistSourceNode, PriceVsMovingAverageFilterNode, TradeNode):
+        register_node(n)
+    try:
+        spec = PipelineSpec(
+            nodes=[
+                NodeSpec(id="disc", type="dummy_source"),
+                NodeSpec(id="wl", type="watchlist_source"),
+                NodeSpec(
+                    id="survive", type="price_vs_ma_filter",
+                    params={"ma_period": 5, "direction": "above"},
+                ),
+                NodeSpec(
+                    id="pullback", type="price_vs_ma_filter",
+                    params={"ma_period": 3, "direction": "below"},
+                ),
+                NodeSpec(
+                    id="trade", type="trade",
+                    params={
+                        "mode": "백테스트", "start_date": "2025-01-08",
+                        "end_date": "2025-01-08", "max_positions": 3, "hold_days": 5,
+                    },
+                ),
+            ],
+            edges=[
+                EdgeSpec(source="disc", target="trade"),
+                EdgeSpec(source="wl", target="survive"),
+                EdgeSpec(source="survive", target="pullback"),
+                EdgeSpec(source="pullback", target="trade", target_port="타점"),
+            ],
+            reference_time=date(2025, 1, 8),
+        )
+        result = Pipeline(spec).run(
+            ExecutionContext(data_source=ds, reference_time=date(2025, 1, 8))
+        )
+    finally:
+        clear_registry()
+
+    entered = {r["ticker"] for r in result.node_results["trade"]}
+    assert "005930" not in entered  # ma5 아래 = 생존 필터 차단 (핵심)
+    assert "000660" in entered      # ma5 위 + ma3 아래 눌림 = 진입
+    assert "035420" not in entered  # ma3 위 = 눌림 아님
+
+
+def _readd_scenario(block_flag):
+    """당일 퇴출→발굴 재등록→타점 충돌 시나리오. 진입 ticker set 반환 (20-A).
+
+    000660: 1/9(신호) 타점 미충족으로 watchlist 잔류 → 1/10(신호) 퇴출(ma5 below)
+    + 발굴 재등록 + 타점(ma3 below) → 1/13 진입(entry). block_flag로 같은 날
+    재등록/매수 차단 여부를 검증. 005930·035420은 상승이라 타점 미충족(매수 안 됨).
+    """
+    from swing_trader.nodes import EdgeSpec, NodeSpec, Pipeline, PipelineSpec
+    from swing_trader.nodes.library.filters import PriceVsMovingAverageFilterNode
+    from swing_trader.nodes.library.sources import WatchlistSourceNode
+    from swing_trader.nodes.registry import clear_registry, register_node
+
+    from .._dummies import DummySource
+
+    bdays = [date(2025, 1, d) for d in (2, 3, 6, 7, 8, 9, 10, 13)]
+
+    def mk(tk, closes):
+        return _make_ohlcv(tk, bdays, closes,
+                           [c + 1 for c in closes], [c - 1 for c in closes], closes)
+
+    ohlcv = pd.concat([
+        mk("000660", [100, 102, 104, 106, 108, 107, 95, 95]),   # 1/10 급락 → 퇴출+타점
+        mk("005930", [100, 102, 104, 106, 108, 110, 112, 114]),  # 상승 → 타점 미충족
+        mk("035420", [100, 102, 104, 106, 108, 110, 112, 114]),
+    ], ignore_index=True)
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=bdays,
+                         names={"000660": "SK하이닉스", "005930": "삼성전자", "035420": "NAVER"})
+
+    clear_registry()
+    for n in (DummySource, WatchlistSourceNode, PriceVsMovingAverageFilterNode, TradeNode):
+        register_node(n)
+    try:
+        spec = PipelineSpec(
+            nodes=[
+                NodeSpec(id="disc", type="dummy_source"),
+                NodeSpec(id="wl_e", type="watchlist_source"),
+                NodeSpec(id="exit5", type="price_vs_ma_filter",
+                         params={"ma_period": 5, "direction": "below"}),
+                NodeSpec(id="wl_t", type="watchlist_source"),
+                NodeSpec(id="time3", type="price_vs_ma_filter",
+                         params={"ma_period": 3, "direction": "below"}),
+                NodeSpec(id="trade", type="trade", params={
+                    "mode": "백테스트", "start_date": "2025-01-09", "end_date": "2025-01-13",
+                    "max_positions": 3, "hold_days": 5, "block_readd_same_day": block_flag}),
+            ],
+            edges=[
+                EdgeSpec(source="disc", target="trade"),
+                EdgeSpec(source="wl_e", target="exit5"),
+                EdgeSpec(source="exit5", target="trade", target_port="퇴출"),
+                EdgeSpec(source="wl_t", target="time3"),
+                EdgeSpec(source="time3", target="trade", target_port="타점"),
+            ],
+            reference_time=date(2025, 1, 13),
+        )
+        res = Pipeline(spec).run(
+            ExecutionContext(data_source=ds, reference_time=date(2025, 1, 13))
+        )
+    finally:
+        clear_registry()
+    return {r["ticker"] for r in res.node_results["trade"]}
+
+
+def test_block_readd_same_day_prevents_rebuy():
+    # 20-A on: 당일 퇴출 종목이 발굴 재등록돼도 같은 날 매수 안 됨 (처리순서 버그 차단)
+    assert "000660" not in _readd_scenario(True)
+
+
+def test_block_readd_off_matches_buggy_baseline():
+    # 20-A off(기본): 기존 동작 — 당일 재등록→매수 발생 (baseline 보존 regression)
+    assert "000660" in _readd_scenario(False)
 
 
 def test_exit_role_removes_from_watchlist():
