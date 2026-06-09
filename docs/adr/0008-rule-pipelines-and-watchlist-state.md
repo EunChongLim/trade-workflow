@@ -155,3 +155,32 @@ ADR 0003은 "진입/청산 규칙을 실행 노드 파라미터로 통합"하고
 | 20선 아래 매수 허용 | 책 원칙과 충돌 가능 | 수익원이나 성과 변형 | **Adaptive 전황식**(성과 기반) |
 
 근거: 핸드오프 [docs/handoffs/2026-06-09-entry-quality-patch.md](../handoffs/2026-06-09-entry-quality-patch.md) + 산출물 `.scratch/regime-diagnosis/{run_20de,run_avc}.py`(커밋 a0e516f). 다음(슬8): A35 정식 배선(`overheat_filter` `enabled`/`lookback_days`/`max_return_pct` 분리, 기본 A35, A30 옵션, TDD) → 섹터 제한(리스크관리 가설) 조합.
+
+## 구현 결정 — 슬라이스 8: A35 정식 배선 + 섹터 cap 폐기 (2026-06-09, TDD·백테스트)
+
+슬7 "다음" 실행. (1) A35를 도구에 정식 배선, (2) 섹터 제한(리스크관리 가설)을 측정해 기각.
+
+1. **A35 정식 배선 (커밋 ea3bb0d).** `overheat_filter`를 A 전용으로 재작성 —
+   `enabled`/`lookback_days`/`max_return_pct` 인터페이스(폐기 B/C/E 제거, TDD 730 passed·
+   ruff clean). 시드 `jeonhwang-watchlist-sizing-v1`·`jeonhwang-6layer-v1` 타점에
+   `trend_t → overheat(A35, enabled) → pullback` 배선 + 손절 0.03→0.05 정정(슬6 그리드
+   최적·검증 기준값, 운영 고정 아님). 보수 `jeonhwang-watchlist-sizing-a30-v1`(overheat 30)
+   추가 — sizing-v1 spec 복제 후 overheat만 패치(DRY, 단일 출처). 재현 검증:
+   baseline/A35/A30이 측정값(135/+3.61%, 124/+11.28%, 123/+8.04%)을 trades·capital·MDD까지
+   완벽 재현(`run_verify_seed.py`). enabled=False = baseline.
+
+2. **섹터 cap(타점 후보 분산) 폐기.** 타점 후보를 섹터당 N종목으로 제한하는 리스크관리
+   가설(2-가 임시 필터, 엔진 미수정). cap1/2/3 grid(A35 위, 섹터 내 선택=기존
+   score_rel_strength·새 점수 없음):
+   - cap1(섹터당 1): capital **+11.28%→+0.60%**(폭락), MDD −9.50→−11.21 악화, 차단 33건
+     평균 +0.42%(수익거래 차단)·missed 18.
+   - cap2(2): +8.62%(소폭 훼손), MDD·승률 거의 동일.
+   - cap3(3): A35 동일(max_positions=3 → control 검증, 로직 정상 입증).
+   - **섹터 집중 HHI 미감소**(A35 0.124 → cap1 0.127): 후보 cap은 보유 집중을 못 바꾼다
+     (어차피 다른 섹터로 max_positions 충원) = 리스크관리 목적 미달성.
+   - → 책 **"좋은 섹터 집중"**(발굴 sector_trend/momentum ⑤④는 정합·유효) 원칙 데이터
+     재확인. 섹터 cap은 리스크 못 줄이고 집중 수익만 잃음 → **폐기**(리스크관리 옵션으로도
+     채택 안 함). 엔진 보유 cap(2-나)도 분산 자체가 수익 훼손이라 미진행.
+
+근거: 핸드오프 동일 + 산출물 `.scratch/regime-diagnosis/{run_verify_seed,run_sector_cap}.py`.
+**진입품질 확정 = A35(Adaptive 전황식) 단독.** 다음: 실테스트 4역할화 등(설계 §3.3) 또는 사용자 지정.
