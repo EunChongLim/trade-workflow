@@ -5,6 +5,8 @@
 
 ## 현재 상태 (한 줄)
 
+> ✅ **2026-06-09 2차 완료** — ADR 0008 슬라이스 7 · 커밋 a0e516f. 20-D/E 측정 결과 **20선 막기(Strict 20-B · Adaptive 20-D/E) 전부 폐기**(차단평균손익 양수=수익원 차단), **A35 1차 채택후보 / A30 보수**(다축 확정검증 견고, MDD −15%→−9%). 전략명 = **Adaptive 전황식**(A는 책 정합이나 20선 아래 허용이 책과 충돌 가능). 산출물 `.scratch/regime-diagnosis/{run_20de,run_avc}.py`. **다음 = B: A35 정식 배선(`overheat_filter` enabled/lookback_days/max_return_pct 분리, 기본 A35·A30 옵션, TDD) → 섹터 조합(리스크관리 가설).** 아래는 1차(20-D/E 미구현 시점) 히스토리.
+
 backend **731 passed · ruff clean**. **모든 변경 미커밋**. 다음 작업인 **20-D/E 노드(`RelaxedMa20SurviveFilterNode`)는 미구현**(도구 호출 형식 오류로 중단됨 — 재구현 필요).
 
 ## 진행 경과 (확정)
