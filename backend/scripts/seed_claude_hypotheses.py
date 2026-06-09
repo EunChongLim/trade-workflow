@@ -423,11 +423,15 @@ HYPOTHESES = [
                     id="size_weight", type="size_weight_score",
                     params={"target_volatility": 0.02, "floor": 0.5, "cap": 2.0, "period": 20},
                 ),
-                # ── 타점: 시황 게이트 + watchlist 단기선 되돌림 + 변동성 수축 ──
+                # ── 타점: 시황 게이트 + 과열제외(A35) + watchlist 단기선 되돌림 + 변동성 수축 ──
                 NodeSpec(id="wl_t", type="watchlist_source"),
                 NodeSpec(
                     id="trend_t", type="market_trend_filter",
                     params={"index": "KOSPI", "ma_period": 20, "direction": "above"},
+                ),
+                NodeSpec(
+                    id="overheat", type="overheat_filter",
+                    params={"enabled": True, "lookback_days": 20, "max_return_pct": 35.0},
                 ),
                 NodeSpec(
                     id="pullback", type="price_vs_ma_filter",
@@ -460,7 +464,8 @@ HYPOTHESES = [
                         # 2~5% 익절 빈도 누적('큰 한 방' 아님) + 3~5% 고정 손절②
                         # + 변동성 이탈①(평소 N배). 계좌 10%③는 엔진. ma_break/disaster는
                         # 노드 옵션이나 전황엔 미배선(책에 없음 — 20일선은 watchlist 퇴출에).
-                        "stop_loss_pct": 0.03,
+                        # 손절 0.05 = 슬6 그리드 최적·슬7 검증 기준값(운영 고정 아님).
+                        "stop_loss_pct": 0.05,
                         "take_profit_pct": 0.05,
                         "vol_short_period": 5,
                         "vol_long_period": 20,
@@ -477,7 +482,7 @@ HYPOTHESES = [
                         "max_positions": 3,
                         "entry_rule": "next_day_open",
                         "hold_days": 10,
-                        "stop_loss_pct": 0.03,
+                        "stop_loss_pct": 0.05,
                         "take_profit_pct": 0.05,
                         "sort_by_column": "score_rel_strength",
                         "initial_capital": 10_000_000,
@@ -496,9 +501,10 @@ HYPOTHESES = [
                 EdgeSpec(source="sector", target="sector_mom"),
                 EdgeSpec(source="sector_mom", target="size_weight"),
                 EdgeSpec(source="size_weight", target="trade"),  # 발굴 포트
-                # 타점
+                # 타점 (시황 → 과열제외 A35 → 눌림 → 변동성수축)
                 EdgeSpec(source="wl_t", target="trend_t"),
-                EdgeSpec(source="trend_t", target="pullback"),
+                EdgeSpec(source="trend_t", target="overheat"),
+                EdgeSpec(source="overheat", target="pullback"),
                 EdgeSpec(source="pullback", target="vr_t"),
                 EdgeSpec(source="vr_t", target="vr_cut_t"),
                 EdgeSpec(source="vr_cut_t", target="trade", target_port="타점"),
@@ -563,11 +569,15 @@ HYPOTHESES = [
                     id="size_weight", type="size_weight_score",
                     params={"target_volatility": 0.02, "floor": 0.5, "cap": 2.0, "period": 20},
                 ),
-                # ── 타점: 시황 게이트 + watchlist 단기선 되돌림 + 변동성 수축 ──
+                # ── 타점: 시황 게이트 + 과열제외(A35) + watchlist 단기선 되돌림 + 변동성 수축 ──
                 NodeSpec(id="wl_t", type="watchlist_source"),
                 NodeSpec(
                     id="trend_t", type="market_trend_filter",
                     params={"index": "KOSPI", "ma_period": 20, "direction": "above"},
+                ),
+                NodeSpec(
+                    id="overheat", type="overheat_filter",
+                    params={"enabled": True, "lookback_days": 20, "max_return_pct": 35.0},
                 ),
                 NodeSpec(
                     id="pullback", type="price_vs_ma_filter",
@@ -600,7 +610,8 @@ HYPOTHESES = [
                         # 2~5% 익절 빈도 누적('큰 한 방' 아님) + 3~5% 고정 손절②
                         # + 변동성 이탈①(평소 N배). 계좌 10%③는 엔진. ma_break/disaster는
                         # 노드 옵션이나 전황엔 미배선(책에 없음 — 20일선은 watchlist 퇴출에).
-                        "stop_loss_pct": 0.03,
+                        # 손절 0.05 = 슬6 그리드 최적·슬7 검증 기준값(운영 고정 아님).
+                        "stop_loss_pct": 0.05,
                         "take_profit_pct": 0.05,
                         "vol_short_period": 5,
                         "vol_long_period": 20,
@@ -617,7 +628,7 @@ HYPOTHESES = [
                         "max_positions": 3,
                         "entry_rule": "next_day_open",
                         "hold_days": 10,
-                        "stop_loss_pct": 0.03,
+                        "stop_loss_pct": 0.05,
                         "take_profit_pct": 0.05,
                         "sort_by_column": "score_rel_strength",
                         "initial_capital": 10_000_000,
@@ -638,9 +649,10 @@ HYPOTHESES = [
                 EdgeSpec(source="issue", target="issue_cut"),
                 EdgeSpec(source="issue_cut", target="size_weight"),
                 EdgeSpec(source="size_weight", target="trade"),  # 발굴 포트
-                # 타점
+                # 타점 (시황 → 과열제외 A35 → 눌림 → 변동성수축)
                 EdgeSpec(source="wl_t", target="trend_t"),
-                EdgeSpec(source="trend_t", target="pullback"),
+                EdgeSpec(source="trend_t", target="overheat"),
+                EdgeSpec(source="overheat", target="pullback"),
                 EdgeSpec(source="pullback", target="vr_t"),
                 EdgeSpec(source="vr_t", target="vr_cut_t"),
                 EdgeSpec(source="vr_cut_t", target="trade", target_port="타점"),
@@ -799,7 +811,35 @@ HYPOTHESES = [
             ],
         ),
     },
+    {
+        "name": "jeonhwang-watchlist-sizing-a30-v1",
+        "label": "전황 watchlist 4역할 + 비중 + 과열제외 A30 (보수)",
+        "description": (
+            "jeonhwang-watchlist-sizing-v1(기본 A35)의 **보수 변종** — 타점 과열제외 "
+            "overheat_filter의 max_return_pct를 35→30으로 낮춰 더 많이 차단(ADR 0008 슬7). "
+            "A30: capital +8.04%·MDD −9.04%(2023–24 백테스트 가설), A35보다 보수적이며 "
+            "고려아연류 극단 끝물도 차단. 35·30 모두 책 직접 수치 아닌 검증값. 나머지 노드는 "
+            "sizing-v1과 동일(발굴/타점/퇴출/청산·비중·자본레이어·손절5%). spec은 sizing-v1을 "
+            "복제 후 overheat만 패치 — 중복 없이 단일 출처 유지."
+        ),
+        "spec_factory": lambda: _patch_overheat_pct(
+            _factory_by_name("jeonhwang-watchlist-sizing-v1")(), 30.0
+        ),
+    },
 ]
+
+
+def _factory_by_name(name: str):
+    """HYPOTHESES에서 이름으로 spec_factory를 찾는다 (변종이 원본 spec을 재사용)."""
+    return next(h["spec_factory"] for h in HYPOTHESES if h["name"] == name)
+
+
+def _patch_overheat_pct(spec, pct: float):
+    """spec 내 overheat 노드의 max_return_pct만 교체 (A35→A30 등 보수 변종용)."""
+    for node in spec.nodes:
+        if node.id == "overheat":
+            node.params = {**node.params, "max_return_pct": pct}
+    return spec
 
 
 def main() -> None:
