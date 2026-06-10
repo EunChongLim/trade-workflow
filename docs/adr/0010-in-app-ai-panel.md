@@ -10,7 +10,7 @@
 
 `claude-agent-sdk`(Python)를 에이전트 엔진으로 채택한다. 멀티턴 세션·커스텀 도구·스트리밍을 정식 지원하며, `claude -p` subprocess 방식(ADR 0009)과 마찬가지로 **Claude Code OAuth 재사용 — API 키 비용 0원**.
 
-API 키 차단 구현이 중요하다. SDK는 `ANTHROPIC_API_KEY`를 환경 변수에서 자동 탐지하므로, `sdk_env_var=` 옵션으로 덮어씌우는 방식은 **SDK의 병합 의미론(옵션이 env에 병합됨)** 탓에 무효다. 실제 차단은 `os.environ.pop("ANTHROPIC_API_KEY", None)`으로 프로세스 환경에서 선행 제거한다(과금 강제 차단).
+API 키 차단 구현이 중요하다. SDK는 `ANTHROPIC_API_KEY`를 환경 변수에서 자동 탐지하므로, `ClaudeAgentOptions(env=...)`로 키를 뺀 사본을 넘기는 방식은 **SDK의 병합 의미론(`os.environ` 위에 options.env를 덮어쓸 뿐 키 부재는 삭제가 아님)** 탓에 무효다. 실제 차단은 `os.environ.pop("ANTHROPIC_API_KEY", None)`으로 프로세스 환경에서 선행 제거한다(과금 강제 차단).
 
 구현: `backend/src/swing_trader/chat/agent.py`, 어댑터 Protocol로 fake 격리(ADR 0009 패턴, `chat/session.py`에 주입).
 
@@ -34,7 +34,7 @@ AI는 아래 6개 도구로만 세상을 만진다:
 
 라이브 검증: 실제 에이전트 세션에서 Bash 호출 시도 → 거절 확인.
 
-`run_backtest`(백테스트 실행)는 1차 제외 — 실행은 사용자 몫(주인공 원칙). 대신 `RunHistory`(`chat/run_history.py`)가 최근 5회 결과를 보관(행 50개 절단·curve 컬럼 strip)하고 `read_backtest_result`가 pull한다.
+`run_backtest`(백테스트 실행)는 1차 제외 — 실행은 사용자 몫(주인공 원칙). 대신 `RunHistory`(`swing_trader/run_history.py`)가 최근 5회 결과를 보관(행 50개 절단·curve 컬럼 strip)하고 `read_backtest_result`가 pull한다.
 
 ### ③ ADR 0007 개정: 앱 내 AI 한정 직접 수정
 
