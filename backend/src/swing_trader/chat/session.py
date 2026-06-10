@@ -67,15 +67,26 @@ class ChatSessionManager:
         if not self._log_path.exists():
             return []
         lines = self._log_path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines[-limit:]]
+        result = []
+        for line in lines[-limit:]:
+            try:
+                result.append(json.loads(line))
+            except (json.JSONDecodeError, ValueError):
+                pass  # 손상 라인은 store.py _read 관용 패턴으로 skip
+        return result
 
     async def reset(self) -> None:
-        await self._adapter.reset()
-        if self._log_path.exists():
-            archive = self._log_dir / "archive"
-            archive.mkdir(parents=True, exist_ok=True)
-            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-            self._log_path.rename(archive / f"messages-{ts}.jsonl")
+        """현재 세션을 아카이브하고 어댑터를 초기화한다.
+
+        진행 중 턴이 끝날 때까지 대기 — lock으로 직렬화하여 고아 로그 방지.
+        """
+        async with self._lock:
+            await self._adapter.reset()
+            if self._log_path.exists():
+                archive = self._log_dir / "archive"
+                archive.mkdir(parents=True, exist_ok=True)
+                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+                self._log_path.rename(archive / f"messages-{ts}.jsonl")
 
     def _append(self, entry: dict) -> None:
         self._log_dir.mkdir(parents=True, exist_ok=True)
