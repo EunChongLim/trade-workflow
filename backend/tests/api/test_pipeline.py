@@ -428,6 +428,28 @@ def test_ws_run_records_into_run_history(client, ws_backtest_data_source):
     history = client.app.state.run_history
     assert history.latest(0) is not None
     assert history.latest(0).trade_summaries[0]["node_id"] == "bt"
+    # metrics 실계약: sim_adapter가 거래 행에 metrics 컬럼을 넣는다는 계약 고정.
+    # 이 spec(단일 종목, hold_days=2)은 발굴→진입→청산 1건을 만들므로
+    # metrics는 비어있지 않은 dict(total_return, win_rate 등 포함)여야 한다.
+    summary = history.latest(0).trade_summaries[0]
+    assert "metrics" in summary
+    assert isinstance(summary["metrics"], dict) and len(summary["metrics"]) > 0
+
+
+def test_failed_run_not_recorded_in_run_history(client):
+    """검증 실패(unknown node type) 실행은 RunHistory에 기록되지 않는다."""
+    # 직전 성공 실행 기록 수를 먼저 고정
+    history = client.app.state.run_history
+    before_count = sum(1 for i in range(10) if history.latest(i) is not None)
+
+    # 존재하지 않는 노드 타입 → PipelineValidationError → 400
+    payload = {"nodes": [{"id": "n1", "type": "nonexistent_node_type_xyz"}], "edges": []}
+    res = client.post("/pipeline/run", json=payload)
+    assert res.status_code == 400
+
+    # 기록 수가 늘지 않아야 한다
+    after_count = sum(1 for i in range(10) if history.latest(i) is not None)
+    assert after_count == before_count
 
 
 def test_issue_score_threads_disclosure_and_judge_through_http_di(client):
