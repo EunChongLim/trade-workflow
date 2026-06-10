@@ -45,6 +45,11 @@ export function ChatPanel({
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const closedManuallyRef = useRef(false);
+  // callbackRef — 마운트 1회 소켓 핸들러가 최신 prop을 항상 참조하도록
+  const onWorkspaceWrittenRef = useRef(onWorkspaceWritten);
+  useEffect(() => {
+    onWorkspaceWrittenRef.current = onWorkspaceWritten;
+  });
 
   // 히스토리 복원 + WS 연결
   useEffect(() => {
@@ -73,7 +78,6 @@ export function ChatPanel({
       socketRef.current?.close();
       socketRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 메시지 추가 시 자동 스크롤
@@ -91,7 +95,7 @@ export function ChatPanel({
           const action = event.action;
           setMessages((prev) => attachAction(prev, action));
           if (action.kind === "workspace_written" && action.namespace && action.name) {
-            onWorkspaceWritten(action.namespace, action.name);
+            onWorkspaceWrittenRef.current(action.namespace, action.name);
           }
         } else if (event.type === "done") {
           setBusy(false);
@@ -108,9 +112,10 @@ export function ChatPanel({
         }
       },
       () => {
-        // onClose
+        // onClose — 스트리밍 중 연결 끊겨도 입력 복구
         if (!closedManuallyRef.current) {
           setConnected(false);
+          setBusy(false);
         }
       },
     );
@@ -120,7 +125,7 @@ export function ChatPanel({
 
   function handleSend(text: string): void {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || !connected) return;
     setMessages((prev) => [
       ...prev,
       { role: "user", text: trimmed, actions: [] },
@@ -268,7 +273,7 @@ function appendAssistantText(
 ): ChatMessage[] {
   const last = prev[prev.length - 1];
   if (last?.role === "assistant") {
-    const updated = { ...last, text: last.text + text };
+    const updated = { ...last, text: last.text ? last.text + "\n" + text : text };
     return [...prev.slice(0, -1), updated];
   }
   return [...prev, { role: "assistant", text, actions: [] }];

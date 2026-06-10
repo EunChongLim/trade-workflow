@@ -581,6 +581,7 @@ export default function App() {
         setEdges(newEdges);
         setRunResult(null);
         setNodeStatus({});
+        setAiModifiedBadge(false); // 토스트 [다시 로드]·자동 리로드·배지 [새로고침] 모든 경로 정리
       } catch (e) {
         setRunError(`외부 갱신 재로드 실패: ${(e as Error).message}`);
       }
