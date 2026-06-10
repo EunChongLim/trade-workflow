@@ -71,8 +71,8 @@ class ChatSessionManager:
         for line in lines[-limit:]:
             try:
                 result.append(json.loads(line))
-            except (json.JSONDecodeError, ValueError):
-                pass  # 손상 라인은 store.py _read 관용 패턴으로 skip
+            except ValueError:
+                pass  # 손상 라인은 store.py _read 관용 패턴으로 skip (JSONDecodeError ⊂ ValueError)
         return result
 
     async def reset(self) -> None:

@@ -28,7 +28,7 @@ ALLOWED_NAMESPACES = frozenset({"user", "claude"})
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 
-def _validate_namespace(namespace: str) -> None:
+def validate_namespace(namespace: str) -> None:
     if namespace not in ALLOWED_NAMESPACES:
         raise HTTPException(
             status_code=422,
@@ -39,7 +39,7 @@ def _validate_namespace(namespace: str) -> None:
         )
 
 
-def _validate_name(name: str) -> None:
+def validate_name(name: str) -> None:
     if not NAME_PATTERN.fullmatch(name):
         raise HTTPException(
             status_code=422,
@@ -60,8 +60,8 @@ def put_workspace(
     body: WorkspaceUpsert,
     store: WorkspaceStore = Depends(get_workspaces),
 ) -> Workspace:
-    _validate_namespace(namespace)
-    _validate_name(name)
+    validate_namespace(namespace)
+    validate_name(name)
     return store.put(
         namespace,
         name,
@@ -76,7 +76,7 @@ def list_workspaces(
     prefix: str,
     store: WorkspaceStore = Depends(get_workspaces),
 ) -> list[WorkspaceMeta]:
-    _validate_namespace(prefix)
+    validate_namespace(prefix)
     return store.list(prefix)
 
 
@@ -86,8 +86,8 @@ def get_workspace(
     name: str,
     store: WorkspaceStore = Depends(get_workspaces),
 ) -> Workspace:
-    _validate_namespace(namespace)
-    _validate_name(name)
+    validate_namespace(namespace)
+    validate_name(name)
     ws = store.get(namespace, name)
     if ws is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
@@ -100,8 +100,8 @@ def delete_workspace(
     name: str,
     store: WorkspaceStore = Depends(get_workspaces),
 ) -> Response:
-    _validate_namespace(namespace)
-    _validate_name(name)
+    validate_namespace(namespace)
+    validate_name(name)
     if not store.delete(namespace, name):
         raise HTTPException(status_code=404, detail="Workspace not found")
     return Response(status_code=204)
