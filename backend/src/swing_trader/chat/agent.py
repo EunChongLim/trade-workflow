@@ -1,9 +1,13 @@
 """ClaudeAgentAdapter — Claude Agent SDK 기반 멀티턴 에이전트 (ADR 0010).
 
 ClaudeIssueJudge(ADR 0009)와 동일한 Claude Code OAuth를 SDK 경유로 재사용 —
-API 키 비용 0원(ANTHROPIC_API_KEY를 env 사본에서 제거해 OAuth를 강제한다).
-도구 6개는 in-process MCP 서버로 노출. 도구 실행의 행동 이벤트(on_action)는
-ChatToolService 콜백 → _pending_actions 큐 → 이벤트 스트림으로 인터리브.
+API 키 비용 0원. SDK env 옵션은 병합(process_env = {**os.environ, **options.env})
+이라 env 사본 조작으로는 OAuth 강제 불가 — 프로세스 환경에서 직접 제거한다
+(이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth).
+도구 6개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
+tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 6개만 가용.
+도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
+_pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
 ## 멀티턴 방식 — resume 파라미터 사용
 
@@ -16,15 +20,25 @@ SDK가 `resume` 파라미터를 공식 지원하므로 이를 채택한다:
 
 ## OAuth 강제 — API 키 비용 0원
 
-ClaudeAgentOptions(env=...)에 현재 환경변수에서 ANTHROPIC_API_KEY를 제거한
-사본을 전달한다. 빈 문자열도 키로 인식될 수 있으므로 dict에서 완전 삭제.
-이렇게 하면 SDK는 Claude Code OAuth를 자동 재사용한다.
+SDK transport는 `process_env = {**os.environ, **options.env}` 병합을 사용하므로
+options.env 사본에서 키를 제거해도 os.environ의 ANTHROPIC_API_KEY가 그대로 전달된다.
+따라서 __init__에서 os.environ.pop("ANTHROPIC_API_KEY", None)으로 프로세스 환경
+자체에서 제거한다. 이 백엔드는 해당 키를 쓰는 코드가 없으므로 부작용 없음.
+
+## 내장 도구 차단 — '도구 6개뿐' 가드의 실체
+
+SDK에서 allowed_tools는 자동 승인 목록이지 가용 도구 제한이 아니다.
+내장 Bash/Read/Write/Edit 등을 비활성화하려면 tools=[] 옵션이 필요하다.
+strict_mcp_config=True는 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것을 차단.
+결과: MCP 6개(mcp__st__*)만 가용.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -43,6 +57,8 @@ from claude_agent_sdk import (
 from .events import ChatEvent
 from .system_prompt import build_system_prompt
 from .tools import TOOL_NAMES, ChatToolService
+
+logger = logging.getLogger(__name__)
 
 _TURN_TIMEOUT_SEC = 600  # 턴 hang 시 세션 lock 영구 점유 방지 (T9 리뷰 이관)
 _MCP_SERVER_ALIAS = "st"  # mcp__st__{tool_name}
@@ -67,21 +83,11 @@ def _error_result(e: Exception) -> dict:
     }
 
 
-def _env_without_api_key() -> dict[str, str]:
-    """현재 환경변수에서 ANTHROPIC_API_KEY를 제거한 사본을 반환한다.
-
-    키 0원 = OAuth 강제: ANTHROPIC_API_KEY가 있으면 SDK가 키 우선 사용해
-    과금 발생. 키를 완전 제거(빈 문자열도 키 취급될 수 있으므로 del 방식).
-    """
-    env = dict(os.environ)
-    env.pop("ANTHROPIC_API_KEY", None)
-    return env
-
-
 class ClaudeAgentAdapter:
     """Claude Agent SDK를 감싸는 어댑터 — AgentAdapter Protocol 구현.
 
     키 0원 = OAuth 강제. in-process MCP 서버 6개 도구. 턴 타임아웃 600초.
+    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 6개만 가용.
     """
 
     def __init__(
@@ -93,10 +99,15 @@ class ClaudeAgentAdapter:
     ) -> None:
         self._tools = tools
         self._model = model
-        self._state_dir = Path(state_dir)
+        # resume 세션 키가 cwd에 묶이므로 절대화
+        self._state_dir = Path(state_dir).resolve()
         self._state_dir.mkdir(parents=True, exist_ok=True)
         self._session_path = self._state_dir / _SESSION_FILE
         self._pending_actions: list[dict] = []
+
+        # SDK env 옵션은 병합이라 무효 — 프로세스 환경에서 제거
+        # (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
 
         # on_action 콜백 주입 — 도구 실행 시 pending 큐에 추가
         # (ChatToolService는 이미 on_action을 지원하지만 여기서 재설정)
@@ -109,7 +120,7 @@ class ClaudeAgentAdapter:
         """ChatToolService on_action 콜백 — pending 큐에 누적."""
         self._pending_actions.append(action)
 
-    def _flush_actions(self) -> list[ChatEvent]:
+    def _drain_actions(self) -> list[ChatEvent]:
         """pending_actions를 ChatEvent(action) 리스트로 변환 후 큐 비우기."""
         events: list[ChatEvent] = []
         while self._pending_actions:
@@ -275,9 +286,11 @@ class ClaudeAgentAdapter:
     def _build_options(self) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
-        - env: ANTHROPIC_API_KEY 제거 사본 → OAuth 강제 (키 0원)
-        - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지
-        - resume: 영속된 session_id → 멀티턴 컨텍스트 유지
+        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 6개만 가용.
+          이것이 '도구 6개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
+        - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
+        - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
+        - resume: 영속된 session_id → 멀티턴 컨텍스트 유지.
         """
         session_id = self._load_session_id()
         return ClaudeAgentOptions(
@@ -285,54 +298,89 @@ class ClaudeAgentAdapter:
             system_prompt=build_system_prompt(),
             mcp_servers={_MCP_SERVER_ALIAS: self._mcp_server},
             allowed_tools=[f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES],
+            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 6개만
+            strict_mcp_config=True,          # 글로벌 MCP 서버 세션 로드 차단
             permission_mode="bypassPermissions",
             cwd=str(self._state_dir),
-            setting_sources=[],          # 글로벌 CLAUDE.md 규칙 미로딩
+            setting_sources=[],              # 글로벌 CLAUDE.md 규칙 미로딩
             max_turns=25,
-            resume=session_id,           # None이면 SDK가 새 세션 시작
-            env=_env_without_api_key(),  # ANTHROPIC_API_KEY 제거 → OAuth 강제
+            resume=session_id,               # None이면 SDK가 새 세션 시작
+            stderr=lambda line: logger.debug("claude stderr: %s", line),
         )
 
-    async def send(self, text: str) -> AsyncIterator[ChatEvent]:  # type: ignore[override]
+    async def send(self, text: str) -> AsyncIterator[ChatEvent]:
         """텍스트를 에이전트에 전송하고 ChatEvent를 비동기 스트림으로 반환한다.
 
+        생산자 태스크 + Queue 구조:
+        - produce() 태스크 안에 asyncio.timeout — yield 중단 없이 타임아웃 취소가
+          SDK await에만 떨어진다 (yield 중 타임아웃 발화 시 소비자 태스크 죽음 방지).
+        - 소비자(caller)가 aclose()하면 finally에서 태스크 취소 → SDK 정리 보장.
         턴 전체에 600초 타임아웃 적용 — hang 시 세션 lock 영구 점유 방지.
         """
+        queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
+
+        async def produce() -> None:
+            # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화
+            self._pending_actions.clear()
+            try:
+                async with asyncio.timeout(_TURN_TIMEOUT_SEC):
+                    options = self._build_options()
+                    async with ClaudeSDKClient(options=options) as client:
+                        await client.query(text)
+                        async for msg in client.receive_response():
+                            # pending actions 먼저 flush (도구 호출 결과를 앞에 인터리브)
+                            for ev in self._drain_actions():
+                                queue.put_nowait(ev)
+
+                            if isinstance(msg, AssistantMessage):
+                                for block in msg.content:
+                                    if isinstance(block, TextBlock) and block.text:
+                                        queue.put_nowait(
+                                            ChatEvent(type="assistant_text", text=block.text)
+                                        )
+                            elif isinstance(msg, ResultMessage):
+                                if msg.session_id:
+                                    self._save_session_id(msg.session_id)
+                                if msg.is_error:
+                                    queue.put_nowait(
+                                        ChatEvent(
+                                            type="error",
+                                            message=f"에이전트 오류 (session={msg.session_id})",
+                                        )
+                                    )
+
+                    # 루프 후 마지막 flush
+                    for ev in self._drain_actions():
+                        queue.put_nowait(ev)
+                queue.put_nowait(ChatEvent(type="done"))
+
+            except (asyncio.TimeoutError, TimeoutError):
+                # 타임아웃 전 실행된 도구 행동 보존 (write_workspace 스냅샷 정보 등)
+                for ev in self._drain_actions():
+                    queue.put_nowait(ev)
+                queue.put_nowait(
+                    ChatEvent(
+                        type="error",
+                        message=f"응답 시간 초과({_TURN_TIMEOUT_SEC}초) — 다시 시도해 주세요",
+                    )
+                )
+            except Exception as e:
+                queue.put_nowait(ChatEvent(type="error", message=str(e)))
+            finally:
+                queue.put_nowait(None)  # 종료 센티널
+
+        task = asyncio.create_task(produce())
         try:
-            async with asyncio.timeout(_TURN_TIMEOUT_SEC):
-                options = self._build_options()
-                async with ClaudeSDKClient(options=options) as client:
-                    await client.query(text)
-                    async for msg in client.receive_response():
-                        # pending actions 먼저 flush (도구 호출 결과를 앞에 인터리브)
-                        for ev in self._flush_actions():
-                            yield ev
-
-                        if isinstance(msg, AssistantMessage):
-                            for block in msg.content:
-                                if isinstance(block, TextBlock) and block.text:
-                                    yield ChatEvent(type="assistant_text", text=block.text)
-                        elif isinstance(msg, ResultMessage):
-                            if msg.session_id:
-                                self._save_session_id(msg.session_id)
-                            if msg.is_error:
-                                yield ChatEvent(
-                                    type="error",
-                                    message=f"에이전트 오류 (session={msg.session_id})",
-                                )
-
-                # 루프 후 마지막 flush
-                for ev in self._flush_actions():
-                    yield ev
-
-        except asyncio.TimeoutError:
-            yield ChatEvent(
-                type="error",
-                message=f"응답 시간 초과({_TURN_TIMEOUT_SEC}초) — 세션을 재설정하거나 다시 시도하세요.",
-            )
-            return
-
-        yield ChatEvent(type="done")
+            while True:
+                ev = await queue.get()
+                if ev is None:
+                    break
+                yield ev
+        finally:
+            if not task.done():
+                task.cancel()  # 소비자 중단(aclose) 시 생산자도 정리
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     async def reset(self) -> None:
         """세션을 초기화한다 — session_id 파일 삭제로 다음 send에서 새 세션 시작."""
