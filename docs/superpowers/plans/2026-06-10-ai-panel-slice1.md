@@ -421,8 +421,10 @@ def test_save_and_restore_roundtrip(tmp_path):
 def test_restore_pops_latest_so_repeat_undoes_further(tmp_path):
     ws = WorkspaceStore(tmp_path / "workspaces")
     snaps = WorkspaceSnapshotStore(tmp_path / "snapshots", keep=20)
-    _put(ws, SPEC_A); snaps.save(ws.get("user", "w1"))
-    _put(ws, SPEC_B); snaps.save(ws.get("user", "w1"))
+    _put(ws, SPEC_A)
+    snaps.save(ws.get("user", "w1"))
+    _put(ws, SPEC_B)
+    snaps.save(ws.get("user", "w1"))
     _put(ws, {"nodes": [{"id": "c", "type": "t", "params": {}}], "edges": []})
     snaps.restore("user", "w1", ws)
     assert ws.get("user", "w1").spec.nodes[0].id == "b"
@@ -459,10 +461,12 @@ Expected: FAIL — ModuleNotFoundError
 # backend/src/swing_trader/chat/snapshots.py
 """WorkspaceSnapshotStore — AI 쓰기 전 자동 백업·복원 (ADR 0010, 스펙 §4.4).
 
-`.cache/workspace_snapshots/{ns}/{name}/{ts}.json`에 Workspace 전문을 보관.
+`.cache/workspace_snapshots/{ns}/{name}/{ts}-{seq}.json`에 Workspace 전문을 보관.
 restore는 최신 스냅샷을 WorkspaceStore.put으로 되살리고 그 파일을 제거(pop)
 — 반복 호출 = 단계별 undo. 파일명 ts는 Windows 호환을 위해 숫자만
 (`%Y%m%dT%H%M%S%f`, 콜론 금지).
+seq는 같은 프로세스 안에서 동일 ts 틱 충돌을 막는 단조 증가 정수 — 재시작
+간에는 ts가 충분히 전진하므로 seq 리셋은 무해하다.
 """
 
 from __future__ import annotations
@@ -480,16 +484,22 @@ class WorkspaceSnapshotStore:
         self._root = Path(root)
         self._keep = keep
         self._lock = threading.Lock()
+        self._seq = 0  # 동일 ts 틱 내 파일명 충돌 방지 (Windows 마이크로초 해상도 보완)
 
     def _dir(self, namespace: str, name: str) -> Path:
         return self._root / namespace / name
 
     def save(self, workspace: Workspace) -> Path:
+        """스냅샷을 저장하고 경로를 반환한다.
+
+        호출자 계약: 신규 생성은 백업 대상 아님 — 기존 Workspace가 있을 때만 호출.
+        """
         with self._lock:
             d = self._dir(workspace.namespace, workspace.name)
             d.mkdir(parents=True, exist_ok=True)
             ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-            path = d / f"{ts}.json"
+            self._seq += 1
+            path = d / f"{ts}-{self._seq:06d}.json"
             path.write_text(workspace.model_dump_json(indent=2), encoding="utf-8")
             for old in sorted(d.glob("*.json"))[: -self._keep] if self._keep else []:
                 old.unlink(missing_ok=True)
@@ -500,17 +510,32 @@ class WorkspaceSnapshotStore:
         return len(list(d.glob("*.json"))) if d.exists() else 0
 
     def restore(self, namespace: str, name: str, store: WorkspaceStore) -> bool:
-        """최신 스냅샷을 복원(put — broker 이벤트로 캔버스도 갱신)하고 pop. 없으면 False."""
+        """최신 스냅샷을 복원(put — broker 이벤트로 캔버스도 갱신)하고 pop. 없으면 False.
+
+        손상된 최신 파일은 unlink하고 다음(그 이전) 파일로 넘어간다.
+        유효한 것을 찾으면 복원, 전부 손상이면 False (store.py _read 관용 패턴).
+        """
         with self._lock:
             d = self._dir(namespace, name)
             files = sorted(d.glob("*.json")) if d.exists() else []
             if not files:
                 return False
-            latest = files[-1]
-            ws = Workspace.model_validate(json.loads(latest.read_text(encoding="utf-8")))
+            ws: Workspace | None = None
+            chosen: Path | None = None
+            for candidate in reversed(files):
+                try:
+                    ws = Workspace.model_validate(
+                        json.loads(candidate.read_text(encoding="utf-8"))
+                    )
+                    chosen = candidate
+                    break
+                except Exception:  # noqa: BLE001 — 손상 파일은 건너뛰기
+                    candidate.unlink(missing_ok=True)
+            if ws is None or chosen is None:
+                return False
         store.put(namespace, name, spec=ws.spec, label=ws.label, description=ws.description)
         with self._lock:
-            latest.unlink(missing_ok=True)
+            chosen.unlink(missing_ok=True)
         return True
 ```
 
