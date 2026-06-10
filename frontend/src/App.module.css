@@ -12,6 +12,13 @@
   color: #1a1a1a;
 }
 
+.layoutWithChat {
+  grid-template-columns: 240px 1fr 360px 320px;
+  grid-template-areas:
+    "header header header header"
+    "library canvas sidebar chatpanel";
+}
+
 .header {
   grid-area: header;
   display: flex;
@@ -288,4 +295,56 @@
 
 .readOnlyCloneButton:hover {
   background: #e69416;
+}
+
+/* ── AI 채팅 패널 영역 ── */
+.chatPanel {
+  grid-area: chatpanel;
+  border-left: 1px solid #e5e5e7;
+  background: #ffffff;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* AI 토글 버튼 활성 상태 */
+.settingsButtonActive {
+  background: #e8f0fe;
+  border-color: #0a84ff;
+  color: #0a84ff;
+}
+
+.settingsButtonActive:hover {
+  background: #d4e4fc;
+  color: #0070dd;
+}
+
+/* ── AI 수정 배지 ── */
+.aiBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #7c3aed;
+  background: #f3e8ff;
+  border: 1px solid #c4b5fd;
+  border-radius: 4px;
+  padding: 2px 7px;
+  margin-left: 6px;
+}
+
+.aiBadgeRefresh {
+  background: transparent;
+  border: none;
+  font-size: 11px;
+  color: #7c3aed;
+  cursor: pointer;
+  padding: 0 2px;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.aiBadgeRefresh:hover {
+  color: #5b21b6;
 }

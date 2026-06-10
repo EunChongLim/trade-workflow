@@ -33,6 +33,8 @@ export async function getNodes(): Promise<NodeMeta[]> {
 /** 동시 in-flight KIS 요청 캡 (ADR 0004 "추가"). */
 export interface AppSettings {
   max_inflight: number;
+  /** AI 조수 모델 ID (백엔드 재시작 후 반영). 없으면 백엔드 기본값 사용. */
+  chat_model?: string;
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -43,11 +45,16 @@ export async function getSettings(): Promise<AppSettings> {
 
 export async function putSettings(
   maxInflight: number,
+  chatModel?: string,
 ): Promise<AppSettings> {
+  const body: Record<string, unknown> = { max_inflight: maxInflight };
+  if (chatModel !== undefined && chatModel !== "") {
+    body.chat_model = chatModel;
+  }
   const res = await fetch(`${API_BASE}/settings`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ max_inflight: maxInflight }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw await readError(res);
   return res.json();

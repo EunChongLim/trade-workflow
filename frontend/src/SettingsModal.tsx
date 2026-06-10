@@ -10,6 +10,7 @@ export interface SettingsModalProps {
 
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [value, setValue] = useState("");
+  const [chatModel, setChatModel] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +31,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       .then((s) => {
         if (!cancelled) {
           setValue(String(s.max_inflight));
+          setChatModel(s.chat_model ?? "");
           setLoaded(true);
         }
       })
@@ -42,6 +44,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       setLoaded(false);
       setError(null);
       setValue("");
+      setChatModel("");
     };
   }, [open]);
 
@@ -54,8 +57,9 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     setError(null);
     try {
       const n = Number(value);
-      const saved = await putSettings(n);
+      const saved = await putSettings(n, chatModel || undefined);
       setValue(String(saved.max_inflight));
+      setChatModel(saved.chat_model ?? "");
       onClose();
     } catch (e) {
       if (e instanceof ApiCallError && e.status === 422) {
@@ -117,6 +121,26 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             있습니다. 이 값은 안전 상한일 뿐 별도 제약은 없습니다 —
             무리하게 올리면 일부 조회가 실패할 수 있습니다.
           </p>
+
+          <h4 className={styles.sectionTitle}>AI 조수 모델</h4>
+          <p className={styles.hint}>
+            채팅 패널에서 사용할 Claude 모델 ID입니다. 변경은 백엔드 재시작 후 반영됩니다.
+          </p>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="chat-model">
+              AI 조수 모델
+            </label>
+            <input
+              id="chat-model"
+              className={styles.input}
+              type="text"
+              placeholder="claude-sonnet-4-6"
+              value={chatModel}
+              disabled={loading || saving}
+              onChange={(e) => setChatModel(e.target.value)}
+            />
+          </div>
+
           {error && <p className={styles.error}>{error}</p>}
         </div>
 

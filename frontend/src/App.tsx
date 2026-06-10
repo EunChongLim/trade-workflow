@@ -14,6 +14,7 @@ import "@xyflow/react/dist/style.css";
 import styles from "./App.module.css";
 import { getNodes, runPipelineStream, type PipelineRunHandle } from "./api";
 import type { CanvasNodeData } from "./CanvasNode";
+import { ChatPanel } from "./ChatPanel";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
@@ -510,6 +511,9 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
+  // AI가 현재 열린 워크스페이스를 수정했을 때 표시하는 배지
+  const [aiModifiedBadge, setAiModifiedBadge] = useState(false);
   const isReadOnly = currentWorkspace?.namespace === "claude";
 
   // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
@@ -534,6 +538,7 @@ export default function App() {
         setRunResult(null); // stale
         setNodeStatus({});
         setCurrentWorkspace(ref);
+        setAiModifiedBadge(false); // 다른 워크스페이스 로드 시 배지 해제
       } catch (e) {
         setRunError(`워크스페이스 불러오기 실패: ${(e as Error).message}`);
       }
@@ -650,8 +655,68 @@ export default function App() {
     }
   }, [currentWorkspace, nodes, edges]);
 
+  // ── ChatPanel 콜백 ──────────────────────────────────────────────────────────
+
+  // ChatPanel [열기] 행동 카드 → 워크스페이스 캔버스 로드.
+  // dirty confirm 포함 (handleLoadWorkspace 재사용).
+  const handleChatOpenWorkspace = useCallback(
+    (ns: string, name: string) => {
+      void handleLoadWorkspace({ namespace: ns as "user" | "claude", name });
+    },
+    [handleLoadWorkspace],
+  );
+
+  // ChatPanel workspace_written 이벤트 → 배지 세팅 or 토스트.
+  const handleWorkspaceWritten = useCallback(
+    (ns: string, name: string) => {
+      const namespace = ns as "user" | "claude";
+      const isCurrent =
+        currentWorkspace?.namespace === namespace &&
+        currentWorkspace?.name === name;
+      if (isCurrent) {
+        // 현재 열린 워크스페이스 수정 — 배지 표시 (자동 새로고침 X, 미저장 편집 보호)
+        setAiModifiedBadge(true);
+        setToast({
+          event: {
+            type: "workspace_upserted",
+            namespace,
+            name,
+            updated_at: new Date().toISOString(),
+          },
+          variant: "reload",
+        });
+      } else {
+        // 다른 워크스페이스 — 토스트 "열기"로 확인 안내
+        setToast({
+          event: {
+            type: "workspace_upserted",
+            namespace,
+            name,
+            updated_at: new Date().toISOString(),
+          },
+          variant: "open",
+        });
+      }
+    },
+    [currentWorkspace],
+  );
+
+  // 배지 [새로고침] — 현재 워크스페이스 재로드 + 배지 해제.
+  const handleAiBadgeRefresh = useCallback(() => {
+    if (!currentWorkspace) return;
+    setAiModifiedBadge(false);
+    void reloadCurrentWorkspaceSilently(currentWorkspace);
+  }, [currentWorkspace, reloadCurrentWorkspaceSilently]);
+
+  // currentWorkspace 문자열 ("ns/name") — ChatPanel prop.
+  const currentWorkspaceStr = currentWorkspace
+    ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
+    : undefined;
+
   return (
-    <div className={styles.layout}>
+    <div
+      className={`${styles.layout}${chatOpen ? ` ${styles.layoutWithChat}` : ""}`}
+    >
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -727,6 +792,28 @@ export default function App() {
             onSave={handleSaveDraft}
             refreshKey={workspaceRefreshKey}
           />
+          {aiModifiedBadge && (
+            <span className={styles.aiBadge}>
+              AI가 수정함
+              <button
+                type="button"
+                className={styles.aiBadgeRefresh}
+                onClick={handleAiBadgeRefresh}
+                title="AI 수정사항을 캔버스에 반영"
+              >
+                새로고침
+              </button>
+            </span>
+          )}
+          <button
+            type="button"
+            className={`${styles.settingsButton}${chatOpen ? ` ${styles.settingsButtonActive}` : ""}`}
+            onClick={() => setChatOpen((v) => !v)}
+            title="AI 조수 패널 열기/닫기"
+            aria-label="AI 조수"
+          >
+            🤖 AI
+          </button>
           <button
             type="button"
             className={styles.settingsButton}
@@ -928,6 +1015,16 @@ export default function App() {
           </ResultErrorBoundary>
         </div>
       </aside>
+
+      {chatOpen && (
+        <div className={styles.chatPanel}>
+          <ChatPanel
+            currentWorkspace={currentWorkspaceStr}
+            onOpenWorkspace={handleChatOpenWorkspace}
+            onWorkspaceWritten={handleWorkspaceWritten}
+          />
+        </div>
+      )}
     </div>
   );
 }
