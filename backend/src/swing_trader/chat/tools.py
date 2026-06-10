@@ -45,7 +45,7 @@ class ChatToolService:
         scratch_root: Path,
         on_action: Callable[[dict], None] | None = None,
     ) -> None:
-        self.workspaces = workspaces
+        self._workspaces = workspaces
         self._snapshots = snapshots
         self._run_history = run_history
         self._scratch_root = Path(scratch_root)
@@ -54,7 +54,9 @@ class ChatToolService:
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
         if namespace not in ALLOWED_NAMESPACES:
-            raise ValueError(f"허용되지 않은 namespace {namespace!r} — user/claude만 가능")
+            raise ValueError(
+                f"허용되지 않은 namespace {namespace!r} — {sorted(ALLOWED_NAMESPACES)}만 가능"
+            )
         if not NAME_PATTERN.fullmatch(name):
             raise ValueError(f"이름 {name!r}은 [a-zA-Z0-9_-]+ 형식이어야 한다")
 
@@ -68,13 +70,13 @@ class ChatToolService:
         """허용 namespace 전체의 워크스페이스 메타 목록."""
         out: list[dict] = []
         for ns in sorted(ALLOWED_NAMESPACES):
-            out.extend(m.model_dump(mode="json") for m in self.workspaces.list(ns))
+            out.extend(m.model_dump(mode="json") for m in self._workspaces.list(ns))
         return out
 
     def read_workspace(self, namespace: str, name: str) -> dict:
         """워크스페이스 전문(spec 포함) 반환."""
         self._validate_ref(namespace, name)
-        ws = self.workspaces.get(namespace, name)
+        ws = self._workspaces.get(namespace, name)
         if ws is None:
             raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
         return ws.model_dump(mode="json")
@@ -100,13 +102,13 @@ class ChatToolService:
         except Exception as e:  # noqa: BLE001 — pydantic·그래프 검증 실패 모두 ValueError로
             raise ValueError(f"spec 검증 실패: {e}") from e
 
-        existing = self.workspaces.get(namespace, name)
+        existing = self._workspaces.get(namespace, name)
         snapshot_saved = False
         if existing is not None:
             self._snapshots.save(existing)
             snapshot_saved = True
-        self.workspaces.put(namespace, name, spec=parsed, label=label,
-                            description=description)
+        self._workspaces.put(namespace, name, spec=parsed, label=label,
+                             description=description)
         action = {
             "kind": "workspace_written",
             "namespace": namespace,
@@ -139,8 +141,8 @@ class ChatToolService:
             raise ValueError("title이 비어 있다")
         issues = self._scratch_root / "ai-panel-backlog" / "issues"
         issues.mkdir(parents=True, exist_ok=True)
-        nn = len(list(issues.glob("[0-9][0-9]-*.md"))) + 1
-        slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower()).strip("-")[:40] or "issue"
+        nn = max((int(p.name[:2]) for p in issues.glob("[0-9][0-9]-*.md")), default=0) + 1
+        slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower())[:40].strip("-") or "issue"
         path = issues / f"{nn:02d}-{slug}.md"
         path.write_text(
             f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n",

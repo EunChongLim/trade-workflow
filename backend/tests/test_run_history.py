@@ -17,9 +17,15 @@ def _spec_with_trade() -> PipelineSpec:
 
 
 def _result() -> PipelineResult:
-    trade_row = {"ticker": "005930", "return_pct": 0.05,
-                 "metrics": {"total_return": 0.11, "win_rate": 0.51},
-                 "diagnostics": {"exit_reason_counts": {"take": 7, "stop": 6}}}
+    trade_row = {
+        "ticker": "005930",
+        "return_pct": 0.05,
+        "entry_date": date(2024, 1, 5),
+        "metrics": {"total_return": 0.11, "win_rate": 0.51},
+        "diagnostics": {"exit_reason_counts": {"take": 7, "stop": 6}},
+        "equity_curve": [1.0, 1.02, 1.05],
+        "capital_curve": [1_000_000, 1_020_000, 1_050_000],
+    }
     return PipelineResult(node_results={"src": [{"ticker": "005930"}], "bt": [trade_row]},
                           terminal_node_ids=["bt"])
 
@@ -33,8 +39,13 @@ def test_record_and_latest_extracts_trade_summary():
     assert rec.trade_summaries[0]["metrics"]["total_return"] == 0.11
     assert rec.trade_summaries[0]["diagnostics"]["exit_reason_counts"]["stop"] == 6
     assert rec.trade_summaries[0]["trade_count"] == 1
-    # 거래 행에서 무거운 metrics/diagnostics 컬럼은 제거돼 있다
-    assert "metrics" not in rec.trade_summaries[0]["trades"][0]
+    # 거래 행에서 무거운 컬럼은 제거돼 있다
+    trade0 = rec.trade_summaries[0]["trades"][0]
+    assert "metrics" not in trade0
+    assert "equity_curve" not in trade0
+    assert "capital_curve" not in trade0
+    # date 객체는 ISO 문자열로 정규화돼 있다
+    assert trade0["entry_date"] == "2024-01-05"
     assert rec.reference_time == date(2024, 3, 31)
     assert rec.node_row_counts == {"src": 1, "bt": 1}
 

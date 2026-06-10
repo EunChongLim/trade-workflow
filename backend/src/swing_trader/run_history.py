@@ -35,10 +35,15 @@ class RunHistory:
     def record(self, spec: PipelineSpec, result: PipelineResult) -> None:
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         summaries = []
+        _STRIP = frozenset({"metrics", "diagnostics", "ohlcv", "equity_curve", "capital_curve"})
         for node_id in trade_ids:
             rows = result.node_results.get(node_id, [])
             light = [
-                {k: v for k, v in r.items() if k not in ("metrics", "diagnostics", "ohlcv")}
+                {
+                    k: v.isoformat() if isinstance(v, date) else v
+                    for k, v in r.items()
+                    if k not in _STRIP
+                }
                 for r in rows[:_TRADE_ROW_CAP]
             ]
             summaries.append({

@@ -5,12 +5,7 @@ from swing_trader.nodes.pipeline import PipelineSpec
 
 
 def _valid_spec_dict(svc) -> dict:
-    """레지스트리에서 watchlist_source(ParamsBase — 필수 파라미터 없음)를 골라 최소 유효 spec을 만든다.
-
-    custom_tickers_source 등은 필수 params가 있어 Pipeline 검증 실패 →
-    Pipeline(parsed) 검증까지 호출하는 write_workspace에서 ValueError로 튕김.
-    category 일치(source) + type이 'watchlist_source'인 것을 명시 선택.
-    """
+    """레지스트리에서 watchlist_source(ParamsBase — 필수 파라미터 없음)를 골라 최소 유효 spec을 만든다."""
     catalog = svc.read_node_catalog()
     source = next(n for n in catalog if n.get("type") == "watchlist_source")
     return {"nodes": [{"id": "s1", "type": source["type"], "params": {}}], "edges": []}
@@ -23,7 +18,7 @@ def test_read_node_catalog_lists_registered_nodes(svc):
 
 
 def test_list_and_read_workspace(svc):
-    svc.workspaces.put("user", "w1", spec=PipelineSpec.model_validate(_valid_spec_dict(svc)))
+    svc._workspaces.put("user", "w1", spec=PipelineSpec.model_validate(_valid_spec_dict(svc)))
     listed = svc.list_workspaces()
     assert any(m["namespace"] == "user" and m["name"] == "w1" for m in listed)
     ws = svc.read_workspace("user", "w1")
@@ -45,7 +40,7 @@ def test_read_workspace_invalid_namespace_raises(svc):
 def test_write_workspace_creates_and_emits_action(svc):
     out = svc.write_workspace("claude", "idea1", _valid_spec_dict(svc), label="제안")
     assert out["created"] is True and out["snapshot_saved"] is False
-    assert svc.workspaces.get("claude", "idea1") is not None
+    assert svc._workspaces.get("claude", "idea1") is not None
     assert svc._test_actions[-1]["kind"] == "workspace_written"
     assert svc._test_actions[-1]["created"] is True
 
@@ -61,7 +56,7 @@ def test_write_workspace_rejects_invalid_spec(svc):
     bad = {"nodes": [{"id": "x", "type": "no_such_node_type", "params": {}}], "edges": []}
     with pytest.raises(ValueError, match="검증 실패"):
         svc.write_workspace("user", "bad", bad)
-    assert svc.workspaces.get("user", "bad") is None  # 저장 안 됨
+    assert svc._workspaces.get("user", "bad") is None  # 저장 안 됨
 
 
 def test_write_workspace_rejects_bad_namespace_or_name(svc):
@@ -72,10 +67,9 @@ def test_write_workspace_rejects_bad_namespace_or_name(svc):
 
 
 def test_tool_surface_is_exactly_six(svc):
-    """가드 회귀(ADR 0010) — 도구 표면 고정. autotrade/settings 접근류가 늘면 깨진다."""
+    """가드 회귀(ADR 0010) — public 표면 = 도구 6개뿐. 새 public 속성/메서드가 생기면 깨진다."""
     from swing_trader.chat.tools import TOOL_NAMES
-    public = {m for m in dir(svc) if not m.startswith("_") and callable(getattr(svc, m))
-              and m != "workspaces"}
+    public = {m for m in dir(svc) if not m.startswith("_")}
     assert public == set(TOOL_NAMES)
 
 
