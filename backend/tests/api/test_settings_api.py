@@ -30,26 +30,49 @@ def _app(tmp_path):
 
 
 def test_get_returns_default_then_persisted(tmp_path):
+    from swing_trader.settings import DEFAULT_CHAT_MODEL
     app = _app(tmp_path)
     c = TestClient(app)
-    # 저장소 비어 있음 → 기본 2
-    assert c.get("/settings").json() == {"max_inflight": 2}
+    # 저장소 비어 있음 → 기본값
+    state = c.get("/settings").json()
+    assert state["max_inflight"] == 2
+    assert state["chat_model"] == DEFAULT_CHAT_MODEL
     # PUT → 저장 + 공유 클라이언트 적용 + 응답에 새 값
     r = c.put("/settings", json={"max_inflight": 4})
     assert r.status_code == 200
-    assert r.json() == {"max_inflight": 4}
+    resp = r.json()
+    assert resp["max_inflight"] == 4
+    assert resp["chat_model"] == DEFAULT_CHAT_MODEL
     assert app.state.kis_client.calls == [4]
-    assert c.get("/settings").json() == {"max_inflight": 4}
+    assert c.get("/settings").json()["max_inflight"] == 4
     # 디스크 영속 — 새 인스턴스가 재로드
     assert SettingsStore(tmp_path / "settings.json").get("max_inflight", 2) == 4
 
 
 def test_put_invalid_is_rejected_and_does_not_apply_or_persist(tmp_path):
+    from swing_trader.settings import DEFAULT_CHAT_MODEL
     app = _app(tmp_path)
     c = TestClient(app)
     for bad in (0, -1, 2.5, "3", True):
         r = c.put("/settings", json={"max_inflight": bad})
         assert r.status_code == 422, f"{bad!r} should be rejected"
-    # 저장·적용 모두 일어나지 않음 — 여전히 기본 2
-    assert c.get("/settings").json() == {"max_inflight": 2}
+    # 저장·적용 모두 일어나지 않음 — 여전히 기본값
+    state = c.get("/settings").json()
+    assert state["max_inflight"] == 2
+    assert state["chat_model"] == DEFAULT_CHAT_MODEL
     assert app.state.kis_client.calls == []
+
+
+def test_chat_model_put_and_persist(tmp_path):
+    """chat_model PUT — 저장소 영속, KIS 클라이언트 미영향."""
+    from swing_trader.settings import DEFAULT_CHAT_MODEL
+    app = _app(tmp_path)
+    c = TestClient(app)
+    # 빈 문자열 거부
+    assert c.put("/settings", json={"chat_model": ""}).status_code == 422
+    # 정상 변경
+    r = c.put("/settings", json={"chat_model": "claude-opus-4-5"})
+    assert r.status_code == 200
+    assert r.json()["chat_model"] == "claude-opus-4-5"
+    assert app.state.kis_client.calls == []  # KIS 클라이언트는 미영향
+    assert SettingsStore(tmp_path / "settings.json").get("chat_model", DEFAULT_CHAT_MODEL) == "claude-opus-4-5"

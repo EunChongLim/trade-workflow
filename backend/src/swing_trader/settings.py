@@ -16,6 +16,9 @@ from typing import Any
 # KisClient 생성자 기본(max_inflight=2)과 동일한 안전 바닥값.
 DEFAULT_MAX_INFLIGHT = 2
 
+# AI 패널 기본 모델 (ADR 0010). 변경은 settings PUT → 다음 재시작 시 반영.
+DEFAULT_CHAT_MODEL = "claude-sonnet-4-6"
+
 
 class SettingsStore:
     def __init__(self, path: Path) -> None:

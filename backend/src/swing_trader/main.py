@@ -74,10 +74,28 @@ async def lifespan(app: FastAPI):
 
     app.state.run_history = RunHistory()
     # AI 패널 스냅샷 저장소 (ADR 0010) — AI 쓰기 전 자동 백업·복원.
-    # chat_manager는 실어댑터 확보 후 Task 10에서 배선.
     from .chat.snapshots import WorkspaceSnapshotStore
 
     app.state.snapshots = WorkspaceSnapshotStore(cache_dir / "workspace_snapshots")
+    # AI 패널 채팅 매니저 (ADR 0010 Task 10) — ClaudeAgentAdapter(OAuth·키0)
+    # + ChatSessionManager. chat_model은 settings.json에서 읽어 어댑터에 전달.
+    # 모델 변경은 다음 재시작 시 반영(1인 도구 YAGNI — 라이브 반영 불필요).
+    from .chat.agent import ClaudeAgentAdapter
+    from .chat.session import ChatSessionManager
+    from .chat.tools import ChatToolService
+
+    chat_tools = ChatToolService(
+        workspaces=app.state.workspaces,
+        snapshots=app.state.snapshots,
+        run_history=app.state.run_history,
+        scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
+    )
+    chat_adapter = ClaudeAgentAdapter(
+        chat_tools,
+        model=app.state.settings.get("chat_model", "claude-sonnet-4-6"),
+        state_dir=cache_dir / "chat",
+    )
+    app.state.chat_manager = ChatSessionManager(chat_adapter, log_dir=cache_dir / "chat")
     # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
     # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
     # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.

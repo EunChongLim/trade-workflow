@@ -90,10 +90,16 @@ def test_restore_snapshot_invalid_name_returns_422(client):
 
 
 # I-2 + M-1: 미배선 가드 — chat_manager 없으면 503 / WS 1013
+# lifespan이 이제 chat_manager를 배선하므로, chat_router만 탑재한
+# 미니 앱(lifespan 없음)으로 미배선 경로를 검증한다.
 def test_unwired_guard_returns_503_and_ws_1013():
-    if hasattr(app.state, "chat_manager"):
-        delattr(app.state, "chat_manager")
-    with TestClient(app) as c:
+    from fastapi import FastAPI
+    from swing_trader.api.chat import router as chat_r
+
+    mini = FastAPI()
+    mini.include_router(chat_r)
+    # chat_manager 미배선 상태 그대로
+    with TestClient(mini) as c:
         assert c.get("/chat/history").status_code == 503
         assert c.post("/chat/reset").status_code == 503
         with pytest.raises(WebSocketDisconnect) as exc:
