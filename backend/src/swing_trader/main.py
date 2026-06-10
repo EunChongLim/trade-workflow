@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .api.autotrade import router as autotrade_router
+from .api.chat import router as chat_router
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
@@ -72,6 +73,11 @@ async def lifespan(app: FastAPI):
     from .run_history import RunHistory
 
     app.state.run_history = RunHistory()
+    # AI 패널 스냅샷 저장소 (ADR 0010) — AI 쓰기 전 자동 백업·복원.
+    # chat_manager는 실어댑터 확보 후 Task 10에서 배선.
+    from .chat.snapshots import WorkspaceSnapshotStore
+
+    app.state.snapshots = WorkspaceSnapshotStore(cache_dir / "workspace_snapshots")
     # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
     # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
     # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.
@@ -114,6 +120,7 @@ app.include_router(pipeline_router)
 app.include_router(settings_router)
 app.include_router(autotrade_router)
 app.include_router(workspaces_router)
+app.include_router(chat_router)
 
 
 @app.get("/health")

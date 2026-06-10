@@ -74,3 +74,16 @@ def get_broker(request: Request) -> WorkspaceBroker:
     `/ws/workspaces` push 채널 의존성 ([ADR 0007] 결정 5번).
     """
     return request.app.state.broker
+
+
+def get_chat_manager(request: Request):
+    """lifespan이 세팅한 ChatSessionManager (ADR 0010). AI 패널 채팅 단일 세션.
+
+    실어댑터 미구성(Task 10 이전)이면 None — 라우트에서 503 처리.
+    """
+    return getattr(request.app.state, "chat_manager", None)
+
+
+def get_snapshots(request: Request):
+    """lifespan이 세팅한 WorkspaceSnapshotStore — AI 쓰기 백업·되돌리기."""
+    return getattr(request.app.state, "snapshots", None)
