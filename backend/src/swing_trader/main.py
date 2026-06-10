@@ -68,6 +68,10 @@ async def lifespan(app: FastAPI):
 
     app.state.disclosure_source = DartDisclosureSource(cache_dir)
     app.state.issue_judge = ClaudeIssueJudge(cache_dir / "issue_judge")
+    # AI 패널 RunHistory — POST·WS 양 파이프라인 실행 결과 ring buffer (ADR 0010).
+    from .run_history import RunHistory
+
+    app.state.run_history = RunHistory()
     # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
     # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
     # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.

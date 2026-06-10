@@ -379,6 +379,57 @@ def test_paper_mode_threads_ledger_through_real_http_di(client):
         app.dependency_overrides.clear()
 
 
+# ─────────────────────────────────────────────────────────────────────
+# RunHistory 배선 — POST·WS 양 경로가 실행 결과를 app.state.run_history에 기록
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_post_run_records_into_run_history(client):
+    """POST /pipeline/run 성공 후 run_history.latest(0)에 기록이 남아야 한다."""
+    payload = {
+        "nodes": [],
+        "edges": [],
+    }
+    res = client.post("/pipeline/run", json=payload)
+    assert res.status_code == 200
+    history = client.app.state.run_history
+    assert history.latest(0) is not None
+
+
+def test_ws_run_records_into_run_history(client, ws_backtest_data_source):
+    """WS /ws/pipeline/run done 이벤트 이후 run_history에 기록이 남아야 한다."""
+    spec = {
+        "nodes": [
+            {
+                "id": "src",
+                "type": "custom_tickers_source",
+                "params": {"tickers": ["005930"]},
+            },
+            {
+                "id": "bt",
+                "type": "trade",
+                "params": {
+                    "mode": "백테스트",
+                    "start_date": "2025-01-05",
+                    "end_date": "2025-01-05",
+                    "max_positions": 1,
+                    "hold_days": 2,
+                },
+            },
+        ],
+        "edges": [{"source": "src", "target": "bt"}],
+        "reference_time": "2025-01-05",
+    }
+
+    with client.websocket_connect("/ws/pipeline/run") as ws:
+        ws.send_json({"spec": spec})
+        _drain_ws(ws)
+
+    history = client.app.state.run_history
+    assert history.latest(0) is not None
+    assert history.latest(0).trade_summaries[0]["node_id"] == "bt"
+
+
 def test_issue_score_threads_disclosure_and_judge_through_http_di(client):
     # ⑥ seam — IssueScoreNode가 Depends(get_disclosure_source/get_issue_judge)
     # → ExecutionContext로 둘을 받는가. 미관통이면 "requires ... ExecutionContext" 500.

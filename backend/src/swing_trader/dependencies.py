@@ -63,6 +63,11 @@ def get_workspaces(request: Request) -> WorkspaceStore:
     return request.app.state.workspaces
 
 
+def get_run_history(request: Request):
+    """lifespan이 세팅한 RunHistory. AI 패널 read_backtest_result의 데이터원."""
+    return getattr(request.app.state, "run_history", None)
+
+
 def get_broker(request: Request) -> WorkspaceBroker:
     """lifespan이 세팅한 ``app.state.broker`` 워크스페이스 pub/sub broker.
 

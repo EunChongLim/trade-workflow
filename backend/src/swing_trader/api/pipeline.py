@@ -18,6 +18,7 @@ from ..dependencies import (
     get_disclosure_source,
     get_issue_judge,
     get_ledger,
+    get_run_history,
     get_trade_client,
 )
 from ..nodes import ExecutionContext, Pipeline, PipelineResult, PipelineSpec
@@ -59,6 +60,7 @@ def run_pipeline(
     ledger=Depends(get_ledger),
     disclosure_source=Depends(get_disclosure_source),
     issue_judge=Depends(get_issue_judge),
+    run_history=Depends(get_run_history),
 ) -> PipelineResult:
     context = ExecutionContext(
         data_source=data_source,
@@ -68,7 +70,10 @@ def run_pipeline(
         disclosure_source=disclosure_source,
         issue_judge=issue_judge,
     )
-    return Pipeline(spec).run(context)
+    result = Pipeline(spec).run(context)
+    if run_history is not None:
+        run_history.record(spec, result)
+    return result
 
 
 @router.websocket("/ws/pipeline/run")
@@ -124,6 +129,9 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 progress_callback=emit,
                 cancel_event=cancel_event,
             )
+            run_history = getattr(websocket.app.state, "run_history", None)
+            if run_history is not None:
+                run_history.record(spec, result)
             emit({"type": "done", "result": result.model_dump()})
         except PipelineCancelledError as e:
             emit({"type": "cancelled", "message": str(e)})
