@@ -1,0 +1,151 @@
+"""ChatToolService — 앱 내 AI 패널의 도구 6개 (ADR 0010).
+
+FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
+노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
+(어댑터가 is_error 도구 결과로 변환해 모델이 자연어로 우회하게 한다).
+
+권한 경계: 이 표면에는 autotrade·settings 접근이 **없다** — 자동매매 활성
+스펙은 spec JSON 사본(AutotradeStore)이라 워크스페이스 쓰기로는 변경 자체가
+불가능하고, 이 서비스가 그 외 변경 경로를 제공하지 않는 것이 가드다
+(test_tool_surface_is_exactly_six가 고정).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+from ..nodes import Pipeline, PipelineSpec
+from ..nodes.registry import list_nodes
+from ..run_history import RunHistory
+from ..workspaces import WorkspaceStore
+from .snapshots import WorkspaceSnapshotStore
+
+ALLOWED_NAMESPACES = frozenset({"user", "claude"})  # api/workspaces.py와 동일 규약
+NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+TOOL_NAMES = (
+    "read_node_catalog",
+    "list_workspaces",
+    "read_workspace",
+    "write_workspace",
+    "read_backtest_result",
+    "create_dev_issue",
+)
+
+
+class ChatToolService:
+    def __init__(
+        self,
+        *,
+        workspaces: WorkspaceStore,
+        snapshots: WorkspaceSnapshotStore,
+        run_history: RunHistory,
+        scratch_root: Path,
+        on_action: Callable[[dict], None] | None = None,
+    ) -> None:
+        self.workspaces = workspaces
+        self._snapshots = snapshots
+        self._run_history = run_history
+        self._scratch_root = Path(scratch_root)
+        self._on_action = on_action or (lambda _a: None)
+
+    @staticmethod
+    def _validate_ref(namespace: str, name: str) -> None:
+        if namespace not in ALLOWED_NAMESPACES:
+            raise ValueError(f"허용되지 않은 namespace {namespace!r} — user/claude만 가능")
+        if not NAME_PATTERN.fullmatch(name):
+            raise ValueError(f"이름 {name!r}은 [a-zA-Z0-9_-]+ 형식이어야 한다")
+
+    # ── 읽기 도구 3종 ────────────────────────────────────────────────────────
+
+    def read_node_catalog(self) -> list[dict]:
+        """노드 라이브러리 메타 (GET /nodes와 동일 원천)."""
+        return list_nodes()
+
+    def list_workspaces(self) -> list[dict]:
+        """허용 namespace 전체의 워크스페이스 메타 목록."""
+        out: list[dict] = []
+        for ns in sorted(ALLOWED_NAMESPACES):
+            out.extend(m.model_dump(mode="json") for m in self.workspaces.list(ns))
+        return out
+
+    def read_workspace(self, namespace: str, name: str) -> dict:
+        """워크스페이스 전문(spec 포함) 반환."""
+        self._validate_ref(namespace, name)
+        ws = self.workspaces.get(namespace, name)
+        if ws is None:
+            raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
+        return ws.model_dump(mode="json")
+
+    # ── 쓰기 도구 ────────────────────────────────────────────────────────────
+
+    def write_workspace(
+        self,
+        namespace: str,
+        name: str,
+        spec: dict,
+        label: str | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """spec 검증(스키마+그래프+파라미터) → 기존 존재 시 스냅샷 → 저장 → 행동 이벤트.
+
+        broker가 연결돼 있으면 put이 WS 이벤트를 발행해 캔버스가 실시간 인지한다.
+        """
+        self._validate_ref(namespace, name)
+        try:
+            parsed = PipelineSpec.model_validate(spec)
+            Pipeline(parsed)  # 그래프·노드타입·파라미터 검증 (실행 아님)
+        except Exception as e:  # noqa: BLE001 — pydantic·그래프 검증 실패 모두 ValueError로
+            raise ValueError(f"spec 검증 실패: {e}") from e
+
+        existing = self.workspaces.get(namespace, name)
+        snapshot_saved = False
+        if existing is not None:
+            self._snapshots.save(existing)
+            snapshot_saved = True
+        self.workspaces.put(namespace, name, spec=parsed, label=label,
+                            description=description)
+        action = {
+            "kind": "workspace_written",
+            "namespace": namespace,
+            "name": name,
+            "created": existing is None,
+            "snapshot_saved": snapshot_saved,
+        }
+        self._on_action(action)
+        return action | {"ok": True}
+
+    # ── 조회·생성 도구 ───────────────────────────────────────────────────────
+
+    def read_backtest_result(self, run_index: int = 0) -> dict:
+        """최근 백테스트 결과 — metrics + diagnostics + 거래내역(≤50행). run_index=0이 최신."""
+        rec = self._run_history.latest(run_index)
+        if rec is None:
+            raise ValueError(
+                "실행 기록이 없다 — 사용자에게 캔버스에서 백테스트를 실행해 달라고 안내하라"
+            )
+        return {
+            "at": rec.at.isoformat(),
+            "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
+            "node_row_counts": rec.node_row_counts,
+            "trade_summaries": rec.trade_summaries,
+        }
+
+    def create_dev_issue(self, title: str, body: str) -> dict:
+        """새 노드/기능 요구를 이슈 트래커에 기안 (docs/agents/issue-tracker.md 규약)."""
+        if not title.strip():
+            raise ValueError("title이 비어 있다")
+        issues = self._scratch_root / "ai-panel-backlog" / "issues"
+        issues.mkdir(parents=True, exist_ok=True)
+        nn = len(list(issues.glob("[0-9][0-9]-*.md"))) + 1
+        slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower()).strip("-")[:40] or "issue"
+        path = issues / f"{nn:02d}-{slug}.md"
+        path.write_text(
+            f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n",
+            encoding="utf-8",
+        )
+        action = {"kind": "issue_created", "path": str(path), "title": title}
+        self._on_action(action)
+        return action | {"ok": True}
