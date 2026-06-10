@@ -12,6 +12,9 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매
 - [ADR 0005](docs/adr/0005-trade-node-three-modes-and-autotrade-daemon.md) — Trade 3모드 노드 + 자동매매 데몬
 - [ADR 0006](docs/adr/0006-paper-only-hard-guard-live-blocked.md) — 모의 전용 하드가드 (실운영 차단)
 - [ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md) — Claude–Canvas 워크스페이스 동기화 (워크스페이스/네임스페이스 협업 모델)
+- [ADR 0008](docs/adr/0008-rule-pipelines-and-watchlist-state.md) — 규칙 파이프라인 + watchlist 상태 엔진 (4역할·진단 계측)
+- [ADR 0009](docs/adr/0009-llm-issue-node-cached-nondeterminism.md) — LLM 이슈 노드 — 비결정 외부 판단을 캐시로 결정화
+- [ADR 0010](docs/adr/0010-in-app-ai-panel.md) — 앱 내 AI 패널 — 에이전트 권한·스냅샷·OAuth 강제·활성 스펙 가드
 
 ## Language
 
@@ -192,10 +195,26 @@ _Avoid_: 백필, 소급 처리, 재처리
 _Avoid_: 보드, 슬롯, 캔버스 (UI 표면), 프리셋
 
 **네임스페이스 (Namespace)**:
-워크스페이스를 격리하는 prefix. `user/` = 사용자가 자유롭게 작업, `claude/` = AI(이 도구의 협업 파트너)가 푸시한 *읽기 전용* 영역. 두 prefix 화이트리스트로 격리되며, 이를 통해 *Claude → 사용자* 단방향 협업 채널이 의미적으로 강제됨(코드 차원 가드는 prefix 화이트리스트, UI 차원 강제는 *read-only + 사본* 정책).
+워크스페이스를 격리하는 prefix. `user/` = 사용자가 자유롭게 작업, `claude/` = AI(이 도구의 협업 파트너)가 푸시한 *읽기 전용* 영역. 두 prefix 화이트리스트로 격리되며, 이를 통해 *Claude → 사용자* 단방향 협업 채널이 의미적으로 강제됨(코드 차원 가드는 prefix 화이트리스트, UI 차원 강제는 *read-only + 사본* 정책). 앱 내 AI 패널(ADR 0010)은 예외 — `user/*` 직접 수정 허용(단, 스냅샷 후).
 _Avoid_: 폴더, 그룹, 채널 (전송 채널과 혼동)
 
 권위 출처: [ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md).
+
+### 앱 내 AI 패널
+
+**AI 패널 (AI Panel)**:
+앱 안에서 사용자가 대화하는 AI 조수. 도구 6개로 워크스페이스를 읽고 쓰고(스냅샷 후) 백테스트 결과를 해석한다. 개발 세션의 Claude(정비공)와 구분 — 패널은 코드를 못 만들고 백로그 기안만.
+_Avoid_: 챗봇, 코파일럿, (외부) Claude 세션과 혼용
+
+**행동 카드 (Action Card)**:
+AI 패널이 도구로 수행한 변경(워크스페이스 생성·수정·이슈 기안)을 채팅에 표시하는 카드. [열기]·[되돌리기] 버튼. 도구 실행 콜백이 원천(모델 출력 파싱 아님).
+_Avoid_: 알림, 토스트(별개 UI)
+
+**워크스페이스 스냅샷 (Workspace Snapshot)**:
+AI가 워크스페이스를 덮어쓰기 직전 자동 보관하는 이전 본(최근 20). 복원은 최신부터 pop — 반복 복원 = 단계별 undo.
+_Avoid_: 버전 관리(git 아님), 백업(수동 함의)
+
+권위 출처: [ADR 0010](docs/adr/0010-in-app-ai-panel.md).
 
 ## Relationships
 
@@ -213,6 +232,8 @@ _Avoid_: 폴더, 그룹, 채널 (전송 채널과 혼동)
 - **트레이딩 중지**는 *시도된 실행의 실패*로만 켜진다 — *미시도 갭*(프로세스 down)은 실패가 아니라 **기동 catch-up** 대상이며 **자가치유**가 처리한다
 - 한 **워크스페이스**는 정확히 한 **파이프라인**(PipelineSpec) + 메타데이터를 영속화하는 단위 (1:1)
 - **네임스페이스**(`user/` vs `claude/`)는 *Claude → 사용자* 단방향 협업 채널을 의미적으로 강제한다 — `claude/*`는 사용자가 *읽기 전용*으로만 보고 *복제 후* 자기 네임스페이스에 수정하는 식. 백엔드는 prefix 화이트리스트 가드만, UI가 read-only + 사본 정책을 강제 ([ADR 0007](docs/adr/0007-claude-canvas-workspace-sync.md))
+- **AI 패널**은 도구 6개로만 세상을 만진다 — 자동매매 활성 스펙·settings는 표면에 없다 ([ADR 0010](docs/adr/0010-in-app-ai-panel.md))
+- **행동 카드**의 [되돌리기]는 **워크스페이스 스냅샷**을 pop한다
 
 ## Phasing
 

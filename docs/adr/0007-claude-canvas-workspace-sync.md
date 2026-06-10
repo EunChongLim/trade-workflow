@@ -41,3 +41,7 @@
 - **CONTEXT.md** "워크스페이스 동기화 (Claude–Canvas 협업)" 절이 *워크스페이스*/*네임스페이스* 글로서리 entry. 본 ADR이 권위 출처(글로서리는 *무엇인가*를, ADR은 *왜 그렇게*를 담는다).
 - **CLAUDE.md / 검증된 워크플로우**: 본 트랙은 [feedback_workflow_loop](../../C:/Users/ecLim/.claude/projects/C--Users-ecLim-Desktop-ToyProject-swing-trader/memory/feedback_workflow_loop.md)의 *triage → grill-with-docs (ADR 인라인) → tdd → 정직검증* 패턴 그대로 진행. 본 ADR 작성은 그 *grill-with-docs (ADR 인라인)* 단계의 산출물이다.
 - **자동매매 활성 스펙과 직교**: 두 추상화 모두 한 PipelineSpec을 영속화하지만 *디자인-타임 협업 단위*(워크스페이스)와 *런타임 실행 단위*(자동매매 활성 스펙, [ADR 0005])는 의도·생명주기·정책이 다르다. 본 ADR은 후자를 건드리지 않는다(Phase 2 [ADR 0005]·[0006] 영역). 향후 활성 스펙이 워크스페이스를 *원본*으로 참조하는 통합은 별 ADR 영역.
+
+---
+
+**2026-06-11 개정 — 앱 내 AI 패널([ADR 0010](0010-in-app-ai-panel.md))에 한해 확장**: 앱 안에 내장된 AI 조수는 `user/*` 직접 수정을 허용하되 쓰기 전 자동 스냅샷·[되돌리기] 행동 카드로 보완한다. 외부 Claude Code 개발 세션의 단방향 모델(`claude/*` push / `user/*` 차단)은 기존 그대로 유지된다.
