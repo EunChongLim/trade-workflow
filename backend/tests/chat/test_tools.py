@@ -5,13 +5,14 @@ from swing_trader.nodes.pipeline import PipelineSpec
 
 
 def _valid_spec_dict(svc) -> dict:
-    """레지스트리에서 실존 source 노드 타입을 골라 최소 유효 spec을 만든다.
+    """레지스트리에서 watchlist_source(ParamsBase — 필수 파라미터 없음)를 골라 최소 유효 spec을 만든다.
 
-    watchlist_source / positions_source 는 Params = ParamsBase(필수 파라미터 없음)
-    → params: {} 로 Pipeline 검증을 통과한다.
+    custom_tickers_source 등은 필수 params가 있어 Pipeline 검증 실패 →
+    Pipeline(parsed) 검증까지 호출하는 write_workspace에서 ValueError로 튕김.
+    category 일치(source) + type이 'watchlist_source'인 것을 명시 선택.
     """
     catalog = svc.read_node_catalog()
-    source = next(n for n in catalog if n.get("category") == "source")
+    source = next(n for n in catalog if n.get("type") == "watchlist_source")
     return {"nodes": [{"id": "s1", "type": source["type"], "params": {}}], "edges": []}
 
 
