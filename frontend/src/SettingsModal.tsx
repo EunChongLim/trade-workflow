@@ -70,7 +70,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       onClose();
     } catch (e) {
       if (e instanceof ApiCallError && e.status === 422) {
-        setError("입력 범위를 확인해 주세요 (동시 요청 ≥1, 타임아웃 30~3600초).");
+        setError("입력 값을 확인해 주세요 (정수만 — 동시 요청 ≥1, 타임아웃 30~3600초).");
       } else {
         setError((e as Error).message);
       }

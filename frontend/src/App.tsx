@@ -170,6 +170,11 @@ export default function App() {
   const wsKey = currentWorkspace
     ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
     : "draft";
+  // onRun async 게이트(coverage await) 중 캔버스 전환 감지용 최신 키 미러
+  const wsKeyRef = useRef(wsKey);
+  useEffect(() => {
+    wsKeyRef.current = wsKey;
+  });
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
 
   // 슬롯 소유권 — loadSlot 적용(또는 사용자 실행 시작) 후에만 persist 허용.
@@ -360,6 +365,9 @@ export default function App() {
     } finally {
       _coverageCheckingRef.current = false;
     }
+
+    // 점검 await 중 캔버스가 바뀌었으면 이 실행을 중단 — 옛 키 클로저로 진행 금지
+    if (wsKeyRef.current !== wsKey) return;
 
     setRunning(true);
     setRunError(null);
