@@ -160,7 +160,7 @@ class KisDataSource(DataSource):
             cached = self._ohlcv_cache.get(key)
             if cached is not None:
                 frames.append(cached)
-                report_progress(i, total, label="OHLCV")
+                report_progress(i, total, label="KIS 실호출(OHLCV)")
                 continue
             try:
                 rows = self._fetch_ohlcv_paged(ticker, start, end)
@@ -175,7 +175,7 @@ class KisDataSource(DataSource):
             normalized = _normalize_ohlcv(rows, ticker)
             self._ohlcv_cache[key] = normalized
             frames.append(normalized)
-            report_progress(i, total, label="OHLCV")
+            report_progress(i, total, label="KIS 실호출(OHLCV)")
         return pd.concat(frames, ignore_index=True)
 
     def _fetch_ohlcv_paged(
@@ -287,7 +287,7 @@ class KisDataSource(DataSource):
         total = len(tickers)
         frames: list[pd.DataFrame] = []
         for i, ticker in enumerate(tickers, 1):
-            report_progress(i, total, label="수급")  # 상단(try 밖) — 중지 우선
+            report_progress(i, total, label="KIS 실호출(수급)")  # 상단(try 밖) — 중지 우선
             try:
                 acc = self._fetch_investor_paged(ticker, start, end, s)
             except PipelineCancelledError:

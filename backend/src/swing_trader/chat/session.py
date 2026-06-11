@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -72,12 +73,17 @@ class ChatSessionManager:
             collected_text: list[str] = []
             actions: list[dict] = []
             try:
-                async for ev in self._adapter.send(prompt, workspace=workspace):
-                    if ev.type == "assistant_text" and ev.text:
-                        collected_text.append(ev.text)
-                    if ev.type == "action" and ev.action:
-                        actions.append(ev.action)
-                    yield ev
+                # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
+                # (소비자 cancel이 첫 스텝 전 도달)에서도 GC에 안 매달린다
+                async with aclosing(
+                    self._adapter.send(prompt, workspace=workspace)
+                ) as stream:
+                    async for ev in stream:
+                        if ev.type == "assistant_text" and ev.text:
+                            collected_text.append(ev.text)
+                        if ev.type == "action" and ev.action:
+                            actions.append(ev.action)
+                        yield ev
             except Exception as e:  # noqa: BLE001 — 어댑터 장애를 채팅 에러로 변환
                 yield ChatEvent(type="error", message=str(e))
             finally:

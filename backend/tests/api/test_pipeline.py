@@ -608,3 +608,31 @@ def test_cache_coverage_not_checkable_without_backtest_trade(client):
     res = client.post("/pipeline/cache-coverage", json=spec)
     assert res.status_code == 200
     assert res.json()["checkable"] is False
+
+
+def test_cache_coverage_tolerates_malformed_dates(client):
+    """편집 중 비정형 날짜는 500이 아니라 checkable=False로 조용히 비켜선다."""
+    spec = {
+        "nodes": [
+            {
+                "id": "src",
+                "type": "custom_tickers_source",
+                "params": {"tickers": ["005930"]},
+            },
+            {
+                "id": "bt",
+                "type": "trade",
+                "params": {
+                    "mode": "백테스트",
+                    "start_date": "2024-13-99",
+                    "end_date": "nope",
+                    "max_positions": 5,
+                    "stop_loss_pct": 0.05,
+                },
+            },
+        ],
+        "edges": [{"source": "src", "target": "bt"}],
+    }
+    res = client.post("/pipeline/cache-coverage", json=spec)
+    assert res.status_code == 200
+    assert res.json()["checkable"] is False

@@ -102,12 +102,15 @@ def cache_coverage(
             and p.get("start_date")
             and p.get("end_date")
         ):
-            periods.append(
-                (
-                    datetime.date.fromisoformat(str(p["start_date"])),
-                    datetime.date.fromisoformat(str(p["end_date"])),
+            try:
+                periods.append(
+                    (
+                        datetime.date.fromisoformat(str(p["start_date"])),
+                        datetime.date.fromisoformat(str(p["end_date"])),
+                    )
                 )
-            )
+            except ValueError:
+                continue  # 편집 중 비정형 날짜 — 점검 불가로 조용히 skip (fail-open)
     if cov_fn is None or not periods:
         return {"checkable": False, "total": 0, "missing": 0}
     start = min(s for s, _ in periods)
