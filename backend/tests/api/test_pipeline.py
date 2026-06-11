@@ -15,7 +15,6 @@ from swing_trader.dependencies import (
     get_trade_client,
 )
 from swing_trader.main import app
-from swing_trader.run_history import RunHistory
 
 
 class _FakeDataSource(DataSource):
@@ -457,21 +456,11 @@ def test_failed_run_not_recorded_in_run_history(client):
 # 캔버스 키(workspace) 바인딩 — POST 쿼리 파라미터·WS 첫 메시지의
 # workspace가 RunHistory 기록에 바인딩된다 (캔버스 스코프화 스펙 §1).
 # 값 검증은 하지 않는다(None 허용) — 형식 검증은 채팅 도구 경로의 몫.
+# (run_history는 conftest의 client 픽스처가 인메모리로 격리)
 # ─────────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def isolated_run_history(client):
-    """lifespan RunHistory(path=.cache/...)를 인메모리로 격리 — 실 파일 오염 방지."""
-    prev = client.app.state.run_history
-    client.app.state.run_history = RunHistory()
-    yield client.app.state.run_history
-    client.app.state.run_history = prev
-
-
-def test_ws_run_records_workspace(
-    client, ws_backtest_data_source, isolated_run_history
-):
+def test_ws_run_records_workspace(client, ws_backtest_data_source):
     """WS 첫 메시지의 workspace가 RunHistory에 바인딩된다."""
     spec = {
         "nodes": [
@@ -488,14 +477,12 @@ def test_ws_run_records_workspace(
         events = _drain_ws(ws)
     types = [e["type"] for e in events]
     assert "done" in types, f"no done event; got {types}"
-    rec = isolated_run_history.latest(0)
+    rec = client.app.state.run_history.latest(0)
     assert rec is not None
     assert rec.workspace == "user/gc"
 
 
-def test_post_run_records_workspace_query_param(
-    client, ws_backtest_data_source, isolated_run_history
-):
+def test_post_run_records_workspace_query_param(client, ws_backtest_data_source):
     """POST ?workspace= 쿼리 파라미터가 RunHistory에 바인딩된다."""
     spec = {
         "nodes": [
@@ -509,7 +496,7 @@ def test_post_run_records_workspace_query_param(
     }
     res = client.post("/pipeline/run?workspace=draft", json=spec)
     assert res.status_code == 200
-    assert isolated_run_history.latest(0).workspace == "draft"
+    assert client.app.state.run_history.latest(0).workspace == "draft"
 
 
 def test_issue_score_threads_disclosure_and_judge_through_http_di(client):

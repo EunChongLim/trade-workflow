@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from swing_trader.main import app
 from swing_trader.nodes.registry import clear_registry
+from swing_trader.run_history import RunHistory
 
 
 @pytest.fixture(autouse=True)
@@ -22,4 +23,7 @@ def _clean_registry():
 def client():
     # TestClient의 context manager가 lifespan을 트리거 → startup에서 register_all_nodes
     with TestClient(app) as c:
+        # lifespan의 RunHistory(path=.cache/run_history.jsonl)를 인메모리로 격리 —
+        # 성공 실행 테스트가 실 파일(AI 패널 데이터원)에 기록을 남기지 않도록.
+        c.app.state.run_history = RunHistory()
         yield c
