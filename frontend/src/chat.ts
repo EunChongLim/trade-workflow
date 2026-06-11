@@ -90,43 +90,81 @@ export async function restoreSnapshot(
 
 export interface ChatSocket {
   send(text: string, context?: { workspace?: string }): void;
+  /** 백오프 대기를 건너뛰고 즉시 재연결 시도 — 수동 [재연결] 버튼용. */
+  reconnectNow(): void;
+  /** 명시 종료 — 재연결 타이머 정리, 이후 onStatus 호출 없음. */
   close(): void;
 }
 
+const BACKOFF_MS = [1000, 2000, 4000, 8000];
+
 /** `/ws/chat` WebSocket 연결 + ChatEvent 스트림 수신.
- *  WS URL 방식: workspaces.ts subscribeWorkspaces와 동일하게
- *  `scheme://${window.location.host}/ws/chat` 사용.
- *  연결 실패 시 onClose 호출 — 재연결은 ChatPanel이 담당.
+ *  끊김 시 자동 backoff 재연결 — subscribeWorkspaces(workspaces.ts)와 동형.
+ *  백엔드보다 페이지가 먼저 뜨는 기동 순서 레이스에서도 스스로 복구한다.
+ *  onStatus(true)=연결 수립(onopen), onStatus(false)=끊김(자동 재시도 진행 중).
  */
 export function connectChat(
   onEvent: (e: ChatEvent) => void,
-  onClose?: () => void,
+  onStatus?: (connected: boolean) => void,
 ): ChatSocket {
-  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const url = `${scheme}//${window.location.host}/ws/chat`;
-  const ws = new WebSocket(url);
+  let attempt = 0;
+  let ws: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
 
-  ws.onmessage = (e) => {
-    const event = parseChatEvent(e.data);
-    onEvent(event);
+  const connect = (): void => {
+    if (closed) return;
+    const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${scheme}//${window.location.host}/ws/chat`);
+    ws.onopen = () => {
+      attempt = 0; // 성공 — backoff 초기화
+      onStatus?.(true);
+    };
+    ws.onmessage = (e) => {
+      onEvent(parseChatEvent(e.data));
+    };
+    ws.onerror = () => {
+      // onclose가 자동으로 따라옴 — 별도 처리 불요
+    };
+    ws.onclose = () => {
+      if (closed) return;
+      onStatus?.(false);
+      const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+      attempt += 1;
+      retryTimer = setTimeout(connect, delay);
+    };
   };
 
-  ws.onerror = () => {
-    // onclose가 자동으로 따라옴 — 별도 처리 불요
-  };
-
-  ws.onclose = () => {
-    onClose?.();
-  };
+  connect();
 
   return {
     send(text: string, context?: { workspace?: string }): void {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws !== null && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ text, context }));
       }
     },
+    reconnectNow(): void {
+      if (closed) return;
+      attempt = 0;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        connect();
+        return;
+      }
+      if (ws === null || ws.readyState === WebSocket.CLOSED) {
+        connect();
+      }
+      // CONNECTING/OPEN이면 이미 진행 중 — no-op
+    },
     close(): void {
-      ws.close();
+      closed = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      ws?.close();
+      ws = null;
     },
   };
 }

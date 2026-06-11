@@ -44,7 +44,6 @@ export function ChatPanel({
 
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const closedManuallyRef = useRef(false);
   // callbackRef — 마운트 1회 소켓 핸들러가 최신 prop을 항상 참조하도록
   const onWorkspaceWrittenRef = useRef(onWorkspaceWritten);
   useEffect(() => {
@@ -74,7 +73,6 @@ export function ChatPanel({
 
     return () => {
       cancelled = true;
-      closedManuallyRef.current = true;
       socketRef.current?.close();
       socketRef.current = null;
     };
@@ -86,7 +84,6 @@ export function ChatPanel({
   }, [messages]);
 
   function openSocket(): void {
-    closedManuallyRef.current = false;
     const sock = connectChat(
       (event) => {
         if (event.type === "assistant_text") {
@@ -111,16 +108,13 @@ export function ChatPanel({
           setBusy(false);
         }
       },
-      () => {
-        // onClose — 스트리밍 중 연결 끊겨도 입력 복구
-        if (!closedManuallyRef.current) {
-          setConnected(false);
-          setBusy(false);
-        }
+      (ok) => {
+        // onStatus — 자동 재연결은 connectChat 내부(backoff). 끊기면 입력 복구.
+        setConnected(ok);
+        if (!ok) setBusy(false);
       },
     );
     socketRef.current = sock;
-    setConnected(true);
   }
 
   function handleSend(text: string): void {
@@ -147,9 +141,7 @@ export function ChatPanel({
   }
 
   function handleReconnect(): void {
-    socketRef.current?.close();
-    socketRef.current = null;
-    openSocket();
+    socketRef.current?.reconnectNow();
   }
 
   function handleRestore(namespace: string, name: string): void {
@@ -196,9 +188,9 @@ export function ChatPanel({
       {/* 연결 끊김 배너 */}
       {!connected && (
         <div className={styles.reconnect}>
-          연결 끊김 —{" "}
+          연결 끊김 — 자동 재연결 중…{" "}
           <button type="button" onClick={handleReconnect}>
-            재연결
+            지금 재연결
           </button>
         </div>
       )}

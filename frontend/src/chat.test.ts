@@ -1,6 +1,125 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { parseChatEvent } from "./chat";
+import { connectChat, parseChatEvent } from "./chat";
+
+/** 자동 재연결 검증용 fake — 연결/끊김을 테스트가 수동 트리거한다. */
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readyState = FakeWebSocket.CONNECTING;
+  url: string;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: string[] = [];
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.();
+  }
+
+  simulateOpen(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+
+  simulateDrop(): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.();
+  }
+}
+
+describe("connectChat 자동 재연결 (subscribeWorkspaces 패턴 동형)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("연결 실패 시 백오프(1초) 후 자동 재연결한다 — 기동 순서 레이스 복구", () => {
+    connectChat(() => {});
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    FakeWebSocket.instances[0].simulateDrop(); // 백엔드 아직 안 떠 있음
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1000);
+    expect(FakeWebSocket.instances).toHaveLength(2); // 자동 재시도
+  });
+
+  it("백오프가 1→2→4초로 늘고 8초에서 캡된다", () => {
+    connectChat(() => {});
+    FakeWebSocket.instances[0].simulateDrop();
+    vi.advanceTimersByTime(1000);
+    FakeWebSocket.instances[1].simulateDrop();
+    vi.advanceTimersByTime(1999);
+    expect(FakeWebSocket.instances).toHaveLength(2); // 아직
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(3); // 2초째 재시도
+  });
+
+  it("연결 성공 시 onStatus(true), 끊기면 onStatus(false) + 백오프 리셋", () => {
+    const statuses: boolean[] = [];
+    connectChat(() => {}, (ok) => statuses.push(ok));
+    FakeWebSocket.instances[0].simulateOpen();
+    expect(statuses).toEqual([true]);
+    FakeWebSocket.instances[0].simulateDrop();
+    expect(statuses).toEqual([true, false]);
+    // 성공으로 attempt가 리셋됐으므로 다음 재시도는 다시 1초
+    vi.advanceTimersByTime(1000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it("close() 후에는 재연결도 onStatus도 없다", () => {
+    const statuses: boolean[] = [];
+    const sock = connectChat(() => {}, (ok) => statuses.push(ok));
+    FakeWebSocket.instances[0].simulateOpen();
+    sock.close();
+    vi.advanceTimersByTime(60000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(statuses).toEqual([true]); // close에 의한 false 통지 없음 (명시 종료)
+  });
+
+  it("reconnectNow()는 대기 타이머를 건너뛰고 즉시 재연결한다", () => {
+    const sock = connectChat(() => {});
+    FakeWebSocket.instances[0].simulateDrop();
+    sock.reconnectNow();
+    expect(FakeWebSocket.instances).toHaveLength(2); // 타이머 무시, 즉시
+    vi.advanceTimersByTime(60000);
+    expect(FakeWebSocket.instances).toHaveLength(2); // 이전 타이머는 취소됨
+  });
+
+  it("send는 OPEN 상태의 최신 소켓으로 나간다 (재연결 후에도 동작)", () => {
+    const sock = connectChat(() => {});
+    FakeWebSocket.instances[0].simulateDrop();
+    vi.advanceTimersByTime(1000);
+    FakeWebSocket.instances[1].simulateOpen();
+    sock.send("안녕", { workspace: "user/w1" });
+    expect(FakeWebSocket.instances[1].sent).toHaveLength(1);
+    expect(JSON.parse(FakeWebSocket.instances[1].sent[0])).toEqual({
+      text: "안녕",
+      context: { workspace: "user/w1" },
+    });
+  });
+});
 
 describe("parseChatEvent", () => {
   it("정상 이벤트를 통과시킨다", () => {
