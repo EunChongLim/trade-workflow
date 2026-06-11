@@ -1,4 +1,6 @@
 """AI 패널 API — history/reset/restore-snapshot + WS 채팅 (fake 어댑터)."""
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -53,13 +55,85 @@ def test_ws_chat_multiple_turns_one_connection(client):
 
 def test_history_and_reset(client):
     with client.websocket_connect("/ws/chat") as ws:
-        ws.send_json({"text": "hi"})
+        ws.send_json({"text": "hi", "context": {"workspace": "user/mine"}})
+        while ws.receive_json()["type"] != "done":
+            pass
+    hist = client.get("/chat/history", params={"workspace": "user/mine"}).json()
+    assert len(hist) == 2
+    client.post("/chat/reset", json={"workspace": "user/mine"})
+    assert client.get("/chat/history", params={"workspace": "user/mine"}).json() == []
+
+
+def test_history_and_reset_default_to_draft(client):
+    """workspace 파라미터 생략 시 draft 스레드 기본 — Query/Body 기본값 경로."""
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"text": "hi"})  # context 없음 = draft
         while ws.receive_json()["type"] != "done":
             pass
     hist = client.get("/chat/history").json()
     assert len(hist) == 2
     client.post("/chat/reset")
     assert client.get("/chat/history").json() == []
+
+
+def test_events_echo_workspace(client):
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"text": "안녕", "context": {"workspace": "user/mine"}})
+        e1 = ws.receive_json()
+        assert e1["workspace"] == "user/mine"
+        while ws.receive_json()["type"] != "done":
+            pass
+
+
+def test_history_rejects_invalid_workspace(client):
+    assert client.get("/chat/history", params={"workspace": "etc/x"}).status_code == 422
+    assert client.post("/chat/reset", json={"workspace": "../evil"}).status_code == 422
+
+
+class SlowAdapter:
+    """cancel 검증용 — 이벤트 사이에 대기."""
+
+    def __init__(self):
+        self.cancelled = False
+
+    async def send(self, text, *, workspace):
+        try:
+            yield ChatEvent(type="assistant_text", text="chunk1")
+            await asyncio.sleep(30)  # cancel이 오면 여기서 중단 신호 수신
+            yield ChatEvent(type="assistant_text", text="chunk2")
+        except (GeneratorExit, asyncio.CancelledError):
+            # 실측: dual-pump의 next_ev 태스크 cancel은 CancelledError를 주입하고
+            # (소비자 aclose 경로면 GeneratorExit) — 둘 다 "중단 신호"다.
+            # 실어댑터(agent.py)는 finally 기반 produce-cancel이라 어느 쪽이든 SDK 정리.
+            self.cancelled = True
+            raise
+
+    async def reset(self, workspace): ...
+
+
+def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
+    adapter = SlowAdapter()
+    manager = ChatSessionManager(adapter, log_dir=tmp_path / "chat")
+    with TestClient(app) as c:
+        c.app.state.chat_manager = manager
+        try:
+            with c.websocket_connect("/ws/chat") as ws:
+                ws.send_json({"text": "긴 작업", "context": {"workspace": "draft"}})
+                assert ws.receive_json()["type"] == "assistant_text"
+                ws.send_json({"type": "cancel"})
+                # cancelled 이벤트 수신 (그 전에 도착한 이벤트는 스킵)
+                while True:
+                    ev = ws.receive_json()
+                    if ev["type"] == "cancelled":
+                        break
+                assert adapter.cancelled
+                # 같은 연결에서 다음 턴이 가능해야 한다 (lock 해제 검증) — SlowAdapter는
+                # scripts가 없으니 두 번째 턴은 다시 chunk1 yield 후 대기 → 한 이벤트만 받고 종료
+                ws.send_json({"text": "다음 턴", "context": {"workspace": "draft"}})
+                assert ws.receive_json()["type"] == "assistant_text"
+        finally:
+            if hasattr(app.state, "chat_manager"):
+                delattr(app.state, "chat_manager")
 
 
 def test_restore_snapshot_endpoint(client):

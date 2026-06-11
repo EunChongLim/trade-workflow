@@ -165,6 +165,8 @@ def test_invalid_workspace_yields_error_event(tmp_path):
     mgr = ChatSessionManager(FakeAdapter([]), log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("hi", context={"workspace": "etc/../x"})))
     assert out[-1].type == "error"
+    assert "캔버스 키" in out[-1].message      # 검증 출처 핀 (어댑터 IndexError가 아니라)
+    assert list(tmp_path.iterdir()) == []      # 디렉토리·로그 미생성 핀 (부작용 0)
 
 
 def test_reset_scopes_to_one_workspace(tmp_path):
