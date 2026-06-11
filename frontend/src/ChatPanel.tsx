@@ -88,9 +88,12 @@ export function ChatPanel({
             ]);
           }
           // 완성된 턴을 서버 로그와 재동기화 (스레드 이탈-복귀 케이스 보정)
+          // (error/cancelled는 재동기화 안 함 — 직후 띄운 경고·중단 카드가 서버 로그에 없어 덮이면 사라지기 때문. 턴 중 이탈-복귀 갭은 다음 전환 시 자가 복구)
           if (mine && event.type === "done") {
-            void getChatHistory(threadKeyRef.current)
+            const key = threadKeyRef.current;
+            void getChatHistory(key)
               .then((history) => {
+                if (threadKeyRef.current !== key) return; // 전환됐으면 stale 응답 폐기
                 setMessages(
                   history.map((entry) => ({
                     role: entry.role,
