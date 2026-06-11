@@ -141,16 +141,19 @@ export interface PipelineRunHandle {
   close(): void;
 }
 
-/** WebSocket으로 PipelineSpec을 실행하면서 진행 이벤트를 콜백으로 전달. */
+/** WebSocket으로 PipelineSpec을 실행하면서 진행 이벤트를 콜백으로 전달.
+ *  workspace: 이 실행이 속한 캔버스 키("user/foo"|"claude/bar"|"draft") —
+ *  백엔드 RunHistory 바인딩(AI 패널 "이 캔버스의 결과" 조회의 근거). */
 export function runPipelineStream(
   spec: PipelineSpec,
+  workspace: string,
   onEvent: (event: PipelineRunEvent) => void,
 ): PipelineRunHandle {
   const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${scheme}//${window.location.host}${WS_BASE}/pipeline/run`);
 
   ws.onopen = () => {
-    ws.send(JSON.stringify({ spec }));
+    ws.send(JSON.stringify({ spec, workspace }));
   };
   ws.onmessage = (e) => {
     try {

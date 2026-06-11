@@ -224,6 +224,10 @@ export default function App() {
   const [currentWorkspace, setCurrentWorkspace] = useState<WorkspaceRef | null>(
     null,
   );
+  // 캔버스 키 — 런 기록·AI 대화·모니터 슬롯의 공통 식별자 (스펙 §0)
+  const wsKey = currentWorkspace
+    ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
+    : "draft";
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
 
   useEffect(() => {
@@ -346,7 +350,7 @@ export default function App() {
 
     const spec = buildPipelineSpec(nodes, edges);
     if (referenceTime) spec.reference_time = referenceTime;
-    const handle = runPipelineStream(spec, (event) => {
+    const handle = runPipelineStream(spec, wsKey, (event) => {
       switch (event.type) {
         case "started":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "running" }));
@@ -451,7 +455,7 @@ export default function App() {
       }
     });
     runHandleRef.current = handle;
-  }, [nodes, edges, library, focusAndSelect, referenceTime]);
+  }, [nodes, edges, library, focusAndSelect, referenceTime, wsKey]);
 
   // 자동매매 활성화용 — 구조검증(validate.ts 재사용, Run과 동일)
   // 통과 시 캔버스 스펙. autotrade 정책(Trade 실테스트)은 백엔드 422.
@@ -710,9 +714,8 @@ export default function App() {
   }, [currentWorkspace, reloadCurrentWorkspaceSilently]);
 
   // currentWorkspace 문자열 ("ns/name") — ChatPanel prop.
-  const currentWorkspaceStr = currentWorkspace
-    ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
-    : undefined;
+  // wsKey와 달리 드래프트를 undefined로 표현 (ChatPanel은 "캔버스 없음" 의미).
+  const currentWorkspaceStr = currentWorkspace ? wsKey : undefined;
 
   return (
     <div
