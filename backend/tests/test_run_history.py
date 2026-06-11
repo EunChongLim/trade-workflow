@@ -140,6 +140,16 @@ def test_record_survives_persist_failure(tmp_path: Path, monkeypatch):
     assert h.latest(0).workspace == "user/gc"
 
 
+def test_record_survives_serialization_failure(tmp_path: Path):
+    """JSON 직렬화 불가 페이로드도 record는 in-memory로 성공한다."""
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    res = _result()
+    res.node_results["bt"][0]["metrics"] = {"x": object()}  # json.dumps TypeError 유발
+    h.record(_spec_with_trade(), res, workspace="user/gc")  # no raise
+    assert h.latest(0).workspace == "user/gc"
+
+
 def test_load_compact_rewrite_failure_keeps_loaded_records(
     tmp_path: Path, monkeypatch
 ):

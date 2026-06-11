@@ -21,9 +21,7 @@ from ..nodes.registry import list_nodes
 from ..run_history import RunHistory
 from ..workspaces import WorkspaceStore
 from .snapshots import WorkspaceSnapshotStore
-
-ALLOWED_NAMESPACES = frozenset({"user", "claude"})  # api/workspaces.py와 동일 규약
-NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+from .wskey import ALLOWED_NAMESPACES, NAME_PATTERN, validate_workspace
 
 TOOL_NAMES = (
     "read_node_catalog",
@@ -50,6 +48,11 @@ class ChatToolService:
         self._run_history = run_history
         self._scratch_root = Path(scratch_root)
         self._on_action = on_action or (lambda _a: None)
+        self._current_workspace: str | None = None
+
+    def set_current_workspace(self, workspace: str | None) -> None:
+        """현재 대화 중인 캔버스 키 — 어댑터가 매 턴 설정 (전역 1턴 직렬화라 레이스 없음)."""
+        self._current_workspace = workspace
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
@@ -121,14 +124,51 @@ class ChatToolService:
 
     # ── 조회·생성 도구 ───────────────────────────────────────────────────────
 
-    def read_backtest_result(self, run_index: int = 0) -> dict:
-        """최근 백테스트 결과 — metrics + diagnostics + 거래내역(≤50행). run_index=0이 최신."""
-        rec = self._run_history.latest(run_index)
-        if rec is None:
-            raise ValueError(
-                "실행 기록이 없다 — 사용자에게 캔버스에서 백테스트를 실행해 달라고 안내하라"
-            )
+    def read_backtest_result(self, run_index: int = 0, workspace: str | None = None) -> dict:
+        """캔버스의 최근 백테스트 결과. 기본=현재 대화 캔버스, workspace로 명시 조회.
+
+        해당 캔버스 기록이 없으면 에러 대신 fallback 안내 페이로드(no_run_for_workspace
+        + global_latest)를 반환한다 — AI가 "직전 draft 런을 볼까요?"처럼 정직하게
+        안내할 수 있게 (스펙 §1, draft→저장 직후 흐름).
+        """
+        if workspace is not None:
+            validate_workspace(workspace)
+        target = workspace or self._current_workspace
+        if target is not None:
+            rec = self._run_history.latest_for(target, run_index)
+            if rec is None:
+                g = self._run_history.latest(0)
+                if g is None:
+                    raise ValueError(
+                        "실행 기록이 없다 — 사용자에게 캔버스에서 백테스트를 실행해 달라고 안내하라"
+                    )
+                return {
+                    "no_run_for_workspace": target,
+                    "global_latest": {
+                        "workspace": g.workspace,
+                        "at": g.at.isoformat(),
+                        "run_id": g.run_id,
+                    },
+                    "hint": (
+                        "이 캔버스에서 실행된 백테스트 기록이 없다. global_latest 런을 볼지 "
+                        "사용자에게 물어보고, 원하면 workspace 인자로 조회하라."
+                    ),
+                }
+        else:
+            rec = self._run_history.latest(run_index)
+            if rec is None:
+                raise ValueError(
+                    "실행 기록이 없다 — 사용자에게 캔버스에서 백테스트를 실행해 달라고 안내하라"
+                )
+        self._on_action({
+            "kind": "backtest_result_read",
+            "workspace": rec.workspace,
+            "at": rec.at.isoformat(),
+            "run_id": rec.run_id,
+        })
         return {
+            "workspace": rec.workspace,
+            "run_id": rec.run_id,
             "at": rec.at.isoformat(),
             "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
             "node_row_counts": rec.node_row_counts,

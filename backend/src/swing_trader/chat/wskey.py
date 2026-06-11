@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import re
 
-ALLOWED_NAMESPACES = frozenset({"user", "claude"})  # tools.py와 동일 규약
-_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+ALLOWED_NAMESPACES = frozenset({"user", "claude"})  # api/workspaces.py와 동일 규약
+NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")  # tools.py가 import해 단일 원천으로 공유
 
 DRAFT = "draft"
 
@@ -19,7 +19,7 @@ def validate_workspace(workspace: str) -> None:
     if workspace == DRAFT:
         return
     ns, sep, name = workspace.partition("/")
-    if not sep or ns not in ALLOWED_NAMESPACES or not _NAME_PATTERN.fullmatch(name):
+    if not sep or ns not in ALLOWED_NAMESPACES or not NAME_PATTERN.fullmatch(name):
         raise ValueError(
             f"캔버스 키 {workspace!r}는 'draft' 또는 'user|claude/<이름>' 형식이어야 한다"
         )

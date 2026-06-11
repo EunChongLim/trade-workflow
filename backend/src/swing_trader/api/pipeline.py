@@ -65,6 +65,8 @@ def run_pipeline(
 ) -> PipelineResult:
     # workspace(캔버스 키)는 검증 없이 그대로 기록 — None=외부 호출의 정직한
     # 표현 (스펙 §1). 형식 검증은 채팅 도구 경로의 몫.
+    # `?workspace=`(빈 문자열)가 제3의 유령 값으로 기록되지 않도록 — WS 경로의 or None과 대칭.
+    workspace = workspace or None
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,

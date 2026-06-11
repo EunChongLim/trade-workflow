@@ -25,5 +25,8 @@ def client():
     with TestClient(app) as c:
         # lifespan의 RunHistory(path=.cache/run_history.jsonl)를 인메모리로 격리 —
         # 성공 실행 테스트가 실 파일(AI 패널 데이터원)에 기록을 남기지 않도록.
+        # 주의: lifespan의 ChatToolService는 기동 시점의 실 RunHistory를 캡처 — 이 swap 후
+        # 둘은 다른 인스턴스다(채팅 도구 경유 런 조회 통합 테스트를 여기 쓰지 말 것). 또한
+        # lifespan의 _load_and_compact가 실 파일을 rewrite하므로 무접촉 보장은 아님(append만 차단).
         c.app.state.run_history = RunHistory()
         yield c

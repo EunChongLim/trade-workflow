@@ -213,9 +213,11 @@ class ClaudeAgentAdapter:
         @tool(
             name="read_backtest_result",
             description=(
-                "최근 백테스트 결과를 반환한다 — metrics(수익률·MDD·승률)와 "
-                "diagnostics(청산 사유 분포·손익비·funnel·거래내역). "
-                "run_index=0이 최신. 수치 없이 단정하지 말고 이 도구 결과를 근거로 해석하라."
+                "캔버스의 최근 백테스트 결과를 반환한다 — metrics(수익률·MDD·승률)와 "
+                "diagnostics(청산 사유 분포·손익비·funnel·거래내역). 기본은 현재 대화 중인 "
+                "캔버스의 최신 런(run_index=0). 결과의 workspace·at(실행 시각)을 해석문에 "
+                "명시하라. no_run_for_workspace가 오면 그 캔버스 기록이 없는 것 — "
+                "global_latest를 볼지 사용자에게 물어라. 수치 없이 단정하지 말라."
             ),
             input_schema={
                 "type": "object",
@@ -223,14 +225,22 @@ class ClaudeAgentAdapter:
                     "run_index": {
                         "type": "integer",
                         "description": "0=최신, 1=직전 등 (기본 0)",
-                    }
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "조회할 캔버스 키 (예: user/foo, draft). 생략=현재 캔버스",
+                    },
                 },
                 "required": [],
             },
         )
         async def _read_backtest_result(args: dict) -> dict:
             try:
-                return _text_result(svc.read_backtest_result(args.get("run_index", 0)))
+                return _text_result(
+                    svc.read_backtest_result(
+                        args.get("run_index", 0), workspace=args.get("workspace")
+                    )
+                )
             except Exception as e:  # noqa: BLE001
                 return _error_result(e)
 

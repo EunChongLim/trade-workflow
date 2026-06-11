@@ -1,7 +1,7 @@
 """ChatToolService — AI 패널 도구 6개 (ADR 0010)."""
 import pytest
 
-from swing_trader.nodes.pipeline import PipelineSpec
+from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
 
 
 def _valid_spec_dict(svc) -> dict:
@@ -67,16 +67,20 @@ def test_write_workspace_rejects_bad_namespace_or_name(svc):
 
 
 def test_tool_surface_is_exactly_six(svc):
-    """가드 회귀(ADR 0010) — public 표면 = 도구 6개뿐. 새 public 속성/메서드가 생기면 깨진다."""
+    """가드 회귀(ADR 0010) — 도구 표면 = 정확히 6개. 새 public 속성/메서드가 생기면 깨진다.
+
+    set_current_workspace는 어댑터 배선용(매 턴 캔버스 키 주입)이지 LLM 도구가 아니다 —
+    MCP 노출은 TOOL_NAMES 6개뿐 (test_agent_options의 allowed_tools 6개 어서션과 쌍).
+    """
     from swing_trader.chat.tools import TOOL_NAMES
     public = {m for m in dir(svc) if not m.startswith("_")}
-    assert public == set(TOOL_NAMES)
+    assert public == set(TOOL_NAMES) | {"set_current_workspace"}
+    assert len(TOOL_NAMES) == 6
 
 
 # ── Task 7: read_backtest_result + create_dev_issue ──────────────────────────
 
 def test_read_backtest_result_returns_latest(svc):
-    from swing_trader.nodes.pipeline import PipelineResult
     spec = PipelineSpec.model_validate({
         "nodes": [{"id": "bt", "type": "trade", "params": {"mode": "백테스트"}}],
         "edges": [],
@@ -87,11 +91,74 @@ def test_read_backtest_result_returns_latest(svc):
                                                  terminal_node_ids=["bt"]))
     out = svc.read_backtest_result()
     assert out["trade_summaries"][0]["metrics"]["total_return"] == 0.11
+    # 캔버스 스코프화 포맷 — workspace(미기록=None)·run_id·at 동봉
+    assert out["workspace"] is None
+    assert out["run_id"] and out["at"]
 
 
 def test_read_backtest_result_empty_raises(svc):
     with pytest.raises(ValueError, match="실행 기록이 없"):
         svc.read_backtest_result()
+
+
+# ── 캔버스 스코프화: read_backtest_result 캔버스 바인딩 + fallback ───────────
+
+def _record_run(svc, workspace):
+    spec = PipelineSpec.model_validate({
+        "nodes": [
+            {"id": "src", "type": "custom_tickers_source", "params": {"tickers": ["005930"]}},
+            {"id": "bt", "type": "trade", "params": {"mode": "백테스트"}},
+        ],
+        "edges": [{"source": "src", "target": "bt"}],
+        "reference_time": "2024-03-31",
+    })
+    result = PipelineResult(
+        node_results={"bt": [{"ticker": "005930", "return_pct": 0.05,
+                              "metrics": {"total_return": 0.11}}]},
+        terminal_node_ids=["bt"],
+    )
+    svc._run_history.record(spec, result, workspace=workspace)
+
+
+def test_read_backtest_defaults_to_current_workspace(svc):
+    _record_run(svc, "user/a")
+    _record_run(svc, "draft")  # 전역 최신은 draft
+    svc.set_current_workspace("user/a")
+    out = svc.read_backtest_result()
+    assert out["workspace"] == "user/a"
+    assert out["run_id"]
+    # 읽음 액션 발행 (스펙 §1 투명화)
+    kinds = [a["kind"] for a in svc._test_actions]
+    assert "backtest_result_read" in kinds
+
+
+def test_read_backtest_explicit_workspace_overrides(svc):
+    _record_run(svc, "user/a")
+    _record_run(svc, "draft")
+    svc.set_current_workspace("user/a")
+    assert svc.read_backtest_result(workspace="draft")["workspace"] == "draft"
+
+
+def test_read_backtest_no_run_for_workspace_returns_fallback(svc):
+    _record_run(svc, "draft")
+    svc.set_current_workspace("user/none")
+    out = svc.read_backtest_result()
+    assert out["no_run_for_workspace"] == "user/none"
+    assert out["global_latest"]["workspace"] == "draft"
+    # fallback은 에러가 아니고, 읽음 액션도 발행하지 않는다
+    assert all(a["kind"] != "backtest_result_read" for a in svc._test_actions)
+
+
+def test_read_backtest_no_runs_at_all_raises(svc):
+    svc.set_current_workspace("user/a")
+    with pytest.raises(ValueError):
+        svc.read_backtest_result()
+
+
+def test_read_backtest_without_context_uses_global_latest(svc):
+    _record_run(svc, "user/a")
+    out = svc.read_backtest_result()  # set_current_workspace 미호출
+    assert out["workspace"] == "user/a"
 
 
 def test_create_dev_issue_writes_markdown(svc):
