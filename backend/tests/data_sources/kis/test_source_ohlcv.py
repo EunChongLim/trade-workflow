@@ -89,7 +89,10 @@ def test_multi_ticker_concat_and_progress():
     finally:
         restore_sink(prev)
     assert set(out["ticker"]) == {"A", "B"}
-    assert [e["done"] for e in events if e["type"] == "node_progress"] == [1, 2]
+    progress = [e for e in events if e["type"] == "node_progress"]
+    assert [e["done"] for e in progress] == [1, 2]
+    # 이슈 02 사용자 가시 신호 핀 — 미캐시 구간이 KIS 실호출임을 label로 명시
+    assert all(e["label"] == "KIS 실호출(OHLCV)" for e in progress)
 
 
 def test_pagination_over_100_rows():

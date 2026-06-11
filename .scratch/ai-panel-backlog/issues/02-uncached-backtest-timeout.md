@@ -2,7 +2,7 @@
 
 # 미캐시 구간 전체시장 백테스트가 KIS 실호출로 600초+ 타임아웃
 
-Status: needs-triage
+Status: resolved (2026-06-12 — 사전 점검+경고 & miss label, ADR 0010 개정)
 Source: AI 패널 라이브 스모크 (T15, 2026-06-11)
 
 ## 증상
@@ -38,6 +38,8 @@ AI 패널이 `all_market_source`로 만든 매매법을 캐시 범위 밖(또는
 - AI 패널 시스템 프롬프트에 캐시 범위 안내 추가 — 가장 싼 1차. 단 실측상 커버리지가
   종목마다 달라(재현 조건 참조) 고정 문구는 근사 안내만 가능
 - 명시적 캐시 워밍 액션(기간 지정 fetch — `feedback_explicit_over_automatic` 패턴)
+
+→ 채택: 사전 점검+경고(cache-coverage API+confirm) & 실행 중 miss 노출(label "KIS 실호출"). 캐시 워밍 액션은 보류.
 
 ## 참조
 

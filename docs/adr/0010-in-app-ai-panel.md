@@ -92,3 +92,23 @@ AI는 백테스트를 직접 실행하지 않는다. 백테스트 실행 버튼�
 - **프론트 배지**: 캔버스에 "AI가 수정함" 배지 표시, 새로고침은 사용자 명시 액션 — 미저장 편집 보호.
 
 근거 설계: 스펙 [docs/superpowers/specs/2026-06-10-ai-panel-pivot-design.md](../superpowers/specs/2026-06-10-ai-panel-pivot-design.md), 개정 [ADR 0007](0007-claude-canvas-workspace-sync.md).
+
+## 개정 — 캔버스 스코프화 (2026-06-12)
+
+UI 스모크에서 "AI가 어느 캔버스의 런을 읽는지 아무도 모른다"가 드러나
+(스펙 [2026-06-12-canvas-scoping-design.md](../superpowers/specs/2026-06-12-canvas-scoping-design.md))
+다음을 개정한다. 가드 3종(②④)은 불변.
+
+- **세션 구조**: 전역 1 스레드 → **캔버스 키별 스레드**(`user/*`·`claude/*`·`draft`).
+  로그 `.cache/chat/{키}/messages.jsonl`, SDK resume 세션도 키별. 동시 턴은 전역 1개 유지.
+- **RunHistory**: 메모리 전용·워크스페이스 무관 → **캔버스 키 바인딩 + `.cache/run_history.jsonl`
+  영속**(tail 50 compact, 영속 실패는 비치명). `read_backtest_result`는 기본이 현재 캔버스의
+  최신 런이며, 기록이 없으면 fallback 안내(no_run_for_workspace + global_latest)를 반환한다.
+  읽기에도 행동 카드(`backtest_result_read`)를 발행 — 어느 런을 읽었는지 항상 표시.
+- **턴 중단**: `/ws/chat`이 dual-pump로 턴 중 `{"type":"cancel"}`을 수신 — "hang 시 600초 대기"
+  함의 해소. 타임아웃·모델은 settings 매 턴 재조회(`chat_turn_timeout_sec` 신설,
+  "chat_model 재시작 반영" 함의 폐기).
+- **미캐시 백테스트(이슈 02)**: 실행 전 `POST /pipeline/cache-coverage` 사전 점검 +
+  확인 confirm, KIS 진행 label "KIS 실호출" 명시.
+- **Trade Monitor**(프론트): 전역 1 슬롯 → 캔버스 키별 IndexedDB 슬롯, 실행 시작 시 슬롯
+  전체 초기화 — "옛 실행 데이터가 새 것처럼 보이는" 혼동 제거.

@@ -214,6 +214,10 @@ _Avoid_: 알림, 토스트(별개 UI)
 AI가 워크스페이스를 덮어쓰기 직전 자동 보관하는 이전 본(최근 20). 복원은 최신부터 pop — 반복 복원 = 단계별 undo.
 _Avoid_: 버전 관리(git 아님), 백업(수동 함의)
 
+**캔버스 키 (Canvas Key)**:
+작업 데이터(런 기록·AI 대화 스레드·Trade Monitor 슬롯)를 묶는 식별자 — `user/<name>`·`claude/<name>`·`draft`(미저장 캔버스). 스펙 [2026-06-12 §0](docs/superpowers/specs/2026-06-12-canvas-scoping-design.md).
+_Avoid_: 워크스페이스와 동일시(워크스페이스는 저장본 — draft는 저장본이 아니지만 캔버스 키는 가짐)
+
 권위 출처: [ADR 0010](docs/adr/0010-in-app-ai-panel.md).
 
 ## Relationships
