@@ -1,14 +1,11 @@
-"""ChatSessionManager — 동시 1세션 직렬화 + 메시지 로그 영속 + 어댑터 중계.
+"""ChatSessionManager — 캔버스 키별 대화 스레드 + 전역 1턴 직렬화 (스펙 2026-06-12 §2).
 
-로그는 ``{log_dir}/messages.jsonl``(append). 어댑터(AgentAdapter)는 주입 —
-실 구현은 agent.py의 ClaudeAgentAdapter, 테스트는 fake (ADR 0009 격리 패턴).
+스레드별 로그: ``{log_dir}/{dir_key}/messages.jsonl``(append), 아카이브는
+``{log_dir}/{dir_key}/archive/``. 동시 턴은 전역 asyncio.Lock 1개 — 1인 도구.
+어댑터(AgentAdapter)는 주입 — 실 구현 agent.py, 테스트는 fake (ADR 0009 격리).
 
-Lock 해제 보장
---------------
-``send``는 async generator이므로 소비자가 중간에 ``aclose()``하면 GeneratorExit가
-발생한다. ``asyncio.Lock``의 ``async with`` 블록 안에서 yield 하면 aclose 시
-``__aexit__``이 호출되므로 lock은 정상 해제된다. 하지만 명시성과 예외 경로 추적을
-위해 ``acquire/release`` + ``try/finally``로 작성한다.
+Lock 해제 보장: ``send``는 async generator — 소비자 ``aclose()`` 시 GeneratorExit
+경로에서도 try/finally로 lock 해제 (기존 설계 유지).
 """
 
 from __future__ import annotations
@@ -21,34 +18,61 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .events import ChatEvent
+from .wskey import DRAFT, dir_key, validate_workspace
 
 
 class AgentAdapter(Protocol):
-    def send(self, text: str) -> AsyncIterator[ChatEvent]: ...
-    async def reset(self) -> None: ...
+    def send(self, text: str, *, workspace: str) -> AsyncIterator[ChatEvent]: ...
+    async def reset(self, workspace: str) -> None: ...
 
 
 class ChatSessionManager:
     def __init__(self, adapter: AgentAdapter, *, log_dir: Path) -> None:
         self._adapter = adapter
         self._log_dir = Path(log_dir)
-        self._log_path = self._log_dir / "messages.jsonl"
         self._lock = asyncio.Lock()
+        self._migrate_legacy_root_log()
+
+    def _migrate_legacy_root_log(self) -> None:
+        """1회 마이그레이션 — 캔버스 스코프 이전의 전역 로그를 아카이브로 이동.
+
+        어느 캔버스 대화인지 확정 불가라 특정 키로 옮기지 않는다 (스펙 §2).
+        """
+        legacy = self._log_dir / "messages.jsonl"
+        if not legacy.exists():
+            return
+        archive = self._log_dir / "archive"
+        archive.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        try:
+            legacy.rename(archive / f"legacy-{ts}.jsonl")
+        except OSError:
+            pass  # 이동 실패는 치명 아님 — 다음 기동에서 재시도
+
+    def _thread_dir(self, workspace: str) -> Path:
+        return self._log_dir / dir_key(workspace)
+
+    def _log_path(self, workspace: str) -> Path:
+        return self._thread_dir(workspace) / "messages.jsonl"
 
     async def send(
         self, text: str, context: dict[str, Any] | None = None
     ) -> AsyncIterator[ChatEvent]:
+        workspace = (context or {}).get("workspace") or DRAFT
+        try:
+            validate_workspace(workspace)
+        except ValueError as e:
+            yield ChatEvent(type="error", message=str(e))
+            return
         # lock 명시적 획득 — aclose() 시 finally로 보장 해제
         await self._lock.acquire()
         try:
-            self._append({"role": "user", "text": text})
-            prompt = text
-            if context and context.get("workspace"):
-                prompt = f"[현재 캔버스: {context['workspace']}]\n{text}"
+            self._append(workspace, {"role": "user", "text": text})
+            prompt = f"[현재 캔버스: {workspace}]\n{text}"
             collected_text: list[str] = []
             actions: list[dict] = []
             try:
-                async for ev in self._adapter.send(prompt):
+                async for ev in self._adapter.send(prompt, workspace=workspace):
                     if ev.type == "assistant_text" and ev.text:
                         collected_text.append(ev.text)
                     if ev.type == "action" and ev.action:
@@ -58,15 +82,18 @@ class ChatSessionManager:
                 yield ChatEvent(type="error", message=str(e))
             finally:
                 if collected_text or actions:
-                    self._append({"role": "assistant",
-                                  "text": "\n".join(collected_text), "actions": actions})
+                    self._append(workspace, {"role": "assistant",
+                                             "text": "\n".join(collected_text),
+                                             "actions": actions})
         finally:
             self._lock.release()
 
-    def history(self, limit: int = 200) -> list[dict]:
-        if not self._log_path.exists():
+    def history(self, workspace: str, limit: int = 200) -> list[dict]:
+        validate_workspace(workspace)
+        path = self._log_path(workspace)
+        if not path.exists():
             return []
-        lines = self._log_path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         result = []
         for line in lines[-limit:]:
             try:
@@ -75,21 +102,21 @@ class ChatSessionManager:
                 pass  # 손상 라인은 store.py _read 관용 패턴으로 skip (JSONDecodeError ⊂ ValueError)
         return result
 
-    async def reset(self) -> None:
-        """현재 세션을 아카이브하고 어댑터를 초기화한다.
-
-        진행 중 턴이 끝날 때까지 대기 — lock으로 직렬화하여 고아 로그 방지.
-        """
+    async def reset(self, workspace: str) -> None:
+        """해당 캔버스 스레드만 아카이브 + 어댑터 세션 초기화. 진행 중 턴 완료 대기."""
+        validate_workspace(workspace)
         async with self._lock:
-            await self._adapter.reset()
-            if self._log_path.exists():
-                archive = self._log_dir / "archive"
+            await self._adapter.reset(workspace)
+            path = self._log_path(workspace)
+            if path.exists():
+                archive = self._thread_dir(workspace) / "archive"
                 archive.mkdir(parents=True, exist_ok=True)
                 ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-                self._log_path.rename(archive / f"messages-{ts}.jsonl")
+                path.rename(archive / f"messages-{ts}.jsonl")
 
-    def _append(self, entry: dict) -> None:
-        self._log_dir.mkdir(parents=True, exist_ok=True)
+    def _append(self, workspace: str, entry: dict) -> None:
+        d = self._thread_dir(workspace)
+        d.mkdir(parents=True, exist_ok=True)
         entry = {"at": datetime.now(timezone.utc).isoformat(), **entry}
-        with self._log_path.open("a", encoding="utf-8") as f:
+        with self._log_path(workspace).open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

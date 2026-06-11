@@ -1,4 +1,4 @@
-"""ChatSessionManager — 직렬화·로그 영속·어댑터 중계 (fake 어댑터 격리, ADR 0009 패턴)."""
+"""ChatSessionManager — 캔버스별 스레드·직렬화·로그 영속·어댑터 중계 (fake 격리, ADR 0009 패턴)."""
 import asyncio
 
 from swing_trader.chat.events import ChatEvent
@@ -9,15 +9,17 @@ class FakeAdapter:
     def __init__(self, scripts: list[list[ChatEvent]]):
         self._scripts = scripts
         self.received: list[str] = []
-        self.reset_count = 0
+        self.workspaces: list[str] = []
+        self.reset_keys: list[str] = []
 
-    async def send(self, text: str):
+    async def send(self, text: str, *, workspace: str):
         self.received.append(text)
+        self.workspaces.append(workspace)
         for ev in self._scripts.pop(0):
             yield ev
 
-    async def reset(self) -> None:
-        self.reset_count += 1
+    async def reset(self, workspace: str) -> None:
+        self.reset_keys.append(workspace)
 
 
 def _events(*texts: str) -> list[ChatEvent]:
@@ -35,12 +37,12 @@ def test_send_relays_events_and_persists_log(tmp_path):
     mgr = ChatSessionManager(adapter, log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("골든크로스 매매법 만들어줘")))
     assert [e.type for e in out] == ["assistant_text", "done"]
-    hist = mgr.history()
+    hist = mgr.history("draft")
     assert hist[0]["role"] == "user" and "골든크로스" in hist[0]["text"]
     assert hist[1]["role"] == "assistant" and hist[1]["text"] == "안녕하세요"
     # 영속 확인 — 새 매니저가 같은 로그를 읽는다
     mgr2 = ChatSessionManager(FakeAdapter([]), log_dir=tmp_path)
-    assert len(mgr2.history()) == 2
+    assert len(mgr2.history("draft")) == 2
 
 
 def test_context_is_prefixed_to_user_text(tmp_path):
@@ -48,7 +50,8 @@ def test_context_is_prefixed_to_user_text(tmp_path):
     mgr = ChatSessionManager(adapter, log_dir=tmp_path)
     asyncio.run(_drain(mgr.send("결과 어때?", context={"workspace": "user/mine"})))
     assert adapter.received[0].startswith("[현재 캔버스: user/mine]")
-    assert mgr.history()[0]["text"] == "결과 어때?"  # 로그엔 원문만
+    assert adapter.workspaces == ["user/mine"]
+    assert mgr.history("user/mine")[0]["text"] == "결과 어때?"  # 로그엔 원문만
 
 
 def test_action_events_are_logged_with_assistant_turn(tmp_path):
@@ -59,15 +62,15 @@ def test_action_events_are_logged_with_assistant_turn(tmp_path):
            ChatEvent(type="done")]
     mgr = ChatSessionManager(FakeAdapter([evs]), log_dir=tmp_path)
     asyncio.run(_drain(mgr.send("만들어줘")))
-    assert mgr.history()[1]["actions"][0]["name"] == "idea1"
+    assert mgr.history("draft")[1]["actions"][0]["name"] == "idea1"
 
 
 def test_adapter_exception_yields_error_event(tmp_path):
     class Boom:
-        async def send(self, text):
+        async def send(self, text, *, workspace):
             raise RuntimeError("claude 죽음")
             yield  # pragma: no cover — async generator로 만들기 위한 표식
-        async def reset(self): ...
+        async def reset(self, workspace): ...
     mgr = ChatSessionManager(Boom(), log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("hi")))
     assert out[-1].type == "error" and "claude 죽음" in out[-1].message
@@ -77,9 +80,9 @@ def test_reset_archives_log_and_resets_adapter(tmp_path):
     adapter = FakeAdapter([_events("a")])
     mgr = ChatSessionManager(adapter, log_dir=tmp_path)
     asyncio.run(_drain(mgr.send("x")))
-    asyncio.run(mgr.reset())
-    assert adapter.reset_count == 1 and mgr.history() == []
-    assert len(list((tmp_path / "archive").glob("*.jsonl"))) == 1
+    asyncio.run(mgr.reset("draft"))
+    assert adapter.reset_keys == ["draft"] and mgr.history("draft") == []
+    assert len(list((tmp_path / "draft" / "archive").glob("*.jsonl"))) == 1
 
 
 def test_abandoned_stream_releases_lock(tmp_path):
@@ -109,7 +112,7 @@ def test_reset_during_streaming_no_orphan_entries(tmp_path):
     async def scenario():
         agen = mgr.send("x")
         await agen.__anext__()  # 첫 이벤트 소비 — 스트리밍 진행 중(lock 보유)
-        reset_task = asyncio.create_task(mgr.reset())
+        reset_task = asyncio.create_task(mgr.reset("draft"))
         # reset_task가 lock 대기 중임을 확인 (아직 완료 안 됨)
         for _ in range(5):
             await asyncio.sleep(0)
@@ -117,7 +120,7 @@ def test_reset_during_streaming_no_orphan_entries(tmp_path):
         # 턴 종료
         await agen.aclose()
         await reset_task
-        return mgr.history()
+        return mgr.history("draft")
 
     hist = asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     assert hist == [], f"reset 후 고아 엔트리 존재: {hist}"
@@ -128,11 +131,55 @@ def test_history_skips_corrupt_lines(tmp_path):
     mgr = ChatSessionManager(FakeAdapter([_events("ok")]), log_dir=tmp_path)
     asyncio.run(_drain(mgr.send("hi")))
     # 로그 파일에 손상 라인 삽입
-    log_path = tmp_path / "messages.jsonl"
+    log_path = tmp_path / "draft" / "messages.jsonl"
     good_lines = log_path.read_text(encoding="utf-8").strip().splitlines()
     corrupted = good_lines[:1] + ["INVALID_JSON{{{{"] + good_lines[1:]
     log_path.write_text("\n".join(corrupted) + "\n", encoding="utf-8")
-    hist = mgr.history()
+    hist = mgr.history("draft")
     # 손상 라인은 skip, 정상 라인만 반환
     assert all(isinstance(e, dict) for e in hist)
     assert len(hist) == len(good_lines)  # 손상 라인 제외한 개수
+
+
+# --- 캔버스별 스레드 (스펙 2026-06-12 §2) ---
+
+def test_threads_are_isolated_per_workspace(tmp_path):
+    adapter = FakeAdapter([_events("a"), _events("b")])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    asyncio.run(_drain(mgr.send("hi-a", context={"workspace": "user/a"})))
+    asyncio.run(_drain(mgr.send("hi-b", context={"workspace": "user/b"})))
+    assert [e["text"] for e in mgr.history("user/a")] == ["hi-a", "a"]
+    assert [e["text"] for e in mgr.history("user/b")] == ["hi-b", "b"]
+    assert adapter.workspaces == ["user/a", "user/b"]
+
+
+def test_missing_workspace_defaults_to_draft(tmp_path):
+    adapter = FakeAdapter([_events("ok")])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    asyncio.run(_drain(mgr.send("hello")))  # context 없음
+    assert adapter.workspaces == ["draft"]
+    assert len(mgr.history("draft")) == 2
+
+
+def test_invalid_workspace_yields_error_event(tmp_path):
+    mgr = ChatSessionManager(FakeAdapter([]), log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi", context={"workspace": "etc/../x"})))
+    assert out[-1].type == "error"
+
+
+def test_reset_scopes_to_one_workspace(tmp_path):
+    adapter = FakeAdapter([_events("a"), _events("b")])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    asyncio.run(_drain(mgr.send("x", context={"workspace": "user/a"})))
+    asyncio.run(_drain(mgr.send("y", context={"workspace": "user/b"})))
+    asyncio.run(mgr.reset("user/a"))
+    assert mgr.history("user/a") == []
+    assert len(mgr.history("user/b")) == 2
+    assert adapter.reset_keys == ["user/a"]
+
+
+def test_legacy_root_log_is_archived_on_init(tmp_path):
+    (tmp_path / "messages.jsonl").write_text('{"role":"user","text":"old"}\n', encoding="utf-8")
+    ChatSessionManager(FakeAdapter([]), log_dir=tmp_path)
+    assert not (tmp_path / "messages.jsonl").exists()
+    assert len(list((tmp_path / "archive").glob("legacy-*.jsonl"))) == 1

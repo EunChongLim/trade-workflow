@@ -24,7 +24,7 @@ router = APIRouter()
 def chat_history(manager=Depends(get_chat_manager)) -> list[dict]:
     if manager is None:
         raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
-    return manager.history()
+    return manager.history("draft")  # Task 8에서 workspace 파라미터화
 
 
 @router.post("/chat/reset")
@@ -32,7 +32,7 @@ async def chat_reset(manager=Depends(get_chat_manager)) -> dict:
     """in-flight 턴 완료까지 블록 — 취소 탈출구는 어댑터 타임아웃(Task 10)이 담당."""
     if manager is None:
         raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
-    await manager.reset()
+    await manager.reset("draft")  # Task 8에서 workspace 파라미터화
     return {"ok": True}
 
 

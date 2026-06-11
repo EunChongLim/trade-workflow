@@ -12,12 +12,12 @@ from swing_trader.workspaces import WorkspaceStore
 
 
 class FakeAdapter:
-    async def send(self, text):
+    async def send(self, text, *, workspace):
         yield ChatEvent(type="assistant_text", text=f"echo:{text}")
         yield ChatEvent(type="action", action={"kind": "issue_created", "path": "x", "title": "t"})
         yield ChatEvent(type="done")
 
-    async def reset(self): ...
+    async def reset(self, workspace): ...
 
 
 @pytest.fixture
@@ -115,14 +115,14 @@ class ErrorThenOkAdapter:
     def __init__(self):
         self._call = 0
 
-    async def send(self, text):
+    async def send(self, text, *, workspace):
         self._call += 1
         if self._call == 1:
             raise RuntimeError("fake error")
         yield ChatEvent(type="assistant_text", text="ok")
         yield ChatEvent(type="done")
 
-    async def reset(self): ...
+    async def reset(self, workspace): ...
 
 
 def test_ws_error_then_retry_same_connection(tmp_path):
@@ -152,12 +152,12 @@ def test_ws_error_then_retry_same_connection(tmp_path):
 
 # M-2-2: 스트림 중 끊김 → 재연결 (lock 회귀 가드)
 class MultiEventAdapter:
-    async def send(self, text):
+    async def send(self, text, *, workspace):
         yield ChatEvent(type="assistant_text", text="chunk1")
         yield ChatEvent(type="assistant_text", text="chunk2")
         yield ChatEvent(type="done")
 
-    async def reset(self): ...
+    async def reset(self, workspace): ...
 
 
 def test_ws_disconnect_and_reconnect(tmp_path):
