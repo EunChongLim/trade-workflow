@@ -35,6 +35,13 @@
   color: #1a1a1a;
 }
 
+.scopeLabel {
+  margin-left: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
 .close {
   flex-shrink: 0;
   background: transparent;

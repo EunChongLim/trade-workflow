@@ -22,6 +22,10 @@ export interface TradeMonitorModalProps {
   canvasEdges: Edge[];
   /** NodeMeta library — type → display_name 매핑. */
   library: NodeMeta[];
+  /** 이 모달이 보여주는 캔버스 키 (스펙 §3 투명화). */
+  workspaceKey: string;
+  /** 그 캔버스의 마지막 실행 완료 시각 (ISO) — 실행 전 null. */
+  lastRunAt: string | null;
 }
 
 type Tab = "trades" | "counts";
@@ -34,6 +38,8 @@ export function TradeMonitorModal({
   canvasNodes,
   canvasEdges,
   library,
+  workspaceKey,
+  lastRunAt,
 }: TradeMonitorModalProps) {
   const [tab, setTab] = useState<Tab>("trades");
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -77,7 +83,15 @@ export function TradeMonitorModal({
         onClick={(e) => e.stopPropagation()}
       >
         <header className={styles.header}>
-          <span className={styles.title}>Trade Monitor</span>
+          <span className={styles.title}>
+            Trade Monitor
+            <span className={styles.scopeLabel}>
+              {workspaceKey}
+              {lastRunAt
+                ? ` — 마지막 실행 ${new Date(lastRunAt).toLocaleString()}`
+                : " — 실행 기록 없음"}
+            </span>
+          </span>
           <div className={styles.tabs} role="tablist">
             <button
               type="button"
