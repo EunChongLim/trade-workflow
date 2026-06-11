@@ -125,3 +125,33 @@ def test_persistence_skips_corrupt_lines(tmp_path: Path):
     p.write_text("BROKEN{{{\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
     h2 = RunHistory(maxlen=5, path=p)
     assert h2.latest(0) is not None and h2.latest(1) is None
+
+
+def test_record_survives_persist_failure(tmp_path: Path, monkeypatch):
+    """디스크 기록이 실패해도 record는 in-memory로 성공한다 (응답 비치명)."""
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(type(p), "open", boom)
+    h.record(_spec_with_trade(), _result(), workspace="user/gc")  # no raise
+    assert h.latest(0).workspace == "user/gc"
+
+
+def test_load_compact_rewrite_failure_keeps_loaded_records(
+    tmp_path: Path, monkeypatch
+):
+    """compact rewrite 실패는 '이번에 못 줄임'일 뿐 — 로드된 레코드는 유지, 기동 비차단."""
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="user/gc")
+
+    def boom(*a, **k):
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(type(p), "replace", boom)
+    h2 = RunHistory(maxlen=5, path=p)  # no raise
+    assert h2.latest(0) is not None
+    assert h2.latest(0).workspace == "user/gc"

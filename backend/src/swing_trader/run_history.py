@@ -9,6 +9,7 @@ AI 패널 ``read_backtest_result``의 데이터원 (ADR 0010 → 캔버스 스�
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass, field
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from .nodes.pipeline import PipelineResult, PipelineSpec
+
+logger = logging.getLogger(__name__)
 
 _TRADE_ROW_CAP = 50
 DEFAULT_MAXLEN = 50  # 전역 50 — 캔버스별 별도 캡 없음 (스펙 §1)
@@ -74,11 +77,17 @@ class RunHistory:
         loaded = [r for r in (_from_json_line(ln) for ln in lines) if r is not None]
         for rec in loaded[-self._records.maxlen:]:  # type: ignore[operator]
             self._records.append(rec)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(
-            "".join(_to_json_line(r) + "\n" for r in self._records), encoding="utf-8"
-        )
-        tmp.replace(self._path)
+        try:
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(
+                "".join(_to_json_line(r) + "\n" for r in self._records),
+                encoding="utf-8",
+            )
+            tmp.replace(self._path)
+        except OSError:
+            # compact 실패는 "이번에 못 줄임"일 뿐 — 로드된 레코드는 유지하고
+            # 기동을 막지 않는다 (다음 기동에서 재시도).
+            logger.warning("run_history compact 실패 — 기동 계속", exc_info=True)
 
     def record(
         self,
@@ -118,9 +127,16 @@ class RunHistory:
         with self._lock:
             self._records.append(rec)
             if self._path is not None:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                with self._path.open("a", encoding="utf-8") as f:
-                    f.write(_to_json_line(rec) + "\n")
+                try:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    with self._path.open("a", encoding="utf-8") as f:
+                        f.write(_to_json_line(rec) + "\n")
+                except (OSError, TypeError, ValueError):
+                    # 영속 실패는 비치명 — in-memory 기록은 유지
+                    # (성공한 백테스트 응답을 디스크 사정으로 깨지 않는다)
+                    logger.warning(
+                        "run_history 영속 실패 — 메모리 기록만 유지", exc_info=True
+                    )
         return rec
 
     def latest(self, index: int = 0) -> RunRecord | None:

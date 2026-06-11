@@ -55,6 +55,7 @@ def _dump_event(event: dict[str, Any]) -> str:
 @router.post("/pipeline/run", response_model=PipelineResult)
 def run_pipeline(
     spec: PipelineSpec,
+    workspace: str | None = None,
     data_source: DataSource = Depends(get_data_source),
     trade_client=Depends(get_trade_client),
     ledger=Depends(get_ledger),
@@ -62,6 +63,8 @@ def run_pipeline(
     issue_judge=Depends(get_issue_judge),
     run_history=Depends(get_run_history),
 ) -> PipelineResult:
+    # workspace(캔버스 키)는 검증 없이 그대로 기록 — None=외부 호출의 정직한
+    # 표현 (스펙 §1). 형식 검증은 채팅 도구 경로의 몫.
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,
@@ -72,7 +75,7 @@ def run_pipeline(
     )
     result = Pipeline(spec).run(context)
     if run_history is not None:
-        run_history.record(spec, result)
+        run_history.record(spec, result, workspace=workspace)
     return result
 
 
@@ -99,6 +102,10 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
         await websocket.send_json({"type": "fatal", "message": str(e)})
         await websocket.close()
         return
+
+    # 캔버스 키 — 첫 메시지의 workspace를 RunHistory 기록에 바인딩 (스펙 §1).
+    # 검증 없음(None 허용) — run_in_thread가 클로저로 캡처.
+    run_workspace: str | None = first.get("workspace") or None
 
     data_source: DataSource = websocket.app.state.data_source
     trade_client = getattr(websocket.app.state, "trade_client", None)
@@ -131,7 +138,7 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
             )
             run_history = getattr(websocket.app.state, "run_history", None)
             if run_history is not None:
-                run_history.record(spec, result)
+                run_history.record(spec, result, workspace=run_workspace)
             emit({"type": "done", "result": result.model_dump()})
         except PipelineCancelledError as e:
             emit({"type": "cancelled", "message": str(e)})
