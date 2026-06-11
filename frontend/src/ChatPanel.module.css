@@ -31,6 +31,17 @@
   color: #6e6e73;
 }
 
+/* 현재 대화가 속한 캔버스 표시 */
+.headerWorkspace {
+  margin-left: auto;
+  margin-right: 8px;
+  font-size: 12px;
+  opacity: 0.75;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .resetButton {
   background: transparent;
   border: 1px solid #d1d1d6;
@@ -183,6 +194,24 @@
   color: #8e8e93;
   padding: 4px 10px;
   font-style: italic;
+}
+
+/* 턴 중단 버튼 — resetButton과 동형의 작은 보조 버튼 */
+.cancelTurnButton {
+  background: transparent;
+  border: 1px solid #d1d1d6;
+  border-radius: 5px;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.4;
+  padding: 1px 7px;
+  cursor: pointer;
+  color: #6e6e73;
+}
+
+.cancelTurnButton:hover {
+  background: #f0f0f2;
+  color: #1a1a1a;
 }
 
 /* 빠른 질문 */

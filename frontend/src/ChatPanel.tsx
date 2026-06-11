@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./ChatPanel.module.css";
 import {
   connectChat,
+  eventTargetsThread,
   getChatHistory,
   resetChat,
   restoreSnapshot,
@@ -37,13 +38,21 @@ export function ChatPanel({
   onOpenWorkspace,
   onWorkspaceWritten,
 }: Props) {
+  const threadKey = currentWorkspace ?? "draft";
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [busy, setBusy] = useState(false);
+  // 진행 중 턴이 속한 스레드 — 전역 1턴(서버 lock)이라 1개만
+  const [busyThread, setBusyThread] = useState<string | null>(null);
+  const busy = busyThread !== null;
   const [inputText, setInputText] = useState("");
   const [connected, setConnected] = useState(true);
 
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // 마운트 1회 소켓 핸들러가 현재 스레드를 항상 참조하도록
+  const threadKeyRef = useRef(threadKey);
+  useEffect(() => {
+    threadKeyRef.current = threadKey;
+  });
   // callbackRef — 마운트 1회 소켓 핸들러가 최신 prop을 항상 참조하도록
   const onWorkspaceWrittenRef = useRef(onWorkspaceWritten);
   useEffect(() => {
@@ -53,42 +62,60 @@ export function ChatPanel({
   function openSocket(): void {
     const sock = connectChat(
       (event) => {
+        const mine = eventTargetsThread(event, threadKeyRef.current);
         if (event.type === "assistant_text") {
-          setMessages((prev) => appendAssistantText(prev, event.text ?? ""));
+          if (mine) setMessages((prev) => appendAssistantText(prev, event.text ?? ""));
         } else if (event.type === "action" && event.action) {
           const action = event.action;
-          setMessages((prev) => attachAction(prev, action));
+          if (mine) setMessages((prev) => attachAction(prev, action));
           if (action.kind === "workspace_written" && action.namespace && action.name) {
             onWorkspaceWrittenRef.current(action.namespace, action.name);
           }
-        } else if (event.type === "done") {
-          setBusy(false);
-        } else if (event.type === "error") {
-          setMessages((prev) => [
-            ...prev,
-            {
-              role: "assistant",
-              text: `⚠️ ${event.message ?? "오류가 발생했습니다"}`,
-              actions: [],
-            },
-          ]);
-          setBusy(false);
+        } else if (event.type === "done" || event.type === "cancelled" || event.type === "error") {
+          // 턴 종료 후 늦게 도착하는 cancelled(완료-취소 동시 라운드 엣지)는
+          // busyThread가 이미 null이라 무해 — 아래 로직 전부 멱등.
+          setBusyThread(null);
+          if (event.type === "error" && mine) {
+            setMessages((prev) => [
+              ...prev,
+              { role: "assistant", text: `⚠️ ${event.message ?? "오류가 발생했습니다"}`, actions: [] },
+            ]);
+          }
+          if (event.type === "cancelled" && mine) {
+            setMessages((prev) => [
+              ...prev,
+              { role: "system", text: "⏹ 중단했어요", actions: [] },
+            ]);
+          }
+          // 완성된 턴을 서버 로그와 재동기화 (스레드 이탈-복귀 케이스 보정)
+          if (mine && event.type === "done") {
+            void getChatHistory(threadKeyRef.current)
+              .then((history) => {
+                setMessages(
+                  history.map((entry) => ({
+                    role: entry.role,
+                    text: entry.text,
+                    actions: entry.actions ?? [],
+                  })),
+                );
+              })
+              .catch(() => {});
+          }
         }
       },
       (ok) => {
         // onStatus — 자동 재연결은 connectChat 내부(backoff). 끊기면 입력 복구.
         setConnected(ok);
-        if (!ok) setBusy(false);
+        if (!ok) setBusyThread(null);
       },
     );
     socketRef.current = sock;
   }
 
-  // 히스토리 복원 + WS 연결
+  // 스레드(캔버스) 전환 시 해당 대화 로드
   useEffect(() => {
     let cancelled = false;
-
-    getChatHistory()
+    getChatHistory(threadKey)
       .then((history) => {
         if (cancelled) return;
         setMessages(
@@ -100,13 +127,18 @@ export function ChatPanel({
         );
       })
       .catch(() => {
-        // 히스토리 로드 실패는 무시하고 빈 채팅으로 시작
+        // 히스토리 로드 실패는 빈 채팅으로 시작
+        if (!cancelled) setMessages([]);
       });
-
-    openSocket();
-
     return () => {
       cancelled = true;
+    };
+  }, [threadKey]);
+
+  // WS 연결은 마운트 1회
+  useEffect(() => {
+    openSocket();
+    return () => {
       socketRef.current?.close();
       socketRef.current = null;
     };
@@ -124,14 +156,18 @@ export function ChatPanel({
       ...prev,
       { role: "user", text: trimmed, actions: [] },
     ]);
-    setBusy(true);
+    setBusyThread(threadKey);
     setInputText("");
-    socketRef.current?.send(trimmed, { workspace: currentWorkspace });
+    socketRef.current?.send(trimmed, { workspace: threadKey });
+  }
+
+  function handleCancel(): void {
+    socketRef.current?.cancel();
   }
 
   function handleReset(): void {
     if (busy) return;
-    resetChat()
+    resetChat(threadKey)
       .then(() => {
         setMessages([]);
       })
@@ -173,13 +209,16 @@ export function ChatPanel({
       {/* 헤더 */}
       <header className={styles.header}>
         <span className={styles.headerTitle}>AI 조수</span>
+        <span className={styles.headerWorkspace} title="이 대화가 속한 캔버스">
+          💬 {threadKey === "draft" ? "draft 캔버스" : threadKey}
+        </span>
         <button
           type="button"
           className={styles.resetButton}
           onClick={handleReset}
           disabled={busy}
-          title="새 대화 시작"
-          aria-label="새 대화 시작"
+          title="이 캔버스의 대화 초기화"
+          aria-label="이 캔버스의 대화 초기화"
         >
           ⟲
         </button>
@@ -195,6 +234,13 @@ export function ChatPanel({
         </div>
       )}
 
+      {/* 다른 캔버스 스레드의 턴 진행 중 안내 */}
+      {busyThread !== null && busyThread !== threadKey && (
+        <div className={styles.reconnect}>
+          💬 {busyThread} 캔버스의 턴이 진행 중…
+        </div>
+      )}
+
       {/* 메시지 목록 */}
       <div className={styles.messages}>
         {messages.map((msg, i) => (
@@ -205,7 +251,19 @@ export function ChatPanel({
             onRestore={handleRestore}
           />
         ))}
-        {busy && <div className={styles.busy}>생각 중…</div>}
+        {busyThread === threadKey && (
+          <div className={styles.busy}>
+            생각 중…{" "}
+            <button
+              type="button"
+              className={styles.cancelTurnButton}
+              onClick={handleCancel}
+              title="턴 즉시 중단"
+            >
+              ⏹ 중단
+            </button>
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
 
@@ -365,6 +423,17 @@ function ActionCard({
       <div className={styles.actionCard}>
         <span className={styles.actionLabel}>
           📋 백로그 기안: {action.title ?? ""}
+        </span>
+      </div>
+    );
+  }
+
+  if (action.kind === "backtest_result_read") {
+    const at = action.at ? new Date(action.at).toLocaleString() : "";
+    return (
+      <div className={styles.actionCard}>
+        <span className={styles.actionLabel}>
+          📊 {action.workspace ?? "(외부 실행)"}의 {at} 실행 결과 읽음
         </span>
       </div>
     );
