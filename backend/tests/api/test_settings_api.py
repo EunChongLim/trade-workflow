@@ -76,3 +76,25 @@ def test_chat_model_put_and_persist(tmp_path):
     assert r.json()["chat_model"] == "claude-opus-4-5"
     assert app.state.kis_client.calls == []  # KIS 클라이언트는 미영향
     assert SettingsStore(tmp_path / "settings.json").get("chat_model", DEFAULT_CHAT_MODEL) == "claude-opus-4-5"
+
+
+def test_get_includes_chat_turn_timeout_default(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    s = c.get("/settings").json()
+    assert s["chat_turn_timeout_sec"] == 600
+
+
+def test_put_chat_turn_timeout_persists(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    res = c.put("/settings", json={"chat_turn_timeout_sec": 120})
+    assert res.status_code == 200 and res.json()["chat_turn_timeout_sec"] == 120
+    assert c.get("/settings").json()["chat_turn_timeout_sec"] == 120
+
+
+def test_put_chat_turn_timeout_rejects_out_of_range(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.put("/settings", json={"chat_turn_timeout_sec": 5}).status_code == 422
+    assert c.put("/settings", json={"chat_turn_timeout_sec": 3601}).status_code == 422
