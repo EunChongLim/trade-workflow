@@ -50,39 +50,6 @@ export function ChatPanel({
     onWorkspaceWrittenRef.current = onWorkspaceWritten;
   });
 
-  // 히스토리 복원 + WS 연결
-  useEffect(() => {
-    let cancelled = false;
-
-    getChatHistory()
-      .then((history) => {
-        if (cancelled) return;
-        setMessages(
-          history.map((entry) => ({
-            role: entry.role,
-            text: entry.text,
-            actions: entry.actions ?? [],
-          })),
-        );
-      })
-      .catch(() => {
-        // 히스토리 로드 실패는 무시하고 빈 채팅으로 시작
-      });
-
-    openSocket();
-
-    return () => {
-      cancelled = true;
-      socketRef.current?.close();
-      socketRef.current = null;
-    };
-  }, []);
-
-  // 메시지 추가 시 자동 스크롤
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-
   function openSocket(): void {
     const sock = connectChat(
       (event) => {
@@ -116,6 +83,39 @@ export function ChatPanel({
     );
     socketRef.current = sock;
   }
+
+  // 히스토리 복원 + WS 연결
+  useEffect(() => {
+    let cancelled = false;
+
+    getChatHistory()
+      .then((history) => {
+        if (cancelled) return;
+        setMessages(
+          history.map((entry) => ({
+            role: entry.role,
+            text: entry.text,
+            actions: entry.actions ?? [],
+          })),
+        );
+      })
+      .catch(() => {
+        // 히스토리 로드 실패는 무시하고 빈 채팅으로 시작
+      });
+
+    openSocket();
+
+    return () => {
+      cancelled = true;
+      socketRef.current?.close();
+      socketRef.current = null;
+    };
+  }, []);
+
+  // 메시지 추가 시 자동 스크롤
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   function handleSend(text: string): void {
     const trimmed = text.trim();
