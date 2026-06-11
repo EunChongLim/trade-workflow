@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { connectChat, parseChatEvent } from "./chat";
+import { connectChat, eventTargetsThread, parseChatEvent } from "./chat";
 
 /** 자동 재연결 검증용 fake — 연결/끊김을 테스트가 수동 트리거한다. */
 class FakeWebSocket {
@@ -119,6 +119,16 @@ describe("connectChat 자동 재연결 (subscribeWorkspaces 패턴 동형)", () 
       context: { workspace: "user/w1" },
     });
   });
+
+  it("cancel()은 OPEN 상태에서만 {type:'cancel'} 프레임을 보낸다", () => {
+    const sock = connectChat(() => {});
+    sock.cancel(); // 아직 CONNECTING — no-op
+    expect(FakeWebSocket.instances[0].sent).toHaveLength(0);
+    FakeWebSocket.instances[0].simulateOpen();
+    sock.cancel();
+    expect(FakeWebSocket.instances[0].sent).toHaveLength(1);
+    expect(JSON.parse(FakeWebSocket.instances[0].sent[0])).toEqual({ type: "cancel" });
+  });
 });
 
 describe("parseChatEvent", () => {
@@ -152,5 +162,33 @@ describe("parseChatEvent", () => {
 
   it("type 필드 없으면 error로 강등", () => {
     expect(parseChatEvent(JSON.stringify({ text: "no type" })).type).toBe("error");
+  });
+});
+
+describe("프로토콜 v2", () => {
+  it("cancelled 이벤트 타입을 받아들인다", () => {
+    const ev = parseChatEvent(JSON.stringify({ type: "cancelled", workspace: "draft" }));
+    expect(ev.type).toBe("cancelled");
+  });
+
+  it("workspace 태그를 보존한다", () => {
+    const ev = parseChatEvent(
+      JSON.stringify({ type: "assistant_text", text: "hi", workspace: "user/a" }),
+    );
+    expect(ev.workspace).toBe("user/a");
+  });
+});
+
+describe("eventTargetsThread", () => {
+  it("workspace 일치 시 true", () => {
+    expect(eventTargetsThread({ type: "done", workspace: "user/a" }, "user/a")).toBe(true);
+  });
+  it("workspace 불일치 시 false", () => {
+    expect(
+      eventTargetsThread({ type: "assistant_text", text: "x", workspace: "user/b" }, "user/a"),
+    ).toBe(false);
+  });
+  it("workspace 태그 없는 이벤트(구버전·로컬)는 현재 스레드로 간주", () => {
+    expect(eventTargetsThread({ type: "error", message: "x" }, "user/a")).toBe(true);
   });
 });

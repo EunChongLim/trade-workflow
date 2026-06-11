@@ -7,23 +7,30 @@ const VALID_EVENT_TYPES = new Set([
   "action",
   "done",
   "error",
+  "cancelled",
 ]);
 
 export interface ChatAction {
-  kind: "workspace_written" | "issue_created";
+  kind: "workspace_written" | "issue_created" | "backtest_result_read";
   namespace?: string;
   name?: string;
   created?: boolean;
   snapshot_saved?: boolean;
   path?: string;
   title?: string;
+  /** backtest_result_read */
+  workspace?: string | null;
+  at?: string;
+  run_id?: string;
 }
 
 export interface ChatEvent {
-  type: "assistant_text" | "action" | "done" | "error";
+  type: "assistant_text" | "action" | "done" | "error" | "cancelled";
   text?: string;
   action?: ChatAction;
   message?: string;
+  /** 서버 echo — 이 이벤트가 속한 캔버스 스레드 */
+  workspace?: string;
 }
 
 export interface ChatLogEntry {
@@ -62,14 +69,25 @@ export function parseChatEvent(raw: unknown): ChatEvent {
   return parsed as ChatEvent;
 }
 
-export async function getChatHistory(): Promise<ChatLogEntry[]> {
-  const res = await fetch(`${API_BASE}/chat/history`);
+/** 이벤트가 주어진 스레드(캔버스 키)의 것인지 — 태그 없으면 현재 스레드로 간주. */
+export function eventTargetsThread(event: ChatEvent, threadKey: string): boolean {
+  return (event.workspace ?? threadKey) === threadKey;
+}
+
+export async function getChatHistory(workspace: string): Promise<ChatLogEntry[]> {
+  const res = await fetch(
+    `${API_BASE}/chat/history?workspace=${encodeURIComponent(workspace)}`,
+  );
   if (!res.ok) throw new Error(`getChatHistory 실패: HTTP ${res.status}`);
   return res.json();
 }
 
-export async function resetChat(): Promise<void> {
-  const res = await fetch(`${API_BASE}/chat/reset`, { method: "POST" });
+export async function resetChat(workspace: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/chat/reset`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workspace }),
+  });
   if (!res.ok) throw new Error(`resetChat 실패: HTTP ${res.status}`);
 }
 
@@ -89,7 +107,9 @@ export async function restoreSnapshot(
 }
 
 export interface ChatSocket {
-  send(text: string, context?: { workspace?: string }): void;
+  send(text: string, context: { workspace: string }): void;
+  /** 진행 중 턴 즉시 중단 요청 — 서버가 cancelled 이벤트로 응답. */
+  cancel(): void;
   /** 백오프 대기를 건너뛰고 즉시 재연결 시도 — 수동 [재연결] 버튼용. */
   reconnectNow(): void;
   /** 명시 종료 — 재연결 타이머 정리, 이후 onStatus 호출 없음. */
@@ -138,9 +158,14 @@ export function connectChat(
   connect();
 
   return {
-    send(text: string, context?: { workspace?: string }): void {
+    send(text: string, context: { workspace: string }): void {
       if (ws !== null && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ text, context }));
+      }
+    },
+    cancel(): void {
+      if (ws !== null && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "cancel" }));
       }
     },
     reconnectNow(): void {
