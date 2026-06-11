@@ -72,7 +72,7 @@ async def lifespan(app: FastAPI):
     # AI 패널 RunHistory — POST·WS 양 파이프라인 실행 결과 ring buffer (ADR 0010).
     from .run_history import RunHistory
 
-    app.state.run_history = RunHistory()
+    app.state.run_history = RunHistory(path=cache_dir / "run_history.jsonl")
     # AI 패널 스냅샷 저장소 (ADR 0010) — AI 쓰기 전 자동 백업·복원.
     from .chat.snapshots import WorkspaceSnapshotStore
 

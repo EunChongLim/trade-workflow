@@ -1,5 +1,6 @@
 """RunHistory — 최근 실행 결과 ring buffer (AI 패널 read_backtest_result의 데이터원)."""
 from datetime import date
+from pathlib import Path
 
 from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
 from swing_trader.run_history import RunHistory, RunRecord
@@ -71,3 +72,56 @@ def test_trades_truncated_to_50_rows():
     h.record(_spec_with_trade(), res)
     s = h.latest(0).trade_summaries[0]
     assert s["trade_count"] == 120 and len(s["trades"]) == 50
+
+
+def test_record_binds_workspace_and_run_id():
+    h = RunHistory(maxlen=5)
+    h.record(_spec_with_trade(), _result(), workspace="user/gc")
+    rec = h.latest(0)
+    assert rec.workspace == "user/gc"
+    assert rec.run_id  # 비어있지 않음
+
+
+def test_latest_for_returns_only_matching_workspace():
+    h = RunHistory(maxlen=5)
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+    assert h.latest_for("user/a", 0).workspace == "user/a"
+    assert h.latest_for("draft", 0).workspace == "draft"
+    assert h.latest_for("user/none", 0) is None
+    # 전역 latest는 가장 최근(draft)
+    assert h.latest(0).workspace == "draft"
+
+
+def test_persistence_roundtrip(tmp_path: Path):
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="user/gc")
+    # 새 인스턴스가 디스크에서 복원
+    h2 = RunHistory(maxlen=5, path=p)
+    rec = h2.latest(0)
+    assert rec is not None and rec.workspace == "user/gc"
+    assert rec.trade_summaries[0]["trade_count"] == 1
+    assert rec.reference_time == date(2024, 3, 31)
+
+
+def test_persistence_compacts_to_maxlen(tmp_path: Path):
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=2, path=p)
+    for i in range(4):
+        h.record(_spec_with_trade(), _result(), workspace=f"user/w{i}")
+    h2 = RunHistory(maxlen=2, path=p)
+    assert h2.latest(0).workspace == "user/w3"
+    assert h2.latest(1).workspace == "user/w2"
+    assert h2.latest(2) is None
+    # 로드 시 tail compact — 파일 라인 수 ≤ maxlen
+    assert len(p.read_text(encoding="utf-8").strip().splitlines()) <= 2
+
+
+def test_persistence_skips_corrupt_lines(tmp_path: Path):
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="user/gc")
+    p.write_text("BROKEN{{{\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
+    h2 = RunHistory(maxlen=5, path=p)
+    assert h2.latest(0) is not None and h2.latest(1) is None
