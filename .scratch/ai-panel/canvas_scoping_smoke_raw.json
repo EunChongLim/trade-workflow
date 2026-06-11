@@ -1,0 +1,61 @@
+{
+  "1_run_binding": {
+    "ok": true,
+    "run": {
+      "ok": true,
+      "trade_rows": 12
+    },
+    "read_actions": [
+      {
+        "kind": "backtest_result_read",
+        "workspace": "user/smoke-gc",
+        "at": "2026-06-11T20:35:12.802587+00:00",
+        "run_id": "20260611T203512802587"
+      }
+    ],
+    "action_workspace_ok": true,
+    "mentions_canvas": true,
+    "mentions_time": true,
+    "terminal": "done",
+    "text_snippet": "**[user/smoke-gc | 2026-06-11 20:35 실행]**\n\n---\n\n### 핵심 숫자 한눈에\n\n| 항목 | 수치 |\n|---|---|\n| 자본 수익률 | **+0.62%** |\n| 최대 낙폭(MDD) | **−2.67%** |\n| 승률 | **41.7%** (5승 7패) |\n| 손익비 | **1.52** (익절 평균 +5.4% / 손절 평균 −3.6%) |\n| 거래 수 | **12건** (2024 Q1 위주) |\n| 평균 보유 | **5.25일** |\n\n---\n\n### 해석\n\n**🟡 수익은 났지만 아슬아슬합니다.**\n약 2달(2024 Feb~Apr) 동안 원금 1천만 원에서 6만 원 벌었습니다. 손익비 1.52는 괜찮은 편이지만(이길 때 지는 것의 1.5배), 지는 경우가 더 많아 총합이 겨우 플러스입니다.\n\n**🔴 손절이 더 많습니다 (7:5)**\nGC(골든크로스) 타점의 특성상 이미 오른 구간에서 진입 → 바로 눌리는 패턴이 반복됩니다. LG에너지솔루션에서 4번 중 3번 손절이 이를 보여줍니다.\n\n**🔴 워치리스트 평균 크기 0.35 — 발굴이 너무 좁습니다**\n최대 3종목까지 올라왔지만 평균은 0.35로, 대부분의 날은 후보가 아예 없",
+    "error": null
+  },
+  "3_fallback": {
+    "ok": true,
+    "no_read_action": true,
+    "read_actions": [],
+    "mentions_no_record": true,
+    "mentions_global_latest_smoke_gc": true,
+    "terminal": "done",
+    "text_snippet": "**user/nonexistent-canvas**에 백테스트 기록이 없어요.\n\n가장 최근 백테스트는 다른 캔버스에 있어요:\n- **캔버스**: `user/smoke-gc`\n- **실행 시각**: 2026-06-11 20:35 (UTC)\n\n이 결과를 대신 보여드릴까요?",
+    "error": null
+  },
+  "4_cancel": {
+    "ok": true,
+    "cancelled_event_received": true,
+    "cancel_turn_terminal": "cancelled",
+    "cancel_turn_events": [
+      "assistant_text",
+      "cancelled"
+    ],
+    "next_turn_terminal": "done",
+    "next_turn_text": "안녕하세요! 오늘 어떤 전략 작업을 도와드릴까요? 😊",
+    "error": null
+  },
+  "2_thread_isolation": {
+    "ok": true,
+    "gc_count": 2,
+    "draft_count": 4,
+    "gc_has_interpret_turn": true,
+    "draft_has_greeting_turn": true,
+    "cross_contamination_absent": true
+  },
+  "5_cache_coverage": {
+    "ok": true,
+    "response": {
+      "checkable": true,
+      "total": 1,
+      "missing": 1
+    }
+  }
+}
