@@ -1,7 +1,7 @@
 /** IndexedDB 단일-store key/value wrapper — 외부 의존성 0.
  *
- * 용도: Trade Monitor 진행 상태(partial_trades, daily_node_counts, node_progress)
- * 새로고침/탭 닫기 후 복원. sessionStorage(휘발)·localStorage(5MB) 한도를
+ * 용도: Trade Monitor 캔버스별 슬롯(partialTrades·dailyNodeCounts·lastRunAt,
+ * nodeProgress는 비영속) 새로고침/탭 닫기 후 복원. sessionStorage(휘발)·localStorage(5MB) 한도를
  * 넘는 큰 백테스트(10년+ 수천 trades)도 저장 가능. ADR 0005 §sizing 라이브
  * 피드의 영속 계층.
  *

@@ -120,7 +120,7 @@ export default function App() {
     label?: string | null;
     unit?: string;
   } | null>(null);
-  // Trade 라이브 모니터링 — 노드별 누적 거래 행. 실행 시작 시 해당 노드만 초기화.
+  // Trade 라이브 모니터링 — 노드별 누적 거래 행. 실행 시작 시 현재 캔버스 슬롯 전체 초기화 (스펙 §3).
   // IndexedDB 비동기 load (이슈 04) — 첫 렌더에는 빈 state, load 완료 후 update.
   const [partialTrades, setPartialTrades] = useState<Record<string, TradeRow[]>>(
     {},
@@ -164,16 +164,24 @@ export default function App() {
     : "draft";
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
 
+  // 슬롯 소유권 — loadSlot 적용(또는 사용자 실행 시작) 후에만 persist 허용.
+  // StrictMode 마운트 cleanup(빈 초기 state)·전환 직후 load 미완 창에서의
+  // 잘못된 키 기록(슬롯 소실·교차 오염)을 차단한다.
+  const ownedKeyRef = useRef<string | null>(null);
+
   // 캔버스 전환 시 그 캔버스의 모니터 슬롯 로드 (이전 슬롯은 아래 wsKey-cleanup
   // flush가 전환 직전 즉시 1회 저장 — 디바운스 대기분 유실 방지)
   useEffect(() => {
     let cancelled = false;
     _userInitiatedChangeRef.current = false;
     loadSlot(wsKey).then((slot) => {
+      // skip 시 소유 선언도 skip — cancelled면 이미 다른 키로 전환된 것이고,
+      // 사용자 실행 시작이면 onRun이 해당 시점 키의 소유를 이미 선언했다.
       if (cancelled || _userInitiatedChangeRef.current) return;
       setPartialTrades(slot.partialTrades);
       setDailyNodeCounts(slot.dailyNodeCounts);
       setLastRunAt(slot.lastRunAt);
+      ownedKeyRef.current = wsKey; // 이 effect의 키(클로저) — 적용 완료 = 소유
     });
     return () => {
       cancelled = true;
@@ -189,6 +197,10 @@ export default function App() {
   });
   useEffect(() => {
     return () => {
+      // 소유 가드 — owned !== wsKey(이 effect 클로저의 이전 키)면 이 키의 슬롯이
+      // state에 적재된 적 없다는 뜻 (StrictMode 첫 cleanup의 빈 초기 state,
+      // 또는 load 미완 상태의 빠른 재전환). 그대로 쓰면 소실·교차 오염.
+      if (ownedKeyRef.current !== wsKey) return;
       persistSlot(wsKey, slotRef.current); // 이전 키의 마지막 상태
     };
   }, [wsKey]);
@@ -201,6 +213,9 @@ export default function App() {
       window.clearTimeout(_persistTimerRef.current);
     }
     _persistTimerRef.current = window.setTimeout(() => {
+      // 소유 가드 (위 flush와 동일) — 전환 직후 load 적용 전 창에서
+      // 이전 캔버스 데이터가 새 키로 기록되는 것을 차단.
+      if (ownedKeyRef.current !== wsKey) return;
       persistSlot(wsKey, { partialTrades, dailyNodeCounts, lastRunAt });
     }, 600);
     return () => {
@@ -323,6 +338,7 @@ export default function App() {
     // 이 캔버스 슬롯 초기화 — 이전 실행 잔존이 새 실행처럼 보이는 혼동 제거 (스펙 §3).
     // ref는 진행 중인 loadSlot이 늦게 완료돼 빈 슬롯을 덮어쓰는 race 방지 신호.
     _userInitiatedChangeRef.current = true;
+    ownedKeyRef.current = wsKey; // 사용자 실행 시작 = load 미완이어도 이 키 슬롯 소유
     setPartialTrades({});
     setDailyNodeCounts({});
 
@@ -494,6 +510,13 @@ export default function App() {
   // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
   const handleLoadWorkspace = useCallback(
     async (ref: WorkspaceRef) => {
+      // 실행 중 wsKey 변경 차단 — 진행 중 스트림이 새 캔버스 슬롯을 오염시킨다.
+      if (running) {
+        window.alert(
+          "실행 중에는 캔버스를 전환할 수 없습니다. 먼저 중지해 주세요.",
+        );
+        return;
+      }
       if (nodes.length > 0) {
         const ok = window.confirm(
           `현재 드래프트가 사라집니다 (저장 안 됨).\n\n` +
@@ -518,12 +541,19 @@ export default function App() {
         setRunError(`워크스페이스 불러오기 실패: ${(e as Error).message}`);
       }
     },
-    [nodes.length, library],
+    [running, nodes.length, library],
   );
 
   // 현재 드래프트 → user/<name> 워크스페이스로 저장 (이름 prompt).
   const handleSaveDraft = useCallback(
     async (name: string) => {
+      // 실행 중 wsKey 변경 차단 — 진행 중 스트림이 새 캔버스 슬롯을 오염시킨다.
+      if (running) {
+        window.alert(
+          "실행 중에는 캔버스를 저장할 수 없습니다. 먼저 중지해 주세요.",
+        );
+        return;
+      }
       try {
         const spec = buildPipelineSpec(nodes, edges);
         await putWorkspace("user", name, { spec });
@@ -533,7 +563,7 @@ export default function App() {
         setRunError(`워크스페이스 저장 실패: ${(e as Error).message}`);
       }
     },
-    [nodes, edges],
+    [running, nodes, edges],
   );
 
   // ── slice 3: 워크스페이스 실시간 push (ADR 0007 결정 5번) ──
@@ -573,7 +603,9 @@ export default function App() {
       // LIST 새로고침 — 드롭다운 표시 항상 최신화
       setWorkspaceRefreshKey((k) => k + 1);
       if (event.type === "workspace_deleted") {
-        // 삭제 — 현재 보던 거면 캔버스 비우고 알림, 아니면 토스트만
+        // 삭제 — 현재 보던 거면 캔버스 비우고 알림, 아니면 토스트만.
+        // 실행 중 외부 삭제로 wsKey가 바뀌는 엣지는 미가드 — ADR 0007상 외부
+        // 세션이 user/* 삭제 불가라 실질 발생 불가, ownedKeyRef가 부분 방어.
         if (isCurrent) {
           setNodes([]);
           setEdges([]);
@@ -616,6 +648,13 @@ export default function App() {
   // [내 캔버스로 복제] — 현재 claude/* 워크스페이스를 user/<auto-name>으로 복제.
   // 충돌 시 자동 suffix (-2, -3 ...) + alert로 결과 이름 안내.
   const handleCloneFromClaude = useCallback(async () => {
+    // 실행 중 wsKey 변경 차단 — 진행 중 스트림이 새 캔버스 슬롯을 오염시킨다.
+    if (running) {
+      window.alert(
+        "실행 중에는 캔버스를 복제할 수 없습니다. 먼저 중지해 주세요.",
+      );
+      return;
+    }
     if (currentWorkspace?.namespace !== "claude") return;
     try {
       const userEntries = await listWorkspaces("user");
@@ -629,7 +668,7 @@ export default function App() {
     } catch (e) {
       setRunError(`복제 실패: ${(e as Error).message}`);
     }
-  }, [currentWorkspace, nodes, edges]);
+  }, [running, currentWorkspace, nodes, edges]);
 
   // ── ChatPanel 콜백 ──────────────────────────────────────────────────────────
 
