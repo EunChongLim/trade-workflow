@@ -11,6 +11,7 @@ export interface SettingsModalProps {
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [value, setValue] = useState("");
   const [chatModel, setChatModel] = useState("");
+  const [turnTimeout, setTurnTimeout] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +33,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         if (!cancelled) {
           setValue(String(s.max_inflight));
           setChatModel(s.chat_model ?? "");
+          setTurnTimeout(String(s.chat_turn_timeout_sec ?? 600));
           setLoaded(true);
         }
       })
@@ -45,6 +47,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       setError(null);
       setValue("");
       setChatModel("");
+      setTurnTimeout("");
     };
   }, [open]);
 
@@ -56,14 +59,18 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     setSaving(true);
     setError(null);
     try {
-      const n = Number(value);
-      const saved = await putSettings(n, chatModel || undefined);
+      const saved = await putSettings({
+        max_inflight: Number(value),
+        chat_model: chatModel || undefined,
+        chat_turn_timeout_sec: Number(turnTimeout),
+      });
       setValue(String(saved.max_inflight));
       setChatModel(saved.chat_model ?? "");
+      setTurnTimeout(String(saved.chat_turn_timeout_sec ?? 600));
       onClose();
     } catch (e) {
       if (e instanceof ApiCallError && e.status === 422) {
-        setError("1 이상의 정수만 입력할 수 있습니다.");
+        setError("입력 범위를 확인해 주세요 (동시 요청 ≥1, 타임아웃 30~3600초).");
       } else {
         setError((e as Error).message);
       }
@@ -124,7 +131,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
           <h4 className={styles.sectionTitle}>AI 조수 모델</h4>
           <p className={styles.hint}>
-            채팅 패널에서 사용할 Claude 모델 ID입니다. 변경은 백엔드 재시작 후 반영됩니다.
+            채팅 패널에서 사용할 Claude 모델 ID입니다. 변경은 다음 턴부터 즉시 반영됩니다.
           </p>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="chat-model">
@@ -140,6 +147,25 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               onChange={(e) => setChatModel(e.target.value)}
             />
           </div>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="chat-turn-timeout">
+              AI 턴 타임아웃 (초)
+            </label>
+            <input
+              id="chat-turn-timeout"
+              className={styles.input}
+              type="number"
+              min={30}
+              max={3600}
+              step={10}
+              value={turnTimeout}
+              disabled={loading || saving}
+              onChange={(e) => setTurnTimeout(e.target.value)}
+            />
+          </div>
+          <p className={styles.hint}>
+            한 응답이 이 시간을 넘으면 끊습니다. 진행 중에는 ⏹ 중단 버튼으로 즉시 끊을 수 있습니다.
+          </p>
 
           {error && <p className={styles.error}>{error}</p>}
         </div>

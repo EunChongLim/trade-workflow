@@ -12,7 +12,12 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
-import { getNodes, runPipelineStream, type PipelineRunHandle } from "./api";
+import {
+  getCacheCoverage,
+  getNodes,
+  runPipelineStream,
+  type PipelineRunHandle,
+} from "./api";
 import type { CanvasNodeData } from "./CanvasNode";
 import { ChatPanel } from "./ChatPanel";
 import { LibraryPanel } from "./LibraryPanel";
@@ -152,6 +157,9 @@ export default function App() {
   // ISO YYYY-MM-DD. 빈 문자열이면 백엔드가 date.today() 사용 (Live 모드).
   const [referenceTime, setReferenceTime] = useState<string>("");
   const runHandleRef = useRef<PipelineRunHandle | null>(null);
+  // onRun의 coverage 점검 await 동안 재클릭 차단 — runHandleRef는
+  // runPipelineStream 후에야 set되므로 그것만으로는 재진입을 못 막는다.
+  const _coverageCheckingRef = useRef(false);
   const canvasRef = useRef<PipelineCanvasHandle | null>(null);
   // ── Claude–Canvas 워크스페이스 동기화 (ADR 0007) ──
   // 일찍 선언 — persistDraft useEffect가 currentWorkspace를 참조하므로.
@@ -313,8 +321,9 @@ export default function App() {
     canvasRef.current?.focusNode(nodeId);
   }, []);
 
-  const onRun = useCallback(() => {
-    if (runHandleRef.current !== null) return; // 이미 실행 중
+  const onRun = useCallback(async () => {
+    // 이미 실행 중 / coverage 점검 await 중 재클릭
+    if (runHandleRef.current !== null || _coverageCheckingRef.current) return;
 
     // 실행 전 검증 — 입력 연결/필수 파라미터
     const issues = validatePipelineForRun(nodes, edges, library);
@@ -330,6 +339,26 @@ export default function App() {
       );
       focusAndSelect(issues[0].nodeId);
       return;
+    }
+
+    const spec = buildPipelineSpec(nodes, edges);
+    if (referenceTime) spec.reference_time = referenceTime;
+
+    // 미캐시 사전 점검 (스펙 §5) — 점검 실패는 무시하고 진행(보조 기능).
+    // confirm 취소 시 어떤 상태 변경도 없어야 한다 (setRunning 앞에서 return).
+    _coverageCheckingRef.current = true;
+    try {
+      const cov = await getCacheCoverage(spec);
+      if (cov.checkable && cov.missing > 0) {
+        const ok = window.confirm(
+          `미캐시 ${cov.missing}/${cov.total}종목 — KIS 실호출로 수 분 이상 걸릴 수 있습니다.\n\n진행할까요?`,
+        );
+        if (!ok) return;
+      }
+    } catch {
+      // 점검 API 실패 — 경고 없이 진행
+    } finally {
+      _coverageCheckingRef.current = false;
     }
 
     setRunning(true);
@@ -350,8 +379,6 @@ export default function App() {
     setRunResult({ node_results: {}, terminal_node_ids: [] });
     setNodeProgress(null);
 
-    const spec = buildPipelineSpec(nodes, edges);
-    if (referenceTime) spec.reference_time = referenceTime;
     const handle = runPipelineStream(spec, wsKey, (event) => {
       switch (event.type) {
         case "started":

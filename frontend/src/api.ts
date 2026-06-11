@@ -33,8 +33,10 @@ export async function getNodes(): Promise<NodeMeta[]> {
 /** 동시 in-flight KIS 요청 캡 (ADR 0004 "추가"). */
 export interface AppSettings {
   max_inflight: number;
-  /** AI 조수 모델 ID (백엔드 재시작 후 반영). 없으면 백엔드 기본값 사용. */
+  /** AI 조수 모델 ID — 변경은 다음 턴부터 반영. */
   chat_model?: string;
+  /** AI 턴 타임아웃(초) — 변경은 다음 턴부터 반영. */
+  chat_turn_timeout_sec?: number;
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -43,14 +45,17 @@ export async function getSettings(): Promise<AppSettings> {
   return res.json();
 }
 
-export async function putSettings(
-  maxInflight: number,
-  chatModel?: string,
-): Promise<AppSettings> {
-  const body: Record<string, unknown> = { max_inflight: maxInflight };
-  if (chatModel !== undefined && chatModel !== "") {
-    body.chat_model = chatModel;
-  }
+export async function putSettings(patch: {
+  max_inflight?: number;
+  chat_model?: string;
+  chat_turn_timeout_sec?: number;
+}): Promise<AppSettings> {
+  const body: Record<string, unknown> = {};
+  if (patch.max_inflight !== undefined) body.max_inflight = patch.max_inflight;
+  if (patch.chat_model !== undefined && patch.chat_model !== "")
+    body.chat_model = patch.chat_model;
+  if (patch.chat_turn_timeout_sec !== undefined)
+    body.chat_turn_timeout_sec = patch.chat_turn_timeout_sec;
   const res = await fetch(`${API_BASE}/settings`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -131,6 +136,23 @@ export async function getPaperBalance(): Promise<
   KisItemsEnvelope<PaperBalanceItem>
 > {
   const res = await fetch(`${API_BASE}/autotrade/paper-balance`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export interface CacheCoverage {
+  checkable: boolean;
+  total: number;
+  missing: number;
+}
+
+/** 실행 전 OHLCV 캐시 커버리지 점검 — 로컬 메타 검사라 빠름 (KIS 0콜). */
+export async function getCacheCoverage(spec: PipelineSpec): Promise<CacheCoverage> {
+  const res = await fetch(`${API_BASE}/pipeline/cache-coverage`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(spec),
+  });
   if (!res.ok) throw await readError(res);
   return res.json();
 }
