@@ -52,6 +52,8 @@ class ChatToolService:
 
     def set_current_workspace(self, workspace: str | None) -> None:
         """현재 대화 중인 캔버스 키 — 어댑터가 매 턴 설정 (전역 1턴 직렬화라 레이스 없음)."""
+        if workspace is not None:
+            validate_workspace(workspace)
         self._current_workspace = workspace
 
     @staticmethod
@@ -142,17 +144,26 @@ class ChatToolService:
                     raise ValueError(
                         "실행 기록이 없다 — 사용자에게 캔버스에서 백테스트를 실행해 달라고 안내하라"
                     )
+                if g.workspace is not None:
+                    hint = (
+                        f"캔버스 {target!r}에 run_index={run_index}에 해당하는 백테스트 기록이 없다. "
+                        "global_latest 런을 볼지 사용자에게 물어보고, 원하면 workspace 인자로 조회하라."
+                    )
+                else:
+                    hint = (
+                        f"캔버스 {target!r}에 run_index={run_index}에 해당하는 백테스트 기록이 없다. "
+                        "global_latest는 캔버스 미상(외부/구버전) 실행이라 workspace 인자로 조회할 수 없다 — "
+                        "사용자에게 캔버스에서 백테스트를 새로 실행해 달라고 안내하라."
+                    )
                 return {
                     "no_run_for_workspace": target,
+                    "run_index": run_index,
                     "global_latest": {
                         "workspace": g.workspace,
                         "at": g.at.isoformat(),
                         "run_id": g.run_id,
                     },
-                    "hint": (
-                        "이 캔버스에서 실행된 백테스트 기록이 없다. global_latest 런을 볼지 "
-                        "사용자에게 물어보고, 원하면 workspace 인자로 조회하라."
-                    ),
+                    "hint": hint,
                 }
         else:
             rec = self._run_history.latest(run_index)

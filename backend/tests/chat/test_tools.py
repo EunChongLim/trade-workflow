@@ -161,6 +161,31 @@ def test_read_backtest_without_context_uses_global_latest(svc):
     assert out["workspace"] == "user/a"
 
 
+def test_read_backtest_fallback_echoes_run_index(svc):
+    """run_index 초과 fallback이 '기록 자체가 없다'로 오독되지 않게 run_index를 에코한다."""
+    _record_run(svc, "user/a")
+    _record_run(svc, "draft")
+    svc.set_current_workspace("user/a")
+    out = svc.read_backtest_result(run_index=1)  # user/a에는 1개뿐
+    assert out["no_run_for_workspace"] == "user/a"
+    assert out["run_index"] == 1
+    assert "run_index=1" in out["hint"]
+
+
+def test_read_backtest_fallback_hint_for_unknown_workspace_run(svc):
+    """전역 최신이 캔버스 미상(workspace=None) 런이면 hint가 조회 불가를 안내한다."""
+    _record_run(svc, None)  # 외부/구버전 실행 — 캔버스 미상
+    svc.set_current_workspace("user/none")
+    out = svc.read_backtest_result()
+    assert out["global_latest"]["workspace"] is None
+    assert "조회할 수 없다" in out["hint"]
+
+
+def test_read_backtest_rejects_invalid_workspace_argument(svc):
+    with pytest.raises(ValueError):
+        svc.read_backtest_result(workspace="etc/x")
+
+
 def test_create_dev_issue_writes_markdown(svc):
     out = svc.create_dev_issue("RSI 점수 노드", "사용자 매매법에 RSI 기반 Score 노드 필요.\n파라미터: period.")
     p = svc._scratch_root / "ai-panel-backlog" / "issues"
