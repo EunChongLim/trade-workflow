@@ -3,7 +3,7 @@
 GET: 현재 설정. PUT: 검증 → 저장소 영속 → (max_inflight만) 공유 KisClient에
 라이브 적용. 잘못된 값은 422(저장·적용 모두 일어나지 않음).
 
-chat_model·chat_turn_timeout_sec은 어댑터가 매 턴 재조회한다(즉시 반영 — 실배선은 어댑터 측).
+chat_model·chat_turn_timeout_sec은 다음 턴부터 반영(어댑터가 매 턴 재조회).
 """
 
 from __future__ import annotations

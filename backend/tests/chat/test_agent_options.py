@@ -90,6 +90,15 @@ def test_turn_timeout_is_read_from_settings(tmp_path, svc):
     assert adapter._turn_timeout() == 120.0
 
 
+def test_turn_timeout_falls_back_on_corrupt_setting(tmp_path, svc):
+    """settings.json 손편집 오타 — 기본값으로 관용, 채팅 턴을 죽이지 않는다."""
+    adapter, store = _mk_adapter(tmp_path, svc)
+    store.set("chat_turn_timeout_sec", "10m")  # 손편집 오타 시뮬레이션 (ValueError 경로)
+    assert adapter._turn_timeout() == 600.0
+    store.set("chat_turn_timeout_sec", None)  # null (TypeError 경로)
+    assert adapter._turn_timeout() == 600.0
+
+
 def test_build_options_system_prompt_not_empty(adapter):
     opts = adapter._build_options("draft")
     assert opts.system_prompt and len(opts.system_prompt) > 20

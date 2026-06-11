@@ -59,7 +59,7 @@ from ..settings import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_TURN_TIMEOUT_SEC, Settin
 from .events import ChatEvent
 from .system_prompt import build_system_prompt
 from .tools import TOOL_NAMES, ChatToolService
-from .wskey import dir_key
+from .wskey import dir_key, validate_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,10 @@ class ClaudeAgentAdapter:
 
         # 캔버스 스코프 이전의 전역 세션 파일은 의미를 잃음 — 1회 제거
         # (resume 포인터일 뿐 보존 가치 없음 — messages 아카이브와 달리 삭제)
-        (self._state_dir / _SESSION_FILE).unlink(missing_ok=True)
+        try:
+            (self._state_dir / _SESSION_FILE).unlink(missing_ok=True)
+        except OSError:
+            pass  # 잠긴 파일 등 — 치명 아님, 다음 기동에서 재시도
 
         # SDK env 옵션은 병합이라 무효 — 프로세스 환경에서 제거 (ADR 0010 가드)
         # (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth)
@@ -128,7 +131,12 @@ class ClaudeAgentAdapter:
         return self._settings.get("chat_model", DEFAULT_CHAT_MODEL)
 
     def _turn_timeout(self) -> float:
-        return float(self._settings.get("chat_turn_timeout_sec", DEFAULT_CHAT_TURN_TIMEOUT_SEC))
+        raw = self._settings.get("chat_turn_timeout_sec", DEFAULT_CHAT_TURN_TIMEOUT_SEC)
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            # settings.json 손편집 오타("10m"·null 등) — 기본값으로 관용 (채팅을 죽이지 않는다)
+            return float(DEFAULT_CHAT_TURN_TIMEOUT_SEC)
 
     def _session_path(self, workspace: str) -> Path:
         return self._state_dir / dir_key(workspace) / _SESSION_FILE
@@ -351,12 +359,19 @@ class ClaudeAgentAdapter:
         queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
 
         async def produce() -> None:
-            # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화
+            # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화 (clear는 예외 불가)
             self._pending_actions.clear()
-            # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
-            self._tools.set_current_workspace(workspace)
-            timeout_sec = self._turn_timeout()
+            # except 핸들러 참조 안전용 선바인딩(상수라 예외 불가) — 실값은 try 안에서 재조회.
+            # 타임아웃 발화는 asyncio.timeout(timeout_sec) 진입 후에만 가능하므로
+            # 타임아웃 메시지에는 항상 실제 사용된 값이 표기된다.
+            timeout_sec = float(DEFAULT_CHAT_TURN_TIMEOUT_SEC)
             try:
+                # 모든 가용 로직을 try 안에 — 어디서 예외가 나도 finally 센티널이
+                # 큐에 들어가 소비자 영구 대기(=세션 lock 영구 점유)를 구조적으로 차단.
+                validate_workspace(workspace)  # 심층 방어 — 위반 시 error 이벤트로 변환
+                # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
+                self._tools.set_current_workspace(workspace)
+                timeout_sec = self._turn_timeout()
                 async with asyncio.timeout(timeout_sec):
                     options = self._build_options(workspace)
                     async with ClaudeSDKClient(options=options) as client:
@@ -418,6 +433,8 @@ class ClaudeAgentAdapter:
 
     async def reset(self, workspace: str) -> None:
         """해당 캔버스의 SDK 세션만 초기화 — 다음 send에서 새 세션 시작."""
+        # 심층 방어 — session.reset이 선검증하므로 실경로 도달 불가 (위반 시 ValueError 전파)
+        validate_workspace(workspace)
         try:
             self._session_path(workspace).unlink(missing_ok=True)
         except OSError:
