@@ -66,7 +66,7 @@ def put_settings_state(
         store.set(_KEY_INFLIGHT, patch.max_inflight)
         kis_client.set_limit(patch.max_inflight)
     if patch.chat_model is not None:
-        # chat_model 변경은 저장만 — 라이브 반영은 다음 재시작 시 (YAGNI)
+        # 어댑터가 매 턴 재조회 — 다음 턴부터 반영
         store.set(_KEY_CHAT_MODEL, patch.chat_model)
     if patch.chat_turn_timeout_sec is not None:
         store.set(_KEY_TURN_TIMEOUT, patch.chat_turn_timeout_sec)

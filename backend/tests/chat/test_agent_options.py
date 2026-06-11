@@ -5,42 +5,55 @@
   C2: tools=[] (내장 도구 전면 비활성), strict_mcp_config=True
   C2: allowed_tools 정확히 mcp__st__{6개}
   C1: os.environ에 ANTHROPIC_API_KEY 없음 (프로세스 환경에서 제거)
-  기타: model·system_prompt 전달, resume 파일 있을 때/없을 때
+  캔버스 스코프(스펙 2026-06-12 §2): 세션 파일 키별 분리, reset(workspace) 격리,
+    send가 도구에 현재 캔버스 바인딩
+  핫 반영(스펙 §4): chat_model·chat_turn_timeout_sec을 settings에서 매 턴 재조회
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
 
 from swing_trader.chat.agent import ClaudeAgentAdapter, _MCP_SERVER_ALIAS
 from swing_trader.chat.tools import TOOL_NAMES
+from swing_trader.settings import DEFAULT_CHAT_MODEL, SettingsStore
+
+
+def _mk_adapter(tmp_path, svc, **settings_values):
+    """SettingsStore + 어댑터 조립 헬퍼 — conftest svc 재사용."""
+    store = SettingsStore(tmp_path / "settings.json")
+    for k, v in settings_values.items():
+        store.set(k, v)
+    return ClaudeAgentAdapter(svc, settings=store, state_dir=tmp_path / "chat"), store
 
 
 @pytest.fixture()
 def adapter(tmp_path, svc):
     """ClaudeAgentAdapter 인스턴스 — 실제 MCP 서버 포함."""
-    return ClaudeAgentAdapter(svc, model="claude-sonnet-4-6", state_dir=tmp_path / "chat")
+    a, _store = _mk_adapter(tmp_path, svc, chat_model="claude-sonnet-4-6")
+    return a
 
 
 # ── C2: 내장 도구 차단 ───────────────────────────────────────────────────────
 
 def test_build_options_tools_empty(adapter):
     """tools=[] — 내장 Bash/Read/Write/Edit 전면 비활성."""
-    opts = adapter._build_options()
+    opts = adapter._build_options("draft")
     assert opts.tools == [], f"내장 도구가 비활성화되지 않음: {opts.tools}"
 
 
 def test_build_options_strict_mcp_config(adapter):
     """strict_mcp_config=True — 글로벌 MCP 서버 세션 로드 차단."""
-    opts = adapter._build_options()
+    opts = adapter._build_options("draft")
     assert opts.strict_mcp_config is True
 
 
 def test_build_options_allowed_tools_exactly_six_mcp(adapter):
     """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 6개."""
-    opts = adapter._build_options()
+    opts = adapter._build_options("draft")
     expected = {f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES}
     assert set(opts.allowed_tools) == expected
     assert len(opts.allowed_tools) == 6
@@ -51,35 +64,100 @@ def test_build_options_allowed_tools_exactly_six_mcp(adapter):
 def test_anthropic_api_key_removed_from_environ(tmp_path, svc, monkeypatch):
     """__init__ 후 os.environ에 ANTHROPIC_API_KEY 없음."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-should-be-removed")
-    _adapter = ClaudeAgentAdapter(svc, model="claude-sonnet-4-6", state_dir=tmp_path / "chat2")
+    _adapter, _store = _mk_adapter(tmp_path, svc)
     assert "ANTHROPIC_API_KEY" not in os.environ
 
 
-# ── model·system_prompt 전달 ────────────────────────────────────────────────
+# ── model·타임아웃 — settings 매 턴 재조회 (핫 반영) ────────────────────────
 
-def test_build_options_model(adapter):
-    opts = adapter._build_options()
-    assert opts.model == "claude-sonnet-4-6"
+def test_build_options_model_defaults_when_unset(tmp_path, svc):
+    """chat_model 미설정이면 DEFAULT_CHAT_MODEL 폴백."""
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    assert adapter._build_options("draft").model == DEFAULT_CHAT_MODEL
+
+
+def test_model_is_read_per_turn_from_settings(tmp_path, svc):
+    adapter, store = _mk_adapter(tmp_path, svc, chat_model="claude-sonnet-4-6")
+    assert adapter._build_options("draft").model == "claude-sonnet-4-6"
+    store.set("chat_model", "claude-haiku-4-5-20251001")  # 핫 변경
+    assert adapter._build_options("draft").model == "claude-haiku-4-5-20251001"
+
+
+def test_turn_timeout_is_read_from_settings(tmp_path, svc):
+    adapter, store = _mk_adapter(tmp_path, svc)
+    assert adapter._turn_timeout() == 600.0
+    store.set("chat_turn_timeout_sec", 120)
+    assert adapter._turn_timeout() == 120.0
 
 
 def test_build_options_system_prompt_not_empty(adapter):
-    opts = adapter._build_options()
+    opts = adapter._build_options("draft")
     assert opts.system_prompt and len(opts.system_prompt) > 20
 
 
-# ── resume: 파일 없을 때 / 있을 때 ─────────────────────────────────────────
+# ── resume: 캔버스 키별 세션 파일 ───────────────────────────────────────────
 
 def test_build_options_resume_none_when_no_file(adapter):
     """session_id 파일 없으면 resume=None → 새 세션."""
-    opts = adapter._build_options()
+    opts = adapter._build_options("draft")
     assert opts.resume is None
 
 
-def test_build_options_resume_loaded_when_file_exists(adapter):
-    """session_id 파일 있으면 resume에 해당 값이 전달된다."""
-    adapter._save_session_id("sess-abc123")
-    opts = adapter._build_options()
-    assert opts.resume == "sess-abc123"
+def test_session_files_are_per_workspace(tmp_path, svc):
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    adapter._save_session_id("user/a", "sid-a")
+    adapter._save_session_id("draft", "sid-d")
+    assert adapter._load_session_id("user/a") == "sid-a"
+    assert adapter._load_session_id("draft") == "sid-d"
+    assert adapter._load_session_id("user/none") is None
+    assert adapter._build_options("user/a").resume == "sid-a"
+
+
+def test_reset_clears_only_target_workspace_session(tmp_path, svc):
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    adapter._save_session_id("user/a", "sid-a")
+    adapter._save_session_id("user/b", "sid-b")
+    asyncio.run(adapter.reset("user/a"))
+    assert adapter._load_session_id("user/a") is None
+    assert adapter._load_session_id("user/b") == "sid-b"
+
+
+def test_legacy_global_session_file_removed_on_init(tmp_path, svc):
+    """캔버스 스코프 이전의 전역 agent_session.json은 __init__에서 1회 제거."""
+    state_dir = tmp_path / "chat"
+    state_dir.mkdir(parents=True)
+    legacy = state_dir / "agent_session.json"
+    legacy.write_text('{"session_id": "old"}', encoding="utf-8")
+    _adapter, _store = _mk_adapter(tmp_path, svc)
+    assert not legacy.exists()
+
+
+# ── send: 도구에 현재 캔버스 바인딩 ─────────────────────────────────────────
+
+def test_send_sets_current_workspace_on_tools(tmp_path, svc, monkeypatch):
+    """send가 SDK 호출 전 tools에 현재 캔버스를 바인딩한다 (read_backtest 기본값의 실체)."""
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    captured = {}
+    adapter._tools.set_current_workspace = lambda ws: captured.setdefault("ws", ws)
+    # 실 SDK subprocess 기동 차단 — set_current_workspace 이후 즉시 예외
+    # (구현 계약: set_current_workspace가 _build_options보다 먼저 호출된다)
+    monkeypatch.setattr(
+        adapter,
+        "_build_options",
+        lambda ws: (_ for _ in ()).throw(RuntimeError("stop")),
+    )
+
+    async def consume_one():
+        agen = adapter.send("hi", workspace="user/a")
+        try:
+            await asyncio.wait_for(agen.__anext__(), timeout=2)
+        except Exception:
+            pass  # error 이벤트/종료 무관 — set_current_workspace 호출만 검증
+        finally:
+            await agen.aclose()
+
+    asyncio.run(consume_one())
+    assert captured["ws"] == "user/a"
 
 
 # ── state_dir 절대화 ────────────────────────────────────────────────────────

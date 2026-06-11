@@ -9,14 +9,15 @@ tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 6개만 가용
 도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
 _pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
-## 멀티턴 방식 — resume 파라미터 사용
+## 멀티턴 방식 — resume 파라미터 사용 (캔버스 키별, 스펙 2026-06-12 §2)
 
 SDK `ClaudeAgentOptions.resume` 파라미터에 ResultMessage.session_id를 전달해
 이전 세션을 이어받는다. 스파이크에서 같은 클라이언트 재사용으로 검증했지만,
 SDK가 `resume` 파라미터를 공식 지원하므로 이를 채택한다:
 - 각 send()마다 새 ClaudeSDKClient 생성 → 메모리 누수 없음
-- reset()은 저장된 session_id만 삭제 → 다음 send에서 새 세션 시작
-- session_id는 `{state_dir}/agent_session.json`에 영속
+- reset(workspace)은 해당 캔버스의 session_id만 삭제 → 다음 send에서 새 세션 시작
+- session_id는 캔버스 키별 `{state_dir}/{dir_key}/agent_session.json`에 영속
+- 타임아웃·모델은 settings 매 턴 재조회 — PUT 후 다음 턴부터 핫 반영 (스펙 §4)
 
 ## OAuth 강제 — API 키 비용 0원
 
@@ -54,13 +55,14 @@ from claude_agent_sdk import (
     tool,
 )
 
+from ..settings import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_TURN_TIMEOUT_SEC, SettingsStore
 from .events import ChatEvent
 from .system_prompt import build_system_prompt
 from .tools import TOOL_NAMES, ChatToolService
+from .wskey import dir_key
 
 logger = logging.getLogger(__name__)
 
-_TURN_TIMEOUT_SEC = 600  # 턴 hang 시 세션 lock 영구 점유 방지 (T9 리뷰 이관)
 _MCP_SERVER_ALIAS = "st"  # mcp__st__{tool_name}
 _SESSION_FILE = "agent_session.json"
 
@@ -86,7 +88,9 @@ def _error_result(e: Exception) -> dict:
 class ClaudeAgentAdapter:
     """Claude Agent SDK를 감싸는 어댑터 — AgentAdapter Protocol 구현.
 
-    키 0원 = OAuth 강제. in-process MCP 서버 6개 도구. 턴 타임아웃 600초.
+    키 0원 = OAuth 강제. in-process MCP 서버 6개 도구.
+    타임아웃·모델은 settings 매 턴 재조회(핫 반영), 세션 파일은 캔버스 키별
+    ``{state_dir}/{dir_key}/agent_session.json``.
     내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 6개만 가용.
     """
 
@@ -94,18 +98,21 @@ class ClaudeAgentAdapter:
         self,
         tools: ChatToolService,
         *,
-        model: str,
+        settings: SettingsStore,
         state_dir: Path,
     ) -> None:
         self._tools = tools
-        self._model = model
-        # resume 세션 키가 cwd에 묶이므로 절대화
+        self._settings = settings
+        # resume 세션 키가 cwd에 묶이므로 절대화 (cwd는 전역 고정 — 세션 분리는 session_id로)
         self._state_dir = Path(state_dir).resolve()
         self._state_dir.mkdir(parents=True, exist_ok=True)
-        self._session_path = self._state_dir / _SESSION_FILE
         self._pending_actions: list[dict] = []
 
-        # SDK env 옵션은 병합이라 무효 — 프로세스 환경에서 제거
+        # 캔버스 스코프 이전의 전역 세션 파일은 의미를 잃음 — 1회 제거
+        # (resume 포인터일 뿐 보존 가치 없음 — messages 아카이브와 달리 삭제)
+        (self._state_dir / _SESSION_FILE).unlink(missing_ok=True)
+
+        # SDK env 옵션은 병합이라 무효 — 프로세스 환경에서 제거 (ADR 0010 가드)
         # (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth)
         os.environ.pop("ANTHROPIC_API_KEY", None)
 
@@ -115,6 +122,16 @@ class ClaudeAgentAdapter:
 
         # in-process MCP 서버 구성
         self._mcp_server = self._build_mcp_server()
+
+    def _model(self) -> str:
+        """매 턴 settings 재조회 — chat_model 핫 반영 (스펙 §4)."""
+        return self._settings.get("chat_model", DEFAULT_CHAT_MODEL)
+
+    def _turn_timeout(self) -> float:
+        return float(self._settings.get("chat_turn_timeout_sec", DEFAULT_CHAT_TURN_TIMEOUT_SEC))
+
+    def _session_path(self, workspace: str) -> Path:
+        return self._state_dir / dir_key(workspace) / _SESSION_FILE
 
     def _collect_action(self, action: dict) -> None:
         """ChatToolService on_action 콜백 — pending 큐에 누적."""
@@ -279,32 +296,35 @@ class ClaudeAgentAdapter:
             ],
         )
 
-    def _load_session_id(self) -> str | None:
-        """영속된 session_id 로드. 없으면 None."""
+    def _load_session_id(self, workspace: str) -> str | None:
+        """해당 캔버스의 영속된 session_id 로드. 없으면 None."""
         try:
-            data = json.loads(self._session_path.read_text(encoding="utf-8"))
+            data = json.loads(self._session_path(workspace).read_text(encoding="utf-8"))
             return data.get("session_id")
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return None
 
-    def _save_session_id(self, session_id: str) -> None:
-        self._session_path.write_text(
+    def _save_session_id(self, workspace: str, session_id: str) -> None:
+        p = self._session_path(workspace)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
             json.dumps({"session_id": session_id}, ensure_ascii=False),
             encoding="utf-8",
         )
 
-    def _build_options(self) -> ClaudeAgentOptions:
+    def _build_options(self, workspace: str) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
         - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 6개만 가용.
           이것이 '도구 6개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
         - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
         - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
-        - resume: 영속된 session_id → 멀티턴 컨텍스트 유지.
+        - model: settings 매 턴 재조회 — chat_model 핫 반영.
+        - resume: 해당 캔버스의 영속된 session_id → 키별 멀티턴 컨텍스트 유지.
         """
-        session_id = self._load_session_id()
+        session_id = self._load_session_id(workspace)
         return ClaudeAgentOptions(
-            model=self._model,
+            model=self._model(),
             system_prompt=build_system_prompt(),
             mcp_servers={_MCP_SERVER_ALIAS: self._mcp_server},
             allowed_tools=[f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES],
@@ -318,23 +338,27 @@ class ClaudeAgentAdapter:
             stderr=lambda line: logger.debug("claude stderr: %s", line),
         )
 
-    async def send(self, text: str) -> AsyncIterator[ChatEvent]:
+    async def send(self, text: str, *, workspace: str) -> AsyncIterator[ChatEvent]:
         """텍스트를 에이전트에 전송하고 ChatEvent를 비동기 스트림으로 반환한다.
 
         생산자 태스크 + Queue 구조:
         - produce() 태스크 안에 asyncio.timeout — yield 중단 없이 타임아웃 취소가
           SDK await에만 떨어진다 (yield 중 타임아웃 발화 시 소비자 태스크 죽음 방지).
         - 소비자(caller)가 aclose()하면 finally에서 태스크 취소 → SDK 정리 보장.
-        턴 전체에 600초 타임아웃 적용 — hang 시 세션 lock 영구 점유 방지.
+        턴 전체에 settings의 chat_turn_timeout_sec 타임아웃 적용(기본 600초)
+        — hang 시 세션 lock 영구 점유 방지.
         """
         queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
 
         async def produce() -> None:
             # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화
             self._pending_actions.clear()
+            # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
+            self._tools.set_current_workspace(workspace)
+            timeout_sec = self._turn_timeout()
             try:
-                async with asyncio.timeout(_TURN_TIMEOUT_SEC):
-                    options = self._build_options()
+                async with asyncio.timeout(timeout_sec):
+                    options = self._build_options(workspace)
                     async with ClaudeSDKClient(options=options) as client:
                         await client.query(text)
                         async for msg in client.receive_response():
@@ -350,7 +374,7 @@ class ClaudeAgentAdapter:
                                         )
                             elif isinstance(msg, ResultMessage):
                                 if msg.session_id:
-                                    self._save_session_id(msg.session_id)
+                                    self._save_session_id(workspace, msg.session_id)
                                 if msg.is_error:
                                     queue.put_nowait(
                                         ChatEvent(
@@ -371,7 +395,7 @@ class ClaudeAgentAdapter:
                 queue.put_nowait(
                     ChatEvent(
                         type="error",
-                        message=f"응답 시간 초과({_TURN_TIMEOUT_SEC}초) — 다시 시도해 주세요",
+                        message=f"응답 시간 초과({int(timeout_sec)}초) — 다시 시도해 주세요",
                     )
                 )
             except Exception as e:
@@ -392,10 +416,10 @@ class ClaudeAgentAdapter:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
-    async def reset(self) -> None:
-        """세션을 초기화한다 — session_id 파일 삭제로 다음 send에서 새 세션 시작."""
+    async def reset(self, workspace: str) -> None:
+        """해당 캔버스의 SDK 세션만 초기화 — 다음 send에서 새 세션 시작."""
         try:
-            self._session_path.unlink(missing_ok=True)
+            self._session_path(workspace).unlink(missing_ok=True)
         except OSError:
             pass
         self._pending_actions.clear()

@@ -78,8 +78,8 @@ async def lifespan(app: FastAPI):
 
     app.state.snapshots = WorkspaceSnapshotStore(cache_dir / "workspace_snapshots")
     # AI 패널 채팅 매니저 (ADR 0010 Task 10) — ClaudeAgentAdapter(OAuth·키0)
-    # + ChatSessionManager. chat_model은 settings.json에서 읽어 어댑터에 전달.
-    # 모델 변경은 다음 재시작 시 반영(1인 도구 YAGNI — 라이브 반영 불필요).
+    # + ChatSessionManager. chat_model·턴 타임아웃은 어댑터가 settings를
+    # 매 턴 재조회(핫 반영 — PUT 후 다음 턴부터 적용).
     from .chat.agent import ClaudeAgentAdapter
     from .chat.session import ChatSessionManager
     from .chat.tools import ChatToolService
@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
     )
     chat_adapter = ClaudeAgentAdapter(
         chat_tools,
-        model=app.state.settings.get("chat_model", "claude-sonnet-4-6"),
+        settings=app.state.settings,
         state_dir=cache_dir / "chat",
     )
     app.state.chat_manager = ChatSessionManager(chat_adapter, log_dir=cache_dir / "chat")

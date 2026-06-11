@@ -77,8 +77,9 @@
 - **컨텍스트 바인딩**: `send(text, context)`가 어댑터 호출 전
   `ChatToolService.set_current_workspace(키)` 설정 → `read_backtest_result` 기본값의 실체.
   (전역 1턴 직렬화라 레이스 없음. 기존 `[현재 캔버스: X]` 텍스트 prefix도 유지 — 모델 가독성)
-- **마이그레이션(1회)**: 기존 `.cache/chat/messages.jsonl`·`agent_session.json`은 시작 시
-  `archive/legacy-*`로 이동 — 어느 캔버스 대화인지 확정 불가하므로 특정 키로 옮기지 않는다.
+- **마이그레이션(1회)**: 기존 `.cache/chat/messages.jsonl`은 시작 시 `archive/legacy-*`로
+  이동, `agent_session.json`(resume 포인터 — 보존 가치 없음)은 제거 — 어느 캔버스
+  대화인지 확정 불가하므로 특정 키로 옮기지 않는다.
 
 ### WS 프로토콜 (`api/chat.py`)
 
