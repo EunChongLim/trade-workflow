@@ -686,3 +686,26 @@ def test_cached_io_lock_loops_honor_cancel(tmp_path):
             ds.get_ohlcv(tickers, start, end)  # 전부 캐시 hit → read 루프만
     finally:
         restore_sink(prev)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# ohlcv_coverage — 실행 전 캐시 커버리지 사전 점검 (이슈 02, 스펙 2026-06-12 §5)
+# 로컬 메타 JSON 검사만 — base(KIS) 호출 0.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_ohlcv_coverage_counts_missing(tmp_path: Path):
+    class _NoCallBase:  # coverage는 base 호출 0이어야 한다
+        def __getattr__(self, name):
+            raise AssertionError(f"base.{name} 호출되면 안 됨")
+
+    src = CachedDataSource(base=_NoCallBase(), cache_dir=tmp_path)
+    # ticker A만 메타 작성 (2024-01-01~2024-12-31 풀커버)
+    src._write_meta(src._ohlcv_dir / "A.parquet", date(2024, 1, 1), date(2024, 12, 31))
+
+    cov = src.ohlcv_coverage(["A", "B"], date(2024, 3, 1), date(2024, 3, 31))
+
+    assert cov == {"total": 2, "missing": 1}
+    # 부분 커버는 miss (_read_cache_slice의 단일 interval 풀커버 규칙 동일)
+    cov2 = src.ohlcv_coverage(["A"], date(2023, 12, 1), date(2024, 3, 31))
+    assert cov2 == {"total": 1, "missing": 1}

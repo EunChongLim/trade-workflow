@@ -81,6 +81,58 @@ def run_pipeline(
     return result
 
 
+@router.post("/pipeline/cache-coverage")
+def cache_coverage(
+    spec: PipelineSpec,
+    data_source: DataSource = Depends(get_data_source),
+) -> dict[str, Any]:
+    """실행 전 OHLCV 캐시 커버리지 사전 점검 (스펙 2026-06-12 §5).
+
+    백테스트 trade 노드의 [start_date, end_date]와 소스 종목으로 미캐시 수를
+    센다. 점검 불가(소스 미지원·기간 없음·coverage 미지원 data_source)는
+    checkable=False — 프론트는 경고 없이 진행.
+    """
+    cov_fn = getattr(data_source, "ohlcv_coverage", None)
+    periods: list[tuple[datetime.date, datetime.date]] = []
+    for n in spec.nodes:
+        p = n.params or {}
+        if (
+            n.type == "trade"
+            and p.get("mode", "백테스트") == "백테스트"
+            and p.get("start_date")
+            and p.get("end_date")
+        ):
+            periods.append(
+                (
+                    datetime.date.fromisoformat(str(p["start_date"])),
+                    datetime.date.fromisoformat(str(p["end_date"])),
+                )
+            )
+    if cov_fn is None or not periods:
+        return {"checkable": False, "total": 0, "missing": 0}
+    start = min(s for s, _ in periods)
+    end = max(e for _, e in periods)
+    tickers: set[str] = set()
+    checkable = True
+    for n in spec.nodes:
+        p = n.params or {}
+        if n.type == "custom_tickers_source":
+            tickers.update(str(t) for t in (p.get("tickers") or []))
+        elif n.type == "all_market_source":
+            df = data_source.get_all_tickers(
+                include_kosdaq=bool(p.get("include_kosdaq", False))
+            )
+            tickers.update(df["ticker"].astype(str).tolist())
+        elif n.type in ("watchlist_source", "positions_source"):
+            continue  # 엔진 주입 소스 — 발굴 경로 소스가 위에서 집계됨
+        elif n.type.endswith("_source"):
+            checkable = False  # 미지원 소스 — 근사 불가 표시
+    if not tickers:
+        return {"checkable": False, "total": 0, "missing": 0}
+    cov = cov_fn(sorted(tickers), start, end)
+    return {"checkable": checkable, **cov}
+
+
 @router.websocket("/ws/pipeline/run")
 async def run_pipeline_ws(websocket: WebSocket) -> None:
     """WebSocket으로 PipelineSpec 받아 실행하면서 노드 진행 이벤트 스트림.

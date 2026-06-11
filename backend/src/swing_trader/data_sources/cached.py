@@ -116,6 +116,20 @@ class CachedDataSource(DataSource):
             self._merge_index_into_cache(path, new_data, start, end)
         return new_data
 
+    def ohlcv_coverage(self, tickers: list[str], start: date, end: date) -> dict:
+        """[start, end]를 풀커버하는 캐시가 없는 ticker 수 — 실행 전 사전 점검용.
+
+        hit 판정은 ``_read_cache_slice``와 동일 규칙(단일 fetched interval 풀 포함).
+        로컬 메타 JSON 검사만 — KIS 호출 0 (스펙 2026-06-12 §5).
+        """
+        missing = 0
+        with self._io_lock:
+            for t in tickers:
+                ivs = self._read_meta(self._ohlcv_dir / f"{t}.parquet")
+                if ivs is None or not _covered_by_single_interval(ivs, start, end):
+                    missing += 1
+        return {"total": len(tickers), "missing": missing}
+
     # ---- 내부 ----
 
     def _fetch_timeseries_with_cache(

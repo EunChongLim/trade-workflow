@@ -549,3 +549,62 @@ def test_issue_score_threads_disclosure_and_judge_through_http_di(client):
         assert rows[0]["score_issue"] == 88  # DI seam 관통 (미관통이면 None judge → 500)
     finally:
         app.dependency_overrides.clear()
+
+
+# ─────────────────────────────────────────────────────────────────────
+# POST /pipeline/cache-coverage — 실행 전 OHLCV 캐시 사전 점검 (이슈 02,
+# 스펙 2026-06-12 §5). 로컬 메타 검사만 — KIS 호출 0.
+# (client 픽스처의 data_source 교체는 다음 client startup의 lifespan이 재설정)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_cache_coverage_endpoint_custom_tickers(client, tmp_path):
+    from swing_trader.data_sources.cached import CachedDataSource
+
+    # client 픽스처의 data_source를 CachedDataSource로 감싸 coverage 지원 활성화
+    client.app.state.data_source = CachedDataSource(
+        base=client.app.state.data_source, cache_dir=tmp_path
+    )
+    spec = {
+        "nodes": [
+            {
+                "id": "src",
+                "type": "custom_tickers_source",
+                "params": {"tickers": ["005930", "000660"]},
+            },
+            {
+                "id": "bt",
+                "type": "trade",
+                "params": {
+                    "mode": "백테스트",
+                    "start_date": "2024-01-01",
+                    "end_date": "2024-03-31",
+                    "max_positions": 5,
+                    "stop_loss_pct": 0.05,
+                },
+            },
+        ],
+        "edges": [{"source": "src", "target": "bt"}],
+    }
+    res = client.post("/pipeline/cache-coverage", json=spec)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["checkable"] is True
+    assert body["total"] == 2
+    assert body["missing"] == 2  # 빈 캐시 디렉토리 — 전부 miss
+
+
+def test_cache_coverage_not_checkable_without_backtest_trade(client):
+    spec = {
+        "nodes": [
+            {
+                "id": "src",
+                "type": "custom_tickers_source",
+                "params": {"tickers": ["005930"]},
+            }
+        ],
+        "edges": [],
+    }
+    res = client.post("/pipeline/cache-coverage", json=spec)
+    assert res.status_code == 200
+    assert res.json()["checkable"] is False
