@@ -124,6 +124,20 @@ export default function App() {
   const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
   // 마지막 실행에서 노드별 통과 행(종목) 수 — 캔버스 done 배지 옆 'N건' (funnel 가시화)
   const [nodeRows, setNodeRows] = useState<Record<string, number>>({});
+  // 편집 중 상시 구조 검증 (400ms 디바운스, 1ms 순수 함수 — '무거운 작업 자동
+  // 트리거 거부'와 무관). 실행 시점 게이트와 분리된 조용한 경고 채널 —
+  // 카메라 이동·선택 없음 (.scratch/streamsets-ux/issues/04).
+  const [editWarnings, setEditWarnings] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (library.length === 0) return; // 라이브러리 로드 전 오탐 방지
+    const t = setTimeout(() => {
+      const issues = validatePipelineForRun(nodes, edges, library);
+      const map: Record<string, string> = {};
+      for (const i of issues) if (!(i.nodeId in map)) map[i.nodeId] = i.reason;
+      setEditWarnings(map);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [nodes, edges, library]);
   // 노드 내부 종목 단위 진행 (있으면 진행률 바를 종목 기준으로 교체)
   const [nodeProgress, setNodeProgress] = useState<{
     node_id: string;
@@ -1027,6 +1041,7 @@ export default function App() {
               edges={edges}
               nodeStatus={nodeStatus}
               nodeRows={nodeRows}
+              nodeWarnings={editWarnings}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onAddNode={onAddNode}

@@ -139,3 +139,22 @@
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
+
+/* 편집 중 구조 검증 경고 — 조용한 노랑 (실행 실패 빨강 ✗와 구분, 무카메라) */
+.warnBadge {
+  position: absolute;
+  top: -8px;
+  left: -8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  background: #fff8e6;
+  border: 1.5px solid #e6a700;
+  color: #a67900;
+  line-height: 1;
+}

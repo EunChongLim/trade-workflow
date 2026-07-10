@@ -130,3 +130,45 @@ export function classifyField(prop: JsonSchemaProperty): FieldShape {
       return { kind: "unknown", source: prop };
   }
 }
+
+// ── 점진적 공개 그룹 (StreamSets 중재 3번 영역 축소 이식) ────────────────────
+
+export interface ParamGroupView {
+  /** 그룹 힌트 없는 필드 — 항상 펼쳐진 본문 (선언 순서 유지). */
+  ungrouped: [string, JsonSchemaProperty][];
+  /** 그룹 힌트 필드 — 등장 순서대로 묶음. */
+  groups: { name: string; entries: [string, JsonSchemaProperty][] }[];
+}
+
+/** params_schema 필드들을 group 힌트로 분할한다 — ParameterPanel 접기 섹션용. */
+export function groupParamEntries(
+  entries: [string, JsonSchemaProperty][],
+): ParamGroupView {
+  const ungrouped: [string, JsonSchemaProperty][] = [];
+  const groups: ParamGroupView["groups"] = [];
+  const byName = new Map<string, [string, JsonSchemaProperty][]>();
+  for (const entry of entries) {
+    const g = entry[1].group;
+    if (!g) {
+      ungrouped.push(entry);
+      continue;
+    }
+    let bucket = byName.get(g);
+    if (!bucket) {
+      bucket = [];
+      byName.set(g, bucket);
+      groups.push({ name: g, entries: bucket });
+    }
+    bucket.push(entry);
+  }
+  return { ungrouped, groups };
+}
+
+/** 그룹 기본 펼침 규칙 — 현재 mode와 이름이 일치하는 그룹만 펼침.
+ *  ("백테스트" 그룹은 mode=백테스트일 때만, "실험"은 항상 접힘) */
+export function isGroupOpenByDefault(
+  groupName: string,
+  modeValue: unknown,
+): boolean {
+  return groupName === modeValue;
+}

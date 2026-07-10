@@ -36,6 +36,8 @@ export interface PipelineCanvasProps {
   nodeStatus: Record<string, NodeRunStatus>;
   /** 마지막 실행에서 노드별 통과 행(종목) 수 — done 배지 옆 'N건' 표시. */
   nodeRows?: Record<string, number>;
+  /** 편집 중 구조 검증 위반 — 노드별 사유. 실행 상태와 분리된 조용한 경고 채널. */
+  nodeWarnings?: Record<string, string>;
   onNodesChange: OnNodesChange<Node>;
   onEdgesChange: OnEdgesChange<Edge>;
   onAddNode: (node: Node<CanvasNodeData>) => void;
@@ -59,6 +61,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       edges,
       nodeStatus,
       nodeRows,
+      nodeWarnings,
       onNodesChange,
       onEdgesChange,
       onAddNode,
@@ -177,11 +180,17 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       nodes.map((n) => {
         const status = nodeStatus[n.id];
         const rowCount = nodeRows?.[n.id];
+        const warning = nodeWarnings?.[n.id];
         const data = n.data as CanvasNodeData;
-        if (data.status === status && data.rowCount === rowCount) return n;
-        return { ...n, data: { ...data, status, rowCount } };
+        if (
+          data.status === status &&
+          data.rowCount === rowCount &&
+          data.warning === warning
+        )
+          return n;
+        return { ...n, data: { ...data, status, rowCount, warning } };
       }),
-    [nodes, nodeStatus, nodeRows],
+    [nodes, nodeStatus, nodeRows, nodeWarnings],
   );
 
   return (

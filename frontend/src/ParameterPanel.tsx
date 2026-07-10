@@ -1,8 +1,14 @@
-import { useMemo, useState, type ChangeEvent } from "react";
+import { useMemo, useState, type ChangeEvent, type ReactNode } from "react";
 
 import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
-import { classifyField, formatKoreanUnit, type FieldShape } from "./schema-utils";
+import {
+  classifyField,
+  formatKoreanUnit,
+  groupParamEntries,
+  isGroupOpenByDefault,
+  type FieldShape,
+} from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
 import { isEmptyParamValue } from "./validate";
 
@@ -71,19 +77,93 @@ export function ParameterPanel({
             disabled={readOnly}
             style={{ border: "none", padding: 0, margin: 0 }}
           >
-            {propEntries.map(([key, prop]) => (
-              <ParamField
-                key={`${selectedNodeId}-${key}`}
-                fieldKey={key}
-                prop={prop}
-                required={(meta.params_schema.required ?? []).includes(key)}
-                value={selectedData.params[key]}
-                onChange={(v) => onParamChange(selectedNodeId, key, v)}
-              />
-            ))}
+            {(() => {
+              const requiredKeys = meta.params_schema.required ?? [];
+              const renderField = ([key, prop]: [string, JsonSchemaProperty]) => (
+                <ParamField
+                  key={`${selectedNodeId}-${key}`}
+                  fieldKey={key}
+                  prop={prop}
+                  required={requiredKeys.includes(key)}
+                  value={selectedData.params[key]}
+                  onChange={(v) => onParamChange(selectedNodeId, key, v)}
+                />
+              );
+              const view = groupParamEntries(propEntries);
+              return (
+                <>
+                  {view.ungrouped.map(renderField)}
+                  {view.groups.map((g) => (
+                    <ParamGroup
+                      // 노드 전환 시 기본 펼침 재평가 — mode 변경만으로는
+                      // remount하지 않는다 (입력 중 값 초기화 회피)
+                      key={`${selectedNodeId}-${g.name}`}
+                      name={g.name}
+                      count={g.entries.length}
+                      setCount={
+                        g.entries.filter(
+                          ([k]) => !isEmptyParamValue(selectedData.params[k]),
+                        ).length
+                      }
+                      missingRequired={
+                        g.entries.filter(
+                          ([k]) =>
+                            requiredKeys.includes(k) &&
+                            isEmptyParamValue(selectedData.params[k]),
+                        ).length
+                      }
+                      defaultOpen={isGroupOpenByDefault(
+                        g.name,
+                        selectedData.params["mode"],
+                      )}
+                    >
+                      {g.entries.map(renderField)}
+                    </ParamGroup>
+                  ))}
+                </>
+              );
+            })()}
           </fieldset>
         </form>
       )}
+    </div>
+  );
+}
+
+/** 접기 그룹 — hidden 속성으로 DOM 유지(자식 미언마운트, 입력 상태 보존).
+ *  <details>가 아닌 제어 컴포넌트인 이유: 접힘 상태·dimmed 스타일을 함께 관리. */
+function ParamGroup({
+  name,
+  count,
+  setCount,
+  missingRequired,
+  defaultOpen,
+  children,
+}: {
+  name: string;
+  count: number;
+  setCount: number;
+  missingRequired: number;
+  defaultOpen: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className={`${styles.group}${open ? "" : ` ${styles.groupClosed}`}`}>
+      <button
+        type="button"
+        className={styles.groupHeader}
+        onClick={() => setOpen((v) => !v)}
+        title={open ? "접기" : "펼치기 (접혀 있어도 값은 보존됩니다)"}
+      >
+        <span>
+          {open ? "▾" : "▸"} {name} 전용 · {count}개 · 설정됨 {setCount}
+        </span>
+        {missingRequired > 0 && (
+          <span className={styles.groupBadge}>필수 누락 {missingRequired}</span>
+        )}
+      </button>
+      <div hidden={!open}>{children}</div>
     </div>
   );
 }

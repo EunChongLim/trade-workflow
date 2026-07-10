@@ -1,7 +1,51 @@
 import { describe, expect, it } from "vitest";
 
-import { classifyField, defaultParamsFromSchema } from "./schema-utils";
-import type { JsonSchema } from "./types";
+import {
+  classifyField,
+  defaultParamsFromSchema,
+  groupParamEntries,
+  isGroupOpenByDefault,
+} from "./schema-utils";
+import type { JsonSchema, JsonSchemaProperty } from "./types";
+
+describe("groupParamEntries — 점진적 공개 그룹 분할", () => {
+  // Trade 노드(17개 파라미터 아웃라이어)의 [백테스트]/[실험] 그룹 접기
+  // (.scratch/streamsets-ux/issues/04)
+  const entries: [string, JsonSchemaProperty][] = [
+    ["mode", { type: "string" }],
+    ["start_date", { type: "string", group: "백테스트" }],
+    ["tax_pct", { type: "number", group: "백테스트" }],
+    ["block_readd_same_day", { type: "boolean", group: "실험" }],
+  ];
+
+  it("splits ungrouped body from named groups preserving order", () => {
+    const view = groupParamEntries(entries);
+    expect(view.ungrouped.map(([k]) => k)).toEqual(["mode"]);
+    expect(view.groups.map((g) => g.name)).toEqual(["백테스트", "실험"]);
+    expect(view.groups[0].entries.map(([k]) => k)).toEqual([
+      "start_date",
+      "tax_pct",
+    ]);
+  });
+
+  it("returns no groups when schema has no group hints", () => {
+    const view = groupParamEntries([["a", { type: "string" }]]);
+    expect(view.groups).toEqual([]);
+    expect(view.ungrouped).toHaveLength(1);
+  });
+});
+
+describe("isGroupOpenByDefault — 현재 mode와 무관한 그룹은 기본 접힘", () => {
+  it("opens 백테스트 group only when mode is 백테스트", () => {
+    expect(isGroupOpenByDefault("백테스트", "백테스트")).toBe(true);
+    expect(isGroupOpenByDefault("백테스트", "실테스트")).toBe(false);
+    expect(isGroupOpenByDefault("백테스트", undefined)).toBe(false);
+  });
+
+  it("keeps 실험 group closed regardless of mode", () => {
+    expect(isGroupOpenByDefault("실험", "백테스트")).toBe(false);
+  });
+});
 
 describe("classifyField — dict (pydantic v2 dict[str, T])", () => {
   it("classifies dict[str, float] as kind=dict with valueKind=number", () => {

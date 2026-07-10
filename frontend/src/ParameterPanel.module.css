@@ -194,3 +194,39 @@ select.input {
   border-color: #ff9500;
   outline-color: #ff9500;
 }
+
+/* 점진적 공개 그룹 — 접혀도 자식은 hidden으로 DOM 유지 (값 보존) */
+.group {
+  margin-top: 10px;
+  border: 1px solid #e4e4e8;
+  border-radius: 8px;
+  padding: 4px 8px 8px;
+}
+.groupClosed {
+  opacity: 0.75;
+  padding-bottom: 4px;
+}
+.groupHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: none;
+  background: none;
+  padding: 4px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #555;
+  cursor: pointer;
+  text-align: left;
+}
+.groupBadge {
+  font-size: 11px;
+  color: #cc7000;
+  background: #fff4dd;
+  border: 1px solid #f0d9a6;
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}

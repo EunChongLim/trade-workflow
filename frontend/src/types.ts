@@ -171,4 +171,7 @@ export interface JsonSchemaProperty {
   anyOf?: JsonSchemaProperty[];
   minItems?: number;
   minLength?: number;
+  /** UI 점진적 공개 그룹 힌트 — 백엔드 json_schema_extra (예: "백테스트", "실험").
+   *  현재 mode와 무관한 그룹은 ParameterPanel에서 기본 접힘. */
+  group?: string;
 }

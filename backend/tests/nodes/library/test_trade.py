@@ -692,3 +692,24 @@ def test_backtest_mode_delegates_to_sim_adapter():
     assert sub.calls  # 발굴 호출됨
     # sim 어댑터가 trades DataFrame 반환 (구체 컬럼은 sim_adapter 테스트가 권위)
     assert hasattr(out, "columns")
+
+
+def test_trade_params_schema_carries_group_hints():
+    """UI 점진적 공개용 그룹 힌트 — [백테스트] 설명 접두어를 스키마 데이터로 승격.
+
+    ParameterPanel이 현재 mode와 무관한 그룹을 접는 근거 데이터
+    (.scratch/streamsets-ux/issues/04, StreamSets 중재 3번 영역 축소 이식).
+    """
+    from swing_trader.nodes.library.trade import TradeParams
+
+    props = TradeParams.model_json_schema()["properties"]
+    backtest_only = {
+        "start_date", "end_date", "interval", "entry_rule", "entry_limit_pct",
+        "hold_days", "initial_capital", "compounding", "tax_pct",
+    }
+    for f in backtest_only:
+        assert props[f].get("group") == "백테스트", f
+    assert props["block_readd_same_day"].get("group") == "실험"
+    # 공통 파라미터는 그룹 없음 — 항상 펼쳐진 본문
+    assert "group" not in props["mode"]
+    assert "group" not in props["commission_pct"]

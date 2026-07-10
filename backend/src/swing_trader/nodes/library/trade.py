@@ -81,15 +81,18 @@ class TradeParams(ParamsBase):
     start_date: date | None = Field(
         default=None,
         description="[백테스트] 시뮬레이션 시작 영업일 (YYYY-MM-DD).",
+        json_schema_extra={"group": "백테스트"},
     )
     end_date: date | None = Field(
         default=None,
         description="[백테스트] 시뮬레이션 종료 영업일 (start_date 이상).",
+        json_schema_extra={"group": "백테스트"},
     )
     interval: int = Field(
         default=1,
         ge=1,
         description="[백테스트] 발굴 주기(영업일). 1=매 영업일.",
+        json_schema_extra={"group": "백테스트"},
     )
     entry_rule: EntryRule = Field(
         default="next_day_open",
@@ -97,10 +100,12 @@ class TradeParams(ParamsBase):
             "[백테스트] 매수 시점. next_day_open=다음날 시가, "
             "next_day_close=다음날 종가, limit_price=지정가(entry_limit_pct)."
         ),
+        json_schema_extra={"group": "백테스트"},
     )
     entry_limit_pct: float | None = Field(
         default=None,
         description="[백테스트] 지정가 매수 기준 비율 (entry_rule=limit_price 시).",
+        json_schema_extra={"group": "백테스트"},
     )
     hold_days: int | None = Field(
         default=None,
@@ -109,20 +114,24 @@ class TradeParams(ParamsBase):
             "[백테스트] 보유 영업일 경과 시 청산(time). 실테스트는 미사용 "
             "(KIS 잔고에 entry_date 없음 — time 청산은 S3, ADR 0005)."
         ),
+        json_schema_extra={"group": "백테스트"},
     )
     initial_capital: float | None = Field(
         default=None,
         gt=0,
         description="[백테스트] 초기 자본금(원). 설정 시 원화 손익·자산곡선 추가.",
+        json_schema_extra={"group": "백테스트"},
     )
     compounding: bool = Field(
         default=True,
         description="[백테스트] 복리 여부. False면 매 진입 고정 규모.",
+        json_schema_extra={"group": "백테스트"},
     )
     tax_pct: float = Field(
         default=0.0020,
         ge=0,
         description="[백테스트] 증권거래세율(분수). 매도 시에만.",
+        json_schema_extra={"group": "백테스트"},
     )
     block_readd_same_day: bool = Field(
         default=False,
@@ -133,6 +142,7 @@ class TradeParams(ParamsBase):
             "(2023-24 capital +4.1%→-15.7%, MDD -15%→-22%). 순수 전황식에 가까운 "
             "보수 모드이나 미채택, 실험 옵션으로만 유지(성과 적응형 변형과 분리)."
         ),
+        json_schema_extra={"group": "실험"},
     )
 
     @model_validator(mode="after")

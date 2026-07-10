@@ -11,6 +11,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   status?: NodeRunStatus;
   /** 마지막 실행에서 이 노드를 통과한 행(종목) 수 — funnel을 캔버스에서 읽는다. */
   rowCount?: number;
+  /** 편집 중 구조 검증 위반 사유 — 조용한 노랑 배지 (실행 실패 빨강과 구분). */
+  warning?: string;
 }
 
 export function CanvasNode({ data, selected }: NodeProps) {
@@ -36,6 +38,11 @@ export function CanvasNode({ data, selected }: NodeProps) {
       {status && status !== "pending" && (
         <span className={`${styles.statusBadge} ${styles[`status-${status}`]}`}>
           <StatusGlyph status={status} />
+        </span>
+      )}
+      {d.warning && (
+        <span className={styles.warnBadge} title={d.warning}>
+          !
         </span>
       )}
       {status === "done" && typeof d.rowCount === "number" && (
