@@ -33,6 +33,21 @@ TOOL_NAMES = (
 )
 
 
+# LLM 컨텍스트 보호 — read-time 투영 (ADR 0010; 저장 시점 절단에서 이동,
+# .scratch/streamsets-ux/issues/03). 저장은 전량 — 사용자 이력 API가 전량을 본다.
+_TRADE_ROW_CAP = 50
+
+
+def _project_summary_for_llm(summary: dict) -> dict:
+    trades = summary.get("trades") or []
+    light = {
+        k: v for k, v in summary.items() if k not in ("equity_curve", "capital_curve")
+    }
+    light["trades"] = trades[:_TRADE_ROW_CAP]
+    light["trades_truncated"] = max(0, len(trades) - _TRADE_ROW_CAP)
+    return light
+
+
 class ChatToolService:
     def __init__(
         self,
@@ -183,7 +198,9 @@ class ChatToolService:
             "at": rec.at.isoformat(),
             "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
             "node_row_counts": rec.node_row_counts,
-            "trade_summaries": rec.trade_summaries,
+            "trade_summaries": [
+                _project_summary_for_llm(s) for s in rec.trade_summaries
+            ],
         }
 
     def create_dev_issue(self, title: str, body: str) -> dict:

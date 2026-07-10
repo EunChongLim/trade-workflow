@@ -1,0 +1,66 @@
+"""실행 이력 REST — 이력을 AI 전용에서 사용자 1급 객체로 승격.
+
+StreamSets 설계 중재('라이브 통계/영속 기록 분리, 이력은 History 탭') 채택분:
+AI 도구 read_backtest_result와 같은 RunHistory를 공유하되, 사용자 표면은
+전량(거래·curve)을 본다 (.scratch/streamsets-ux/issues/03, ADR 0010 계보).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from ..dependencies import get_run_history
+from ..run_history import RunRecord
+
+router = APIRouter()
+
+# 목록 요약에 노출할 메트릭 키 — 목록은 가볍게, 전량은 상세에서.
+_SUMMARY_METRIC_KEYS = ("total_return", "max_drawdown", "win_rate", "trade_count")
+
+
+def _summary_item(rec: RunRecord) -> dict[str, Any]:
+    metrics = rec.trade_summaries[0]["metrics"] if rec.trade_summaries else {}
+    return {
+        "run_id": rec.run_id,
+        "at": rec.at.isoformat(),
+        "workspace": rec.workspace,
+        "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
+        "summary": {k: metrics.get(k) for k in _SUMMARY_METRIC_KEYS},
+    }
+
+
+def _full_record(rec: RunRecord) -> dict[str, Any]:
+    return {
+        "run_id": rec.run_id,
+        "at": rec.at.isoformat(),
+        "workspace": rec.workspace,
+        "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
+        "node_row_counts": rec.node_row_counts,
+        "trade_summaries": rec.trade_summaries,
+        "spec_nodes": rec.spec_nodes,
+    }
+
+
+@router.get("/run-history")
+def list_run_history(
+    workspace: str,
+    history=Depends(get_run_history),
+) -> list[dict[str, Any]]:
+    if history is None:
+        raise HTTPException(status_code=503, detail="run history unavailable")
+    return [_summary_item(r) for r in history.list_for(workspace)]
+
+
+@router.get("/run-history/{run_id}")
+def get_run_record(
+    run_id: str,
+    history=Depends(get_run_history),
+) -> dict[str, Any]:
+    if history is None:
+        raise HTTPException(status_code=503, detail="run history unavailable")
+    rec = history.find(run_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return _full_record(rec)

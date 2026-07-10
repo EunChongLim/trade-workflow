@@ -1,0 +1,94 @@
+"""실행 이력 REST — 이력을 AI 전용에서 사용자 1급 객체로 승격 (.scratch/streamsets-ux/issues/03).
+
+workspaces API와 동일하게 작은 fake app으로 라우터 격리 검증.
+"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from swing_trader.api.run_history import router as run_history_router
+from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
+from swing_trader.run_history import RunHistory
+
+
+def _spec() -> PipelineSpec:
+    return PipelineSpec.model_validate({
+        "nodes": [{"id": "bt", "type": "trade", "params": {"mode": "백테스트"}}],
+        "edges": [],
+        "reference_time": "2024-03-31",
+    })
+
+
+def _result(total_return: float = 0.11) -> PipelineResult:
+    row = {
+        "ticker": "005930",
+        "metrics": {
+            "total_return": total_return,
+            "max_drawdown": -0.09,
+            "win_rate": 0.51,
+            "trade_count": 12,
+        },
+        "diagnostics": {"payoff": 1.2},
+        "equity_curve": [{"date": "2024-01-02", "equity": 1.0, "drawdown": 0.0}],
+    }
+    return PipelineResult(node_results={"bt": [row]}, terminal_node_ids=["bt"])
+
+
+def _app():
+    app = FastAPI()
+    app.include_router(run_history_router)
+    app.state.run_history = RunHistory(maxlen=10)
+    return app
+
+
+def test_list_returns_summaries_newest_first():
+    app = _app()
+    h: RunHistory = app.state.run_history
+    h.record(_spec(), _result(0.05), workspace="user/a")
+    h.record(_spec(), _result(0.11), workspace="user/a")
+    h.record(_spec(), _result(0.99), workspace="draft")
+    c = TestClient(app)
+
+    r = c.get("/run-history", params={"workspace": "user/a"})
+
+    assert r.status_code == 200
+    items = r.json()
+    assert len(items) == 2
+    assert items[0]["summary"]["total_return"] == 0.11  # 최신 먼저
+    assert items[1]["summary"]["total_return"] == 0.05
+    for it in items:
+        assert it["run_id"] and it["at"]
+        assert it["reference_time"] == "2024-03-31"
+        # 목록은 요약만 — 무거운 페이로드 없음
+        assert "trade_summaries" not in it
+
+
+def test_list_empty_workspace_returns_empty_list():
+    c = TestClient(_app())
+    r = c.get("/run-history", params={"workspace": "user/none"})
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+def test_detail_returns_full_record():
+    app = _app()
+    h: RunHistory = app.state.run_history
+    rec = h.record(_spec(), _result(), workspace="user/a")
+    c = TestClient(app)
+
+    r = c.get(f"/run-history/{rec.run_id}")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["run_id"] == rec.run_id
+    s = body["trade_summaries"][0]
+    assert s["metrics"]["total_return"] == 0.11
+    assert s["equity_curve"][0]["equity"] == 1.0
+    assert body["spec_nodes"][0]["type"] == "trade"
+
+
+def test_detail_missing_returns_404():
+    c = TestClient(_app())
+    assert c.get("/run-history/nope").status_code == 404

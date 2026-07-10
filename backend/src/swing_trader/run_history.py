@@ -1,9 +1,14 @@
 """RunHistory — 캔버스 키 바인딩 + JSONL 영속 ring buffer (스펙 2026-06-12 §1).
 
-AI 패널 ``read_backtest_result``의 데이터원 (ADR 0010 → 캔버스 스코프화 개정).
+AI 패널 ``read_backtest_result``와 실행 이력 REST(``/run-history``)의 공용
+데이터원 (ADR 0010 → 캔버스 스코프화 개정 → 이력 사용자 1급 승격).
 ``workspace``(캔버스 키)·``run_id``를 기록해 "현재 캔버스의 최신 런" 조회를
 지원하고, ``path`` 주입 시 JSONL append 영속(재시작 생존, 로드 시 tail compact).
-거래 행은 50개 절단·복제 컬럼 strip (LLM 컨텍스트 보호 — 기존 정책 유지).
+
+저장은 전량 — 거래 50건 절단·curve strip은 LLM 소비자 사정이므로
+``chat/tools.py`` read-time 투영으로 이동 (.scratch/streamsets-ux/issues/03).
+거래 행 안의 복제 컬럼(행마다 같은 metrics/ohlcv/curve) strip만 저장 시 유지.
+``spec_nodes`` 스냅샷으로 "이 런이 어떤 정의에서 나왔나"에 항상 답한다.
 """
 
 from __future__ import annotations
@@ -21,8 +26,7 @@ from .nodes.pipeline import PipelineResult, PipelineSpec
 
 logger = logging.getLogger(__name__)
 
-_TRADE_ROW_CAP = 50
-DEFAULT_MAXLEN = 50  # 전역 50 — 캔버스별 별도 캡 없음 (스펙 §1)
+DEFAULT_MAXLEN = 50  # 전역 — 캔버스별 별도 캡 없음 (스펙 §1)
 
 
 @dataclass
@@ -33,6 +37,8 @@ class RunRecord:
     reference_time: date | None
     node_row_counts: dict[str, int]
     trade_summaries: list[dict[str, Any]] = field(default_factory=list)
+    # 스펙 스냅샷 — 노드별 {id, type, params} (구 스키마 라인은 빈 리스트)
+    spec_nodes: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _to_json_line(rec: RunRecord) -> str:
@@ -54,6 +60,7 @@ def _from_json_line(line: str) -> RunRecord | None:
             ),
             node_row_counts=d.get("node_row_counts") or {},
             trade_summaries=d.get("trade_summaries") or [],
+            spec_nodes=d.get("spec_nodes") or [],
         )
     except (ValueError, KeyError, TypeError):
         return None  # 손상 라인 관용 skip — store.py _read 패턴
@@ -97,6 +104,7 @@ class RunHistory:
     ) -> RunRecord:
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         summaries = []
+        # 행마다 중복되는 무거운 컬럼만 strip — 정보 손실 없음 (top-level 보존)
         _STRIP = frozenset({"metrics", "diagnostics", "ohlcv", "equity_curve", "capital_curve"})
         for node_id in trade_ids:
             rows = result.node_results.get(node_id, [])
@@ -106,13 +114,15 @@ class RunHistory:
                     for k, v in r.items()
                     if k not in _STRIP
                 }
-                for r in rows[:_TRADE_ROW_CAP]
+                for r in rows
             ]
             summaries.append({
                 "node_id": node_id,
                 "trade_count": len(rows),
                 "metrics": (rows[0].get("metrics") if rows else None) or {},
                 "diagnostics": (rows[0].get("diagnostics") if rows else None) or {},
+                "equity_curve": (rows[0].get("equity_curve") if rows else None) or [],
+                "capital_curve": (rows[0].get("capital_curve") if rows else None) or [],
                 "trades": light,
             })
         at = datetime.now(timezone.utc)
@@ -123,6 +133,7 @@ class RunHistory:
             reference_time=spec.reference_time,
             node_row_counts={nid: len(rows) for nid, rows in result.node_results.items()},
             trade_summaries=summaries,
+            spec_nodes=spec.model_dump(mode="json").get("nodes", []),
         )
         with self._lock:
             self._records.append(rec)
@@ -153,3 +164,16 @@ class RunHistory:
         with self._lock:
             matched = [r for r in reversed(self._records) if r.workspace == workspace]
         return matched[index] if index < len(matched) else None
+
+    def list_for(self, workspace: str) -> list[RunRecord]:
+        """해당 캔버스 키의 전체 이력 — 최신순. 실행 이력 REST의 데이터원."""
+        with self._lock:
+            return [r for r in reversed(self._records) if r.workspace == workspace]
+
+    def find(self, run_id: str) -> RunRecord | None:
+        """run_id로 단건 조회 — 이력 상세 API용. 없으면 None."""
+        with self._lock:
+            for r in reversed(self._records):
+                if r.run_id == run_id:
+                    return r
+        return None

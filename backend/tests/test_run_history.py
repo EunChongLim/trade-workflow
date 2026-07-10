@@ -65,13 +65,73 @@ def test_maxlen_evicts_oldest():
     assert h.latest(0) is not None and h.latest(1) is not None and h.latest(2) is None
 
 
-def test_trades_truncated_to_50_rows():
+def test_record_stores_full_trades_no_write_time_cap():
+    """거래 절단은 read-time 투영(chat tools)으로 이동 — 저장은 전량.
+
+    'LLM 컨텍스트 보호'라는 소비자 사정이 저장 스키마에 박혀 있던 것을 해소
+    (.scratch/streamsets-ux/issues/03). 사용자 이력 UI는 전량을 본다.
+    """
     h = RunHistory(maxlen=2)
     res = _result()
     res.node_results["bt"] = res.node_results["bt"] * 120
     h.record(_spec_with_trade(), res)
     s = h.latest(0).trade_summaries[0]
-    assert s["trade_count"] == 120 and len(s["trades"]) == 50
+    assert s["trade_count"] == 120 and len(s["trades"]) == 120
+
+
+def test_record_preserves_curves_in_summary():
+    """equity/capital curve는 요약에 보존 — 과거 런 재열람 시 차트 복원용."""
+    h = RunHistory(maxlen=2)
+    h.record(_spec_with_trade(), _result())
+    s = h.latest(0).trade_summaries[0]
+    assert s["equity_curve"] == [1.0, 1.02, 1.05]
+    assert s["capital_curve"] == [1_000_000, 1_020_000, 1_050_000]
+    # 거래 행 안의 복제 컬럼 strip은 유지 (행마다 중복이라 정보 손실 없음)
+    assert "equity_curve" not in s["trades"][0]
+
+
+def test_record_stores_spec_snapshot():
+    """'이 런이 어떤 정의에서 나왔나'에 항상 답 — 노드별 type·파라미터 스냅샷."""
+    h = RunHistory(maxlen=2)
+    h.record(_spec_with_trade(), _result())
+    rec = h.latest(0)
+    by_id = {n["id"]: n for n in rec.spec_nodes}
+    assert by_id["src"]["type"] == "custom_tickers_source"
+    assert by_id["src"]["params"]["tickers"] == ["005930"]
+    assert by_id["bt"]["params"]["mode"] == "백테스트"
+
+
+def test_old_schema_line_loads_with_default_spec_nodes(tmp_path: Path):
+    """구 스키마 JSONL 라인(spec_nodes 없음)도 기동 실패 없이 로드된다."""
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="user/old")
+    # spec_nodes 키를 제거해 구 스키마 라인으로 변조
+    import json as _json
+
+    lines = p.read_text(encoding="utf-8").strip().splitlines()
+    d = _json.loads(lines[-1])
+    d.pop("spec_nodes", None)
+    p.write_text(_json.dumps(d, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    h2 = RunHistory(maxlen=5, path=p)
+    rec = h2.latest(0)
+    assert rec is not None and rec.workspace == "user/old"
+    assert rec.spec_nodes == []
+
+
+def test_list_for_returns_newest_first_filtered():
+    """실행 이력 UI의 목록 데이터원 — 캔버스 키 필터 + 최신순."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+
+    recs = h.list_for("user/a")
+    assert len(recs) == 2
+    assert all(r.workspace == "user/a" for r in recs)
+    assert recs[0].at >= recs[1].at  # 최신순
+    assert h.list_for("user/none") == []
 
 
 def test_record_binds_workspace_and_run_id():

@@ -10,6 +10,7 @@ from .api.chat import router as chat_router
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
+from .api.run_history import router as run_history_router
 from .api.settings import router as settings_router
 from .api.workspaces import router as workspaces_router
 from .data_sources import CachedDataSource, KisDataSource
@@ -72,7 +73,8 @@ async def lifespan(app: FastAPI):
     # AI 패널 RunHistory — POST·WS 양 파이프라인 실행 결과 ring buffer (ADR 0010).
     from .run_history import RunHistory
 
-    app.state.run_history = RunHistory(path=cache_dir / "run_history.jsonl")
+    # 이력 승격으로 레코드가 커져(거래 전량+curve) ring 50→30 하향
+    app.state.run_history = RunHistory(maxlen=30, path=cache_dir / "run_history.jsonl")
     # 워크스페이스 스냅샷 저장소 (ADR 0010) — 쓰기 전 자동 백업·복원.
     # AI 쓰기(chat tools) + 사용자 PUT 덮어쓰기 양쪽이 공유 — 사용자 저장이
     # 회전에 끼므로 keep을 20→50 상향 (파일 수 KB, 비용 무시 가능).
@@ -142,6 +144,7 @@ app.include_router(pipeline_router)
 app.include_router(settings_router)
 app.include_router(autotrade_router)
 app.include_router(workspaces_router)
+app.include_router(run_history_router)
 app.include_router(chat_router)
 
 

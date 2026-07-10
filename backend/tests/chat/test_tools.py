@@ -101,6 +101,31 @@ def test_read_backtest_result_empty_raises(svc):
         svc.read_backtest_result()
 
 
+def test_read_backtest_result_caps_trades_and_strips_curves(svc):
+    """LLM 컨텍스트 보호는 read-time 투영 — 저장은 전량, 응답만 50건 절단+curve 제거.
+
+    ADR 0010 컨텍스트 보호 정책의 회귀 테스트 (저장 시점에서 이동,
+    .scratch/streamsets-ux/issues/03).
+    """
+    spec = PipelineSpec.model_validate({
+        "nodes": [{"id": "bt", "type": "trade", "params": {"mode": "백테스트"}}],
+        "edges": [],
+    })
+    row = {"ticker": "005930", "metrics": {"total_return": 0.11},
+           "diagnostics": {"payoff": 1.2},
+           "equity_curve": [1.0, 1.02], "capital_curve": [100, 102]}
+    svc._run_history.record(
+        spec,
+        PipelineResult(node_results={"bt": [row] * 120}, terminal_node_ids=["bt"]),
+    )
+    out = svc.read_backtest_result()
+    s = out["trade_summaries"][0]
+    assert s["trade_count"] == 120
+    assert len(s["trades"]) == 50  # 응답 절단 — 전량은 이력 API가 담당
+    assert s["trades_truncated"] == 70
+    assert "equity_curve" not in s and "capital_curve" not in s
+
+
 # ── 캔버스 스코프화: read_backtest_result 캔버스 바인딩 + fallback ───────────
 
 def _record_run(svc, workspace):

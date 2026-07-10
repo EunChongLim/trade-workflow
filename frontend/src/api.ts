@@ -204,3 +204,48 @@ export function runPipelineStream(
     },
   };
 }
+
+// ── 실행 이력 (이력 = 사용자 1급 객체, .scratch/streamsets-ux/issues/03) ──────
+
+/** GET /run-history 목록 항목 — 가벼운 요약만. */
+export interface RunHistoryItem {
+  run_id: string;
+  at: string;
+  workspace: string | null;
+  reference_time: string | null;
+  summary: {
+    total_return: number | null;
+    max_drawdown: number | null;
+    win_rate: number | null;
+    trade_count: number | null;
+  };
+}
+
+/** GET /run-history/{run_id} 상세 — 거래 전량·curve·스펙 스냅샷 포함. */
+export interface RunRecordDetail {
+  run_id: string;
+  at: string;
+  workspace: string | null;
+  reference_time: string | null;
+  node_row_counts: Record<string, number>;
+  trade_summaries: Array<Record<string, unknown>>;
+  spec_nodes: Array<{ id: string; type: string; params: Record<string, unknown> }>;
+}
+
+export async function listRunHistory(
+  workspace: string,
+): Promise<RunHistoryItem[]> {
+  const res = await fetch(
+    `${API_BASE}/run-history?workspace=${encodeURIComponent(workspace)}`,
+  );
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function getRunRecord(runId: string): Promise<RunRecordDetail> {
+  const res = await fetch(
+    `${API_BASE}/run-history/${encodeURIComponent(runId)}`,
+  );
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
