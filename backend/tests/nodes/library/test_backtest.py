@@ -2369,3 +2369,40 @@ def test_backtest_streams_partial_trades_under_realistic_throttle():
         "송출돼야 함 — 스로틀이 domain payload를 끝까지 버퍼링하면 "
         "사용자가 진행 상황을 실시간으로 못 본다"
     )
+
+
+def test_daily_node_counts_attached_to_trade_rows():
+    """일별 노드 카운트가 이벤트 전용에서 결과 컬럼으로 승격 — 과거 런 재열람용.
+
+    equity_curve와 같은 패턴 (.scratch/history-monitor-merge/issues/01):
+    run_history가 이 컬럼을 summary로 lift해 이력 모달 '노드 카운트' 탭이 재열람.
+    """
+    business_days = [
+        date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7),
+        date(2025, 1, 8), date(2025, 1, 9),
+    ]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=[date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9)],
+        opens=[100.0, 100.0, 100.0, 100.0],
+        highs=[105.0, 105.0, 105.0, 105.0],
+        lows=[99.0, 99.0, 99.0, 99.0],
+        closes=[100.0, 110.0, 100.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=business_days, names={"A": "A주"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "A"}]})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 5),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    assert "daily_node_counts" in out.columns
+    log = out.iloc[0]["daily_node_counts"]
+    assert isinstance(log, list) and len(log) == 1
+    assert log[0]["date"] == "2025-01-05"
+    assert {"node_id": "terminal", "count": 1} in log[0]["items"]

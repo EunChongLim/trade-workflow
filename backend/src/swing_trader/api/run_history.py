@@ -40,6 +40,7 @@ def _full_record(rec: RunRecord) -> dict[str, Any]:
         "node_row_counts": rec.node_row_counts,
         "trade_summaries": rec.trade_summaries,
         "spec_nodes": rec.spec_nodes,
+        "spec_edges": rec.spec_edges,
     }
 
 

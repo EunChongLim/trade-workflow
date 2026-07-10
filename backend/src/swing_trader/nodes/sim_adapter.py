@@ -321,6 +321,9 @@ class _BacktestEngine:
             "slot_blocked_days": 0,
             "watchlist_sizes": [],
         }
+        # 일별 노드 카운트 로그 — 이벤트(report)와 병행 누적해 결과 컬럼으로
+        # 승격 (이력 재열람용, .scratch/history-monitor-merge/issues/01).
+        self._daily_counts_log: list[dict[str, Any]] = []
 
         book: _CapitalBook | None = None
         if params.initial_capital is not None:
@@ -435,7 +438,10 @@ class _BacktestEngine:
                     trades.append(trade)
                     report_partial_trades([_trade_to_partial(trade, "청산")])
 
-        return _build_trades_df(trades, params.max_positions, book, self._funnel)
+        return _build_trades_df(
+            trades, params.max_positions, book, self._funnel,
+            daily_counts=self._daily_counts_log,
+        )
 
     # ------------------------------------------------------------------
     # 단계별 헬퍼
@@ -538,13 +544,15 @@ class _BacktestEngine:
         """
         result = sub_runner.run_role_at("발굴", visit_t)
         # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
-        # (Trade Monitor 모달 "노드 카운트" 탭).
-        report_daily_node_counts(
-            visit_t.isoformat(),
-            [
-                {"node_id": nid, "count": len(rows)}
-                for nid, rows in result.node_results.items()
-            ],
+        # (이력·모니터 통합 모달 "노드 카운트" 탭). 이벤트(라이브)와 결과
+        # 컬럼(재열람) 양쪽에 같은 payload를 싣는다.
+        items = [
+            {"node_id": nid, "count": len(rows)}
+            for nid, rows in result.node_results.items()
+        ]
+        report_daily_node_counts(visit_t.isoformat(), items)
+        self._daily_counts_log.append(
+            {"date": visit_t.isoformat(), "items": items}
         )
         if not result.terminal_node_ids:
             return
@@ -1052,6 +1060,7 @@ def _build_trades_df(
     max_positions: int,
     book: _CapitalBook | None = None,
     funnel: dict[str, Any] | None = None,
+    daily_counts: list[dict[str, Any]] | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -1087,6 +1096,8 @@ def _build_trades_df(
     if funnel is not None:
         diagnostics["funnel"] = _summarize_funnel(funnel, entry_count=len(trades))
     df["diagnostics"] = [dict(diagnostics) for _ in range(len(df))]
+    if daily_counts is not None:
+        df["daily_node_counts"] = [list(daily_counts) for _ in range(len(df))]
     return df
 
 

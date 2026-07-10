@@ -41,7 +41,9 @@ _TRADE_ROW_CAP = 50
 def _project_summary_for_llm(summary: dict) -> dict:
     trades = summary.get("trades") or []
     light = {
-        k: v for k, v in summary.items() if k not in ("equity_curve", "capital_curve")
+        k: v
+        for k, v in summary.items()
+        if k not in ("equity_curve", "capital_curve", "daily_node_counts")
     }
     light["trades"] = trades[:_TRADE_ROW_CAP]
     light["trades_truncated"] = max(0, len(trades) - _TRADE_ROW_CAP)

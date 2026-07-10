@@ -26,6 +26,9 @@ def _result() -> PipelineResult:
         "diagnostics": {"exit_reason_counts": {"take": 7, "stop": 6}},
         "equity_curve": [1.0, 1.02, 1.05],
         "capital_curve": [1_000_000, 1_020_000, 1_050_000],
+        "daily_node_counts": [
+            {"date": "2024-01-05", "items": [{"node_id": "src", "count": 3}]}
+        ],
     }
     return PipelineResult(node_results={"src": [{"ticker": "005930"}], "bt": [trade_row]},
                           terminal_node_ids=["bt"])
@@ -90,6 +93,29 @@ def test_record_preserves_curves_in_summary():
     assert "equity_curve" not in s["trades"][0]
 
 
+def test_record_lifts_daily_node_counts_to_summary():
+    """일별 노드 카운트도 curves처럼 summary 보존 + 행에서는 strip —
+    이력 모달 '노드 카운트' 탭 재열람 (.scratch/history-monitor-merge/issues/01)."""
+    h = RunHistory(maxlen=2)
+    h.record(_spec_with_trade(), _result())
+    s = h.latest(0).trade_summaries[0]
+    assert s["daily_node_counts"][0]["date"] == "2024-01-05"
+    assert "daily_node_counts" not in s["trades"][0]
+
+
+def test_record_stores_spec_edges():
+    """플로우 시각화용 — 스펙 스냅샷에 edges도 포함 (구 라인은 빈 리스트 관용).
+
+    target_port 등 부가 필드는 dump 그대로 보존 (도메인 정보 — 프론트 렌더는
+    source/target만 사용).
+    """
+    h = RunHistory(maxlen=2)
+    h.record(_spec_with_trade(), _result())
+    edges = h.latest(0).spec_edges
+    assert len(edges) == 1
+    assert edges[0]["source"] == "src" and edges[0]["target"] == "bt"
+
+
 def test_record_stores_spec_snapshot():
     """'이 런이 어떤 정의에서 나왔나'에 항상 답 — 노드별 type·파라미터 스냅샷."""
     h = RunHistory(maxlen=2)
@@ -112,12 +138,14 @@ def test_old_schema_line_loads_with_default_spec_nodes(tmp_path: Path):
     lines = p.read_text(encoding="utf-8").strip().splitlines()
     d = _json.loads(lines[-1])
     d.pop("spec_nodes", None)
+    d.pop("spec_edges", None)
     p.write_text(_json.dumps(d, ensure_ascii=False) + "\n", encoding="utf-8")
 
     h2 = RunHistory(maxlen=5, path=p)
     rec = h2.latest(0)
     assert rec is not None and rec.workspace == "user/old"
     assert rec.spec_nodes == []
+    assert rec.spec_edges == []
 
 
 def test_list_for_returns_newest_first_filtered():

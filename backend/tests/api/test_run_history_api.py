@@ -32,6 +32,9 @@ def _result(total_return: float = 0.11) -> PipelineResult:
         },
         "diagnostics": {"payoff": 1.2},
         "equity_curve": [{"date": "2024-01-02", "equity": 1.0, "drawdown": 0.0}],
+        "daily_node_counts": [
+            {"date": "2024-01-02", "items": [{"node_id": "bt", "count": 1}]}
+        ],
     }
     return PipelineResult(node_results={"bt": [row]}, terminal_node_ids=["bt"])
 
@@ -87,6 +90,8 @@ def test_detail_returns_full_record():
     assert s["metrics"]["total_return"] == 0.11
     assert s["equity_curve"][0]["equity"] == 1.0
     assert body["spec_nodes"][0]["type"] == "trade"
+    assert body["spec_edges"] == []  # 이 스펙은 엣지 없음 — 필드 존재가 계약
+    assert s["daily_node_counts"][0]["items"][0]["count"] == 1
 
 
 def test_detail_missing_returns_404():

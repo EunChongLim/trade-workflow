@@ -37,8 +37,10 @@ class RunRecord:
     reference_time: date | None
     node_row_counts: dict[str, int]
     trade_summaries: list[dict[str, Any]] = field(default_factory=list)
-    # 스펙 스냅샷 — 노드별 {id, type, params} (구 스키마 라인은 빈 리스트)
+    # 스펙 스냅샷 — 노드별 {id, type, params} + edges (구 스키마 라인은 빈 리스트).
+    # edges는 이력 모달 플로우 시각화용 (.scratch/history-monitor-merge/issues/01).
     spec_nodes: list[dict[str, Any]] = field(default_factory=list)
+    spec_edges: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _to_json_line(rec: RunRecord) -> str:
@@ -61,6 +63,7 @@ def _from_json_line(line: str) -> RunRecord | None:
             node_row_counts=d.get("node_row_counts") or {},
             trade_summaries=d.get("trade_summaries") or [],
             spec_nodes=d.get("spec_nodes") or [],
+            spec_edges=d.get("spec_edges") or [],
         )
     except (ValueError, KeyError, TypeError):
         return None  # 손상 라인 관용 skip — store.py _read 패턴
@@ -105,7 +108,10 @@ class RunHistory:
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         summaries = []
         # 행마다 중복되는 무거운 컬럼만 strip — 정보 손실 없음 (top-level 보존)
-        _STRIP = frozenset({"metrics", "diagnostics", "ohlcv", "equity_curve", "capital_curve"})
+        _STRIP = frozenset({
+            "metrics", "diagnostics", "ohlcv",
+            "equity_curve", "capital_curve", "daily_node_counts",
+        })
         for node_id in trade_ids:
             rows = result.node_results.get(node_id, [])
             light = [
@@ -123,6 +129,9 @@ class RunHistory:
                 "diagnostics": (rows[0].get("diagnostics") if rows else None) or {},
                 "equity_curve": (rows[0].get("equity_curve") if rows else None) or [],
                 "capital_curve": (rows[0].get("capital_curve") if rows else None) or [],
+                "daily_node_counts": (
+                    (rows[0].get("daily_node_counts") if rows else None) or []
+                ),
                 "trades": light,
             })
         at = datetime.now(timezone.utc)
@@ -133,7 +142,8 @@ class RunHistory:
             reference_time=spec.reference_time,
             node_row_counts={nid: len(rows) for nid, rows in result.node_results.items()},
             trade_summaries=summaries,
-            spec_nodes=spec.model_dump(mode="json").get("nodes", []),
+            spec_nodes=(_spec_dump := spec.model_dump(mode="json")).get("nodes", []),
+            spec_edges=_spec_dump.get("edges", []),
         )
         with self._lock:
             self._records.append(rec)
