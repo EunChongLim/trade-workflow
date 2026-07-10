@@ -181,3 +181,16 @@ select.input {
   color: #0a84ff;
   background: rgba(10, 132, 255, 0.05);
 }
+
+/* 필수 파라미터 표식 + 빈 필수 필드 경고 (실행 검증과 같은 기준, 입력 시점 표시만) */
+.requiredMark {
+  color: #ff3b30;
+  margin-left: 2px;
+  font-weight: 700;
+}
+.fieldMissing input,
+.fieldMissing select,
+.fieldMissing textarea {
+  border-color: #ff9500;
+  outline-color: #ff9500;
+}

@@ -85,6 +85,16 @@ function computePositions(
   return positions;
 }
 
+/** 현재 캔버스(React Flow nodes/edges)에 grid 배치를 재적용할 위치 맵을 계산.
+ *  수동 '정렬' 버튼용 — 로드 시에만 돌던 computePositions의 재사용
+ *  (.scratch/streamsets-ux/issues/02). */
+export function computeCanvasPositions(
+  nodes: Node[],
+  edges: Edge[],
+): Map<string, { x: number; y: number }> {
+  return computePositions(buildPipelineSpec(nodes, edges));
+}
+
 /** PipelineSpec → React Flow {nodes, edges}. label/category는 ``library``(NodeMeta[])에서
  *  type으로 조회 (백엔드 등록 정보). 위치는 위상정렬 깊이로 자동 grid 배치. */
 export function pipelineSpecToCanvas(

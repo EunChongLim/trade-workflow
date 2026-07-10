@@ -28,7 +28,11 @@ import { SettingsModal } from "./SettingsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { TradeMonitorModal } from "./TradeMonitorModal";
 import { ResultPanel } from "./ResultPanel";
-import { buildPipelineSpec, pipelineSpecToCanvas } from "./pipeline-spec";
+import {
+  buildPipelineSpec,
+  computeCanvasPositions,
+  pipelineSpecToCanvas,
+} from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import type {
@@ -117,6 +121,8 @@ export default function App() {
   );
   const [runError, setRunError] = useState<string | null>(null);
   const [nodeStatus, setNodeStatus] = useState<Record<string, NodeRunStatus>>({});
+  // 마지막 실행에서 노드별 통과 행(종목) 수 — 캔버스 done 배지 옆 'N건' (funnel 가시화)
+  const [nodeRows, setNodeRows] = useState<Record<string, number>>({});
   // 노드 내부 종목 단위 진행 (있으면 진행률 바를 종목 기준으로 교체)
   const [nodeProgress, setNodeProgress] = useState<{
     node_id: string;
@@ -313,6 +319,11 @@ export default function App() {
       delete next[nodeId];
       return next;
     });
+    setNodeRows((cur) => {
+      const next = { ...cur };
+      delete next[nodeId];
+      return next;
+    });
   }, []);
 
   const selectedData = useMemo<CanvasNodeData | null>(() => {
@@ -325,6 +336,23 @@ export default function App() {
     setSelectedId(nodeId);
     canvasRef.current?.focusNode(nodeId);
   }, []);
+
+  // 수동 '정렬' — 로드 시 grid 배치를 현재 캔버스에 재적용 (자동 아님, 명시 버튼).
+  // computePositions는 엣지 교차 최소화가 없는 단순 grid라 손배치를 덮을 수
+  // 있어 confirm 1회로 가드 (.scratch/streamsets-ux/issues/02).
+  const onAutoArrange = useCallback(() => {
+    if (nodes.length === 0) return;
+    if (!window.confirm("노드를 자동 정렬합니다. 현재 배치는 사라집니다. 계속할까요?"))
+      return;
+    const positions = computeCanvasPositions(nodes, edges);
+    setNodes((nds) =>
+      nds.map((n) => {
+        const p = positions.get(n.id);
+        return p ? { ...n, position: p } : n;
+      }),
+    );
+    canvasRef.current?.fitView();
+  }, [nodes, edges]);
 
   const onRun = useCallback(async () => {
     // 이미 실행 중 / coverage 점검 await 중 재클릭
@@ -382,6 +410,7 @@ export default function App() {
     const initialStatus: Record<string, NodeRunStatus> = {};
     for (const n of nodes) initialStatus[n.id] = "pending";
     setNodeStatus(initialStatus);
+    setNodeRows({});
     // 이번 실행용 빈 결과 — finished 이벤트가 노드별로 채워 실행 중에도
     // 완료 노드를 클릭해 미리볼 수 있다. done에서 최종 결과로 교체.
     setRunResult({ node_results: {}, terminal_node_ids: [] });
@@ -421,6 +450,8 @@ export default function App() {
           break;
         case "finished":
           setNodeStatus((cur) => ({ ...cur, [event.node_id]: "done" }));
+          // 카운트만 저장 (rows 참조 금지 — 대형 실행에서 상태 비대화 방지)
+          setNodeRows((cur) => ({ ...cur, [event.node_id]: event.rows.length }));
           // 그 노드의 종목 진행이 끝났으면 종목 바 해제 → 노드 바로 복귀
           setNodeProgress((cur) =>
             cur && cur.node_id === event.node_id ? null : cur,
@@ -570,6 +601,7 @@ export default function App() {
         setSelectedId(null);
         setRunResult(null); // stale
         setNodeStatus({});
+        setNodeRows({});
         setCurrentWorkspace(ref);
         setAiModifiedBadge(false); // 다른 워크스페이스 로드 시 배지 해제
       } catch (e) {
@@ -621,6 +653,7 @@ export default function App() {
         setEdges(newEdges);
         setRunResult(null);
         setNodeStatus({});
+        setNodeRows({});
         setAiModifiedBadge(false); // 토스트 [다시 로드]·자동 리로드·배지 [새로고침] 모든 경로 정리
       } catch (e) {
         setRunError(`외부 갱신 재로드 실패: ${(e as Error).message}`);
@@ -892,6 +925,16 @@ export default function App() {
           >
             ⚙
           </button>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={onAutoArrange}
+            disabled={isReadOnly || nodes.length === 0}
+            title="노드 자동 정렬 (grid 재배치)"
+            aria-label="노드 정렬"
+          >
+            ⇥
+          </button>
           <label className={styles.refTime}>
             <span className={styles.refTimeLabel}>기준일</span>
             <input
@@ -967,6 +1010,7 @@ export default function App() {
               nodes={nodes}
               edges={edges}
               nodeStatus={nodeStatus}
+              nodeRows={nodeRows}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onAddNode={onAddNode}

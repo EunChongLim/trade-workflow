@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildPipelineSpec, pipelineSpecToCanvas } from "./pipeline-spec";
+import {
+  buildPipelineSpec,
+  computeCanvasPositions,
+  pipelineSpecToCanvas,
+} from "./pipeline-spec";
 import type { NodeMeta, PipelineSpec } from "./types";
 
 const META_SOURCE: NodeMeta = {
@@ -112,5 +116,26 @@ describe("pipelineSpecToCanvas", () => {
       },
     ]);
     expect(rebuilt.edges).toEqual([{ source: "a", target: "b" }]);
+  });
+});
+
+describe("computeCanvasPositions — 수동 정렬 버튼 재적용", () => {
+  // 로드 시에만 돌던 grid 배치를 현재 캔버스에 재적용 (.scratch/streamsets-ux/issues/02)
+  it("places downstream nodes to the right and stacks same-depth vertically", () => {
+    const nodes = [
+      { id: "s1", type: "swingNode", position: { x: 999, y: 999 }, data: { label: "s1", type: "t", category: "source", params: {} } },
+      { id: "s2", type: "swingNode", position: { x: 999, y: 999 }, data: { label: "s2", type: "t", category: "source", params: {} } },
+      { id: "f", type: "swingNode", position: { x: 0, y: 0 }, data: { label: "f", type: "t", category: "combine", params: {} } },
+    ];
+    const edges = [
+      { id: "e1", source: "s1", target: "f" },
+      { id: "e2", source: "s2", target: "f" },
+    ];
+
+    const pos = computeCanvasPositions(nodes as never[], edges as never[]);
+
+    expect(pos.get("f")!.x).toBeGreaterThan(pos.get("s1")!.x);
+    expect(pos.get("s1")!.x).toBe(pos.get("s2")!.x);
+    expect(pos.get("s1")!.y).not.toBe(pos.get("s2")!.y);
   });
 });

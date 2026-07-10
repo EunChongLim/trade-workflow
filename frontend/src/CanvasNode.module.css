@@ -100,6 +100,29 @@
 .statusBadge.status-cancelled { color: #8e8e93; }
 .statusBadge.status-skipped { color: #8e8e93; }
 
+/* 통과 행 수 배지 — done 상태에서 ✓ 왼쪽에 'N건'. 0건은 funnel 병목 강조. */
+.rowBadge {
+  position: absolute;
+  top: -8px;
+  right: 12px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  background: #ffffff;
+  border: 1.5px solid #34c759;
+  color: #1f8f43;
+  line-height: 1;
+  white-space: nowrap;
+}
+.rowBadgeZero {
+  border-color: #ff9500;
+  color: #cc7000;
+}
+
 .node {
   position: relative;
 }

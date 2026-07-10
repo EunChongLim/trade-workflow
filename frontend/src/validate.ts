@@ -27,6 +27,37 @@ function expectedMaxInputs(category: NodeCategory): number | null {
   return 1; // filter, score, output
 }
 
+/** 필수 파라미터 "비어 있음" 판정 — validatePipelineForRun과 ParameterPanel
+ *  필수 표식이 공유하는 단일 기준. 0/false/빈 배열은 유효한 값. */
+export function isEmptyParamValue(v: unknown): boolean {
+  return v === undefined || v === null || v === "";
+}
+
+/** 연결 드래그 시점 차단 (React Flow isValidConnection) — 싼 구조 검사만.
+ *
+ *  max_inputs=1 카테고리(filter/score/output)의 중복 입력, 중복 엣지,
+ *  자기 루프를 드롭 전에 거부한다. min 미달은 차단하지 않는다(편집 중
+ *  미완성은 정상 상태). 판정 기준은 validatePipelineForRun과 같은
+ *  expectedMaxInputs를 공유 — 이중 정의 금지 (.scratch/streamsets-ux/issues/02).
+ */
+export function isConnectionAllowed(
+  candidate: { source: string | null; target: string | null },
+  nodes: Node[],
+  edges: Edge[],
+): boolean {
+  const { source, target } = candidate;
+  if (!source || !target || source === target) return false;
+  const targetNode = nodes.find((n) => n.id === target);
+  if (!targetNode) return false;
+  // 같은 source→target 중복 엣지는 정보가 없다 — 항상 거부.
+  if (edges.some((e) => e.source === source && e.target === target)) return false;
+  const category = (targetNode.data as CanvasNodeData).category;
+  const max = expectedMaxInputs(category);
+  if (max === null) return true;
+  const incoming = edges.filter((e) => e.target === target).length;
+  return incoming < max;
+}
+
 export function validatePipelineForRun(
   nodes: Node[],
   edges: Edge[],
@@ -66,14 +97,45 @@ export function validatePipelineForRun(
     }
 
     const required = meta.params_schema.required ?? [];
-    const missing = required.filter((key) => {
-      const v = data.params[key];
-      return v === undefined || v === null || v === "";
-    });
+    const missing = required.filter((key) => isEmptyParamValue(data.params[key]));
     if (missing.length > 0) {
       issues.push({
         nodeId: node.id,
         reason: `필수 파라미터 누락: ${missing.join(", ")}`,
+      });
+    }
+  }
+
+  // 사이클 검출 — 백엔드 _topological_sort의 미러 (안정 invariant).
+  // Kahn 알고리즘으로 in-degree 0을 벗겨내고, 남은 노드 = 사이클 참여자.
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const inDeg = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+  for (const id of nodeIds) {
+    inDeg.set(id, 0);
+    adj.set(id, []);
+  }
+  for (const e of edges) {
+    if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) continue;
+    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
+    adj.get(e.source)!.push(e.target);
+  }
+  const queue = [...nodeIds].filter((id) => inDeg.get(id) === 0);
+  const peeled = new Set<string>();
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    peeled.add(cur);
+    for (const next of adj.get(cur) ?? []) {
+      const d = inDeg.get(next)! - 1;
+      inDeg.set(next, d);
+      if (d === 0) queue.push(next);
+    }
+  }
+  for (const id of nodeIds) {
+    if (!peeled.has(id)) {
+      issues.push({
+        nodeId: id,
+        reason: "순환 연결 — 파이프라인은 비순환(DAG)이어야 합니다",
       });
     }
   }

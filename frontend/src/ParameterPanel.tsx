@@ -4,6 +4,7 @@ import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
 import { classifyField, formatKoreanUnit, type FieldShape } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
+import { isEmptyParamValue } from "./validate";
 
 export interface ParameterPanelProps {
   library: NodeMeta[];
@@ -75,6 +76,7 @@ export function ParameterPanel({
                 key={`${selectedNodeId}-${key}`}
                 fieldKey={key}
                 prop={prop}
+                required={(meta.params_schema.required ?? []).includes(key)}
                 value={selectedData.params[key]}
                 onChange={(v) => onParamChange(selectedNodeId, key, v)}
               />
@@ -89,21 +91,32 @@ export function ParameterPanel({
 function ParamField({
   fieldKey,
   prop,
+  required = false,
   value,
   onChange,
 }: {
   fieldKey: string;
   prop: JsonSchemaProperty;
+  required?: boolean;
   value: unknown;
   onChange: (v: unknown) => void;
 }) {
   const label = prop.title ?? fieldKey;
   const shape = classifyField(prop);
+  // 실행 시점 검증(validatePipelineForRun)과 같은 기준 — 입력 시점 경고만.
+  const missingRequired = required && isEmptyParamValue(value);
 
   return (
-    <label className={styles.field}>
+    <label
+      className={`${styles.field}${missingRequired ? ` ${styles.fieldMissing}` : ""}`}
+    >
       <span className={styles.label}>
         {label}
+        {required && (
+          <span className={styles.requiredMark} title="필수 파라미터">
+            *
+          </span>
+        )}
         {prop.description && (
           <span className={styles.description}> · {prop.description}</span>
         )}

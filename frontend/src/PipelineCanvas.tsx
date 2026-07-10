@@ -23,15 +23,19 @@ import {
 } from "@xyflow/react";
 
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
+import { nextNodeId } from "./canvas-utils";
 import { NODE_MIME } from "./LibraryPanel";
 import { defaultParamsFromSchema } from "./schema-utils";
 import type { NodeMeta, NodeRunStatus } from "./types";
+import { isConnectionAllowed } from "./validate";
 
 export interface PipelineCanvasProps {
   library: NodeMeta[];
   nodes: Node[];
   edges: Edge[];
   nodeStatus: Record<string, NodeRunStatus>;
+  /** 마지막 실행에서 노드별 통과 행(종목) 수 — done 배지 옆 'N건' 표시. */
+  nodeRows?: Record<string, number>;
   onNodesChange: OnNodesChange<Node>;
   onEdgesChange: OnEdgesChange<Edge>;
   onAddNode: (node: Node<CanvasNodeData>) => void;
@@ -44,12 +48,7 @@ export interface PipelineCanvasProps {
 
 export interface PipelineCanvasHandle {
   focusNode(nodeId: string): void;
-}
-
-let _nodeIdCounter = 0;
-function nextNodeId(type: string): string {
-  _nodeIdCounter += 1;
-  return `${type}-${_nodeIdCounter}`;
+  fitView(): void;
 }
 
 export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasProps>(
@@ -59,6 +58,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       nodes,
       edges,
       nodeStatus,
+      nodeRows,
       onNodesChange,
       onEdgesChange,
       onAddNode,
@@ -98,6 +98,9 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
           node.position.y + h / 2,
           { zoom: 1.2, duration: 400 },
         );
+      },
+      fitView() {
+        void reactFlow.fitView({ duration: 300 });
       },
     }),
     [nodes, reactFlow],
@@ -141,7 +144,8 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         y: event.clientY,
       });
       onAddNode({
-        id: nextNodeId(nodeType),
+        // 복원된 캔버스의 기존 ID와 충돌하지 않도록 현재 그래프 기준으로 생성
+        id: nextNodeId(nodeType, nodes.map((n) => n.id)),
         type: "swingNode",
         position,
         data: {
@@ -152,7 +156,12 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         },
       });
     },
-    [libraryByType, screenToFlowPosition, onAddNode, readOnly],
+    [libraryByType, screenToFlowPosition, onAddNode, readOnly, nodes],
+  );
+
+  const checkConnection = useCallback(
+    (c: Connection | Edge) => isConnectionAllowed(c, nodes, edges),
+    [nodes, edges],
   );
 
   const handleSelectionChange = useCallback(
@@ -167,11 +176,12 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     () =>
       nodes.map((n) => {
         const status = nodeStatus[n.id];
+        const rowCount = nodeRows?.[n.id];
         const data = n.data as CanvasNodeData;
-        if (data.status === status) return n;
-        return { ...n, data: { ...data, status } };
+        if (data.status === status && data.rowCount === rowCount) return n;
+        return { ...n, data: { ...data, status, rowCount } };
       }),
-    [nodes, nodeStatus],
+    [nodes, nodeStatus, nodeRows],
   );
 
   return (
@@ -193,6 +203,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         onConnect={(c) =>
           handleConnect(c as Connection)
         }
+        isValidConnection={checkConnection}
         onSelectionChange={handleSelectionChange}
         nodeTypes={nodeTypes}
         deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
