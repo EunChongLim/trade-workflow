@@ -27,7 +27,6 @@ import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { RunHistoryModal } from "./RunHistoryModal";
-import { TradeMonitorModal } from "./TradeMonitorModal";
 import { ResultPanel } from "./ResultPanel";
 import {
   buildPipelineSpec,
@@ -158,7 +157,6 @@ export default function App() {
   // 이 캔버스의 마지막 실행 완료 시각 (ISO) — 모니터 슬롯과 함께 영속.
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
   const [tradeMonitorOpen, setTradeMonitorOpen] = useState(false);
-  const [runHistoryOpen, setRunHistoryOpen] = useState(false);
   // 사용자 입력 변경(setPartialTrades 등)이 일어났는지 추적 — load 완료 전
   // 사용자가 새 실행을 시작해서 빈 state를 덮어 쓸 위험 → load skip 신호.
   const _userInitiatedChangeRef = useRef(false);
@@ -824,21 +822,17 @@ export default function App() {
         onClose={() => setAutotradeOpen(false)}
         buildActivationSpec={buildActivationSpec}
       />
-      <TradeMonitorModal
+      <RunHistoryModal
         open={tradeMonitorOpen}
         onClose={() => setTradeMonitorOpen(false)}
+        workspaceKey={wsKey}
+        running={running}
+        lastRunAt={lastRunAt}
         partialTrades={partialTrades}
         dailyNodeCounts={dailyNodeCounts}
         canvasNodes={nodes}
         canvasEdges={edges}
         library={library}
-        workspaceKey={wsKey}
-        lastRunAt={lastRunAt}
-      />
-      <RunHistoryModal
-        open={runHistoryOpen}
-        onClose={() => setRunHistoryOpen(false)}
-        workspaceKey={wsKey}
       />
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
@@ -932,19 +926,10 @@ export default function App() {
             type="button"
             className={styles.settingsButton}
             onClick={() => setTradeMonitorOpen(true)}
-            title="Trade Monitor — 진행 중 체결 거래"
-            aria-label="Trade Monitor"
+            title="실행 이력 · 모니터 — 라이브 스트림 + 과거 런 재열람"
+            aria-label="실행 이력 · 모니터"
           >
             📈
-          </button>
-          <button
-            type="button"
-            className={styles.settingsButton}
-            onClick={() => setRunHistoryOpen(true)}
-            title="실행 이력 — 이 캔버스의 과거 백테스트 재열람"
-            aria-label="실행 이력"
-          >
-            🕘
           </button>
           <button
             type="button"

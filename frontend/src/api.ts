@@ -230,6 +230,8 @@ export interface RunRecordDetail {
   node_row_counts: Record<string, number>;
   trade_summaries: Array<Record<string, unknown>>;
   spec_nodes: Array<{ id: string; type: string; params: Record<string, unknown> }>;
+  /** 플로우 시각화용 — target_port 등 부가 필드가 있을 수 있음. */
+  spec_edges: Array<{ source: string; target: string }>;
 }
 
 export async function listRunHistory(

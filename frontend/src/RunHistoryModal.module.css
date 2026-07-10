@@ -122,3 +122,78 @@
   color: #777;
   word-break: break-all;
 }
+
+/* ── 통합 모달 확장 (라이브 카드·탭·플로우) ── */
+.liveCard {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid #d8e0ff;
+  background: #f5f7ff;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.liveCard:hover {
+  background: #ecf0ff;
+}
+.liveCardLabel {
+  font-weight: 700;
+  color: #23366e;
+}
+.liveCardMeta {
+  color: #667;
+  font-size: 12px;
+}
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.tab {
+  border: 1px solid #d5d5da;
+  background: #fafafa;
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  color: #555;
+}
+.tabActive {
+  background: #23366e;
+  border-color: #23366e;
+  color: #fff;
+}
+.liveBadge {
+  font-size: 12px;
+  color: #8a1f1f;
+  background: #ffecec;
+  border: 1px solid #f0b9b9;
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+.flowBox {
+  height: 340px;
+  border: 1px solid #e4e4e8;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.flowBox > div:first-child {
+  flex: 1;
+  min-height: 0;
+}
+.tradesScroll {
+  max-height: 50vh;
+  overflow: auto;
+}
+.tableToolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}

@@ -1,11 +1,15 @@
-/** 실행 이력 모달 — 현재 캔버스 키의 과거 런 목록 + 재열람.
+/** 실행 이력 · 모니터 통합 모달 (.scratch/history-monitor-merge/issues/02).
  *
- *  StreamSets History 탭의 최소형 번역 (.scratch/streamsets-ux/issues/03).
- *  과거 런은 모달 안에서 BacktestMetricsView를 재사용해 렌더 — App의
- *  runResult 슬롯(라이브 실행)은 건드리지 않는다.
+ *  - 목록: 라이브 모니터(진행 중/마지막 스트림) 고정 카드 + 캔버스 키 이력
+ *  - 라이브: 거래/노드 카운트 스트림 (기존 Trade Monitor — 상태 영속 무변경)
+ *  - 과거 런: 메트릭 / 거래(전량) / 노드 카운트 / 플로우(스펙 스냅샷) 탭
+ *
+ *  재실행 시 라이브 슬롯이 덮여도 런별 데이터는 이력에서 재열람된다.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
+import type { Node, Edge } from "@xyflow/react";
 
 import {
   getRunRecord,
@@ -14,14 +18,36 @@ import {
   type RunRecordDetail,
 } from "./api";
 import { BacktestMetricsView } from "./BacktestMetricsView";
+import { CanvasNode } from "./CanvasNode";
+import { downloadCsv, timestampSlug, toCsv } from "./csv";
+import { pipelineSpecToCanvas } from "./pipeline-spec";
+import { flattenPartialTrades, tradeTableColumns } from "./run-detail";
 import styles from "./RunHistoryModal.module.css";
+import { CountsTable, TradesTable } from "./TradeMonitorModal";
+import type {
+  DailyNodeCountsEntry,
+  NodeMeta,
+  PipelineSpec,
+  TradeRow,
+} from "./types";
 
 export interface RunHistoryModalProps {
   open: boolean;
   onClose: () => void;
   /** 이 모달이 보여주는 캔버스 키 (캔버스 스코프화 투명화 규약). */
   workspaceKey: string;
+  /** 라이브 모니터 데이터 — 기존 Trade Monitor 상태 (App 소유, 영속 무변경). */
+  running: boolean;
+  lastRunAt: string | null;
+  partialTrades: Record<string, TradeRow[]>;
+  dailyNodeCounts: Record<string, DailyNodeCountsEntry[]>;
+  canvasNodes: Node[];
+  canvasEdges: Edge[];
+  library: NodeMeta[];
 }
+
+type LiveTab = "trades" | "counts";
+type DetailTab = "metrics" | "trades" | "counts" | "flow";
 
 function fmtPct(v: number | null | undefined): string {
   return typeof v === "number" ? `${(v * 100).toFixed(1)}%` : "—";
@@ -36,10 +62,20 @@ export function RunHistoryModal({
   open,
   onClose,
   workspaceKey,
+  running,
+  lastRunAt,
+  partialTrades,
+  dailyNodeCounts,
+  canvasNodes,
+  canvasEdges,
+  library,
 }: RunHistoryModalProps) {
   const [items, setItems] = useState<RunHistoryItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunRecordDetail | null>(null);
+  const [liveView, setLiveView] = useState(false);
+  const [liveTab, setLiveTab] = useState<LiveTab>("trades");
+  const [detailTab, setDetailTab] = useState<DetailTab>("metrics");
 
   // WorkspaceMenu 관례 — setState는 fetch 완료 시점에만 (cancelled 가드).
   useEffect(() => {
@@ -51,6 +87,7 @@ export function RunHistoryModal({
         setItems(list);
         setError(null);
         setDetail(null); // 목록 새로고침 = 상세 열람 종료 (캔버스 전환 잔존 방지)
+        setLiveView(false);
       })
       .catch((e: Error) => {
         if (!cancelled) setError(e.message);
@@ -72,16 +109,40 @@ export function RunHistoryModal({
   const openDetail = useCallback((runId: string) => {
     setError(null);
     getRunRecord(runId)
-      .then(setDetail)
+      .then((d) => {
+        setDetail(d);
+        setDetailTab("metrics");
+      })
       .catch((e: Error) => setError(e.message));
   }, []);
 
+  const liveFlattened = useMemo(
+    () => flattenPartialTrades(partialTrades),
+    [partialTrades],
+  );
+  // 1개 Trade 노드 가정 (Phase 2 = 단일 활성 스펙) — 첫 Trade의 entries.
+  const liveCountEntries = useMemo(() => {
+    const first = Object.keys(dailyNodeCounts)[0];
+    return first ? (dailyNodeCounts[first] ?? []) : [];
+  }, [dailyNodeCounts]);
+
+  // 과거 런 — 스펙 스냅샷 → RF 노드/엣지 합성 (플로우 탭 + 카운트 토폴로지 공용)
+  const detailFlow = useMemo(() => {
+    if (!detail || detail.spec_nodes.length === 0) return null;
+    const spec = {
+      nodes: detail.spec_nodes,
+      edges: detail.spec_edges.map((e) => ({
+        source: e.source,
+        target: e.target,
+      })),
+    } as PipelineSpec;
+    return pipelineSpecToCanvas(spec, library);
+  }, [detail, library]);
+
   if (!open) return null;
 
-  // 과거 런 렌더용 행 합성 — BacktestMetricsView는 rows[0]의
-  // metrics/equity_curve를 읽는다 (요약에 보존된 것 그대로).
   const detailSummary = detail?.trade_summaries[0];
-  const detailRows = detailSummary
+  const detailMetricsRows = detailSummary
     ? [
         {
           metrics: detailSummary.metrics,
@@ -90,13 +151,18 @@ export function RunHistoryModal({
         } as Record<string, unknown>,
       ]
     : [];
+  const detailTrades =
+    (detailSummary?.trades as Array<Record<string, unknown>> | undefined) ?? [];
+  const detailCountEntries =
+    (detailSummary?.daily_node_counts as DailyNodeCountsEntry[] | undefined) ??
+    [];
 
   return (
     <div className={styles.overlay} onClick={onClose}>
       <div className={styles.panel} onClick={(e) => e.stopPropagation()}>
         <div className={styles.header}>
           <h2 className={styles.title}>
-            🕘 실행 이력 — <code>{workspaceKey}</code>
+            🕘 실행 이력 · 모니터 — <code>{workspaceKey}</code>
           </h2>
           <button type="button" className={styles.close} onClick={onClose}>
             ✕
@@ -105,7 +171,51 @@ export function RunHistoryModal({
 
         {error && <p className={styles.error}>이력 로드 실패: {error}</p>}
 
-        {detail ? (
+        {liveView ? (
+          <div className={styles.detail}>
+            <div className={styles.detailBar}>
+              <button
+                type="button"
+                className={styles.back}
+                onClick={() => setLiveView(false)}
+              >
+                ← 목록
+              </button>
+              <span className={running ? styles.liveBadge : styles.pastBadge}>
+                {running
+                  ? "🔴 실행 중 — 라이브 스트림"
+                  : lastRunAt
+                    ? `마지막 라이브 스트림 · ${fmtAt(lastRunAt)}`
+                    : "라이브 기록 없음"}
+              </span>
+              <div className={styles.tabs}>
+                <TabButton
+                  active={liveTab === "trades"}
+                  onClick={() => setLiveTab("trades")}
+                >
+                  거래 ({liveFlattened.length})
+                </TabButton>
+                <TabButton
+                  active={liveTab === "counts"}
+                  onClick={() => setLiveTab("counts")}
+                >
+                  노드 카운트
+                </TabButton>
+              </div>
+            </div>
+            {liveTab === "trades" ? (
+              <TradesTable flattened={liveFlattened} />
+            ) : (
+              <CountsTable
+                entries={liveCountEntries}
+                topologyNodes={canvasNodes}
+                topologyEdges={canvasEdges}
+                library={library}
+                csvName="trade-monitor-counts"
+              />
+            )}
+          </div>
+        ) : detail ? (
           <div className={styles.detail}>
             <div className={styles.detailBar}>
               <button
@@ -117,76 +227,242 @@ export function RunHistoryModal({
               </button>
               <span className={styles.pastBadge}>
                 과거 런 열람 중 · {fmtAt(detail.at)}
-                {detail.reference_time ? ` · 기준일 ${detail.reference_time}` : ""}
+                {detail.reference_time
+                  ? ` · 기준일 ${detail.reference_time}`
+                  : ""}
               </span>
-            </div>
-            {detailSummary ? (
-              <BacktestMetricsView rows={detailRows} />
-            ) : (
-              <div className={styles.noTrade}>
-                <p>Trade 노드가 없는 런 — 노드별 통과 행 수:</p>
-                <ul>
-                  {Object.entries(detail.node_row_counts).map(([nid, n]) => (
-                    <li key={nid}>
-                      <code>{nid}</code>: {n}건
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {detail.spec_nodes.length > 0 && (
-              <p className={styles.specNote}>
-                스펙 스냅샷: {detail.spec_nodes.map((n) => n.type).join(" → ")}
-              </p>
-            )}
-          </div>
-        ) : items.length === 0 ? (
-          <p className={styles.empty}>
-            이 캔버스의 실행 기록이 없습니다. 백테스트를 실행하면 여기에
-            쌓입니다.
-          </p>
-        ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>시각</th>
-                <th>기준일</th>
-                <th>수익률</th>
-                <th>MDD</th>
-                <th>승률</th>
-                <th>거래</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((it) => (
-                <tr
-                  key={it.run_id}
-                  className={styles.row}
-                  onClick={() => openDetail(it.run_id)}
-                  title="클릭하면 이 런의 메트릭·에쿼티 곡선을 다시 봅니다"
+              <div className={styles.tabs}>
+                <TabButton
+                  active={detailTab === "metrics"}
+                  onClick={() => setDetailTab("metrics")}
                 >
-                  <td>{fmtAt(it.at)}</td>
-                  <td>{it.reference_time ?? "—"}</td>
-                  <td
-                    className={
-                      typeof it.summary.total_return === "number"
-                        ? it.summary.total_return >= 0
-                          ? styles.pos
-                          : styles.neg
-                        : undefined
-                    }
-                  >
-                    {fmtPct(it.summary.total_return)}
-                  </td>
-                  <td>{fmtPct(it.summary.max_drawdown)}</td>
-                  <td>{fmtPct(it.summary.win_rate)}</td>
-                  <td>{it.summary.trade_count ?? "—"}</td>
-                </tr>
+                  메트릭
+                </TabButton>
+                <TabButton
+                  active={detailTab === "trades"}
+                  onClick={() => setDetailTab("trades")}
+                >
+                  거래 ({detailTrades.length})
+                </TabButton>
+                <TabButton
+                  active={detailTab === "counts"}
+                  onClick={() => setDetailTab("counts")}
+                >
+                  노드 카운트
+                </TabButton>
+                <TabButton
+                  active={detailTab === "flow"}
+                  onClick={() => setDetailTab("flow")}
+                >
+                  플로우
+                </TabButton>
+              </div>
+            </div>
+
+            {detailTab === "metrics" &&
+              (detailSummary ? (
+                <BacktestMetricsView rows={detailMetricsRows} />
+              ) : (
+                <div className={styles.noTrade}>
+                  <p>Trade 노드가 없는 런 — 노드별 통과 행 수:</p>
+                  <ul>
+                    {Object.entries(detail.node_row_counts).map(([nid, n]) => (
+                      <li key={nid}>
+                        <code>{nid}</code>: {n}건
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-            </tbody>
-          </table>
+            {detailTab === "trades" && (
+              <HistoricalTradesTable trades={detailTrades} runId={detail.run_id} />
+            )}
+            {detailTab === "counts" && (
+              <CountsTable
+                entries={detailCountEntries}
+                topologyNodes={detailFlow?.nodes ?? []}
+                topologyEdges={detailFlow?.edges ?? []}
+                library={library}
+                csvName={`run-${detail.run_id}-counts`}
+              />
+            )}
+            {detailTab === "flow" &&
+              (detailFlow ? (
+                <div className={styles.flowBox}>
+                  <ReactFlowProvider>
+                    <ReactFlow
+                      nodes={detailFlow.nodes}
+                      edges={detailFlow.edges}
+                      nodeTypes={{ swingNode: CanvasNode }}
+                      fitView
+                      nodesDraggable={false}
+                      nodesConnectable={false}
+                      elementsSelectable={false}
+                      zoomOnScroll={false}
+                      panOnDrag
+                    />
+                  </ReactFlowProvider>
+                  <p className={styles.specNote}>
+                    이 런이 실행된 시점의 스펙 스냅샷 (현재 캔버스와 다를 수
+                    있음)
+                  </p>
+                </div>
+              ) : (
+                <p className={styles.empty}>
+                  스펙 스냅샷이 없는 런입니다 (기능 추가 이전 런).
+                </p>
+              ))}
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={styles.liveCard}
+              onClick={() => setLiveView(true)}
+            >
+              <span className={styles.liveCardLabel}>
+                {running ? "🔴 실행 중 — 라이브 모니터" : "📡 라이브 모니터"}
+              </span>
+              <span className={styles.liveCardMeta}>
+                거래 {liveFlattened.length}건
+                {lastRunAt && !running
+                  ? ` · 마지막 스트림 ${fmtAt(lastRunAt)}`
+                  : ""}
+              </span>
+            </button>
+            {items.length === 0 ? (
+              <p className={styles.empty}>
+                이 캔버스의 실행 기록이 없습니다. 백테스트를 실행하면 여기에
+                쌓입니다.
+              </p>
+            ) : (
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>시각</th>
+                    <th>기준일</th>
+                    <th>수익률</th>
+                    <th>MDD</th>
+                    <th>승률</th>
+                    <th>거래</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it) => (
+                    <tr
+                      key={it.run_id}
+                      className={styles.row}
+                      onClick={() => openDetail(it.run_id)}
+                      title="클릭하면 이 런의 메트릭·거래·노드 카운트·플로우를 다시 봅니다"
+                    >
+                      <td>{fmtAt(it.at)}</td>
+                      <td>{it.reference_time ?? "—"}</td>
+                      <td
+                        className={
+                          typeof it.summary.total_return === "number"
+                            ? it.summary.total_return >= 0
+                              ? styles.pos
+                              : styles.neg
+                            : undefined
+                        }
+                      >
+                        {fmtPct(it.summary.total_return)}
+                      </td>
+                      <td>{fmtPct(it.summary.max_drawdown)}</td>
+                      <td>{fmtPct(it.summary.win_rate)}</td>
+                      <td>{it.summary.trade_count ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
         )}
       </div>
     </div>
+  );
+}
+
+function TabButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={`${styles.tab}${active ? ` ${styles.tabActive}` : ""}`}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** 과거 런 거래 전량 테이블 — 동적 컬럼 + CSV. */
+function HistoricalTradesTable({
+  trades,
+  runId,
+}: {
+  trades: Array<Record<string, unknown>>;
+  runId: string;
+}) {
+  const columns = useMemo(() => tradeTableColumns(trades), [trades]);
+  if (trades.length === 0) {
+    return (
+      <p className={styles.empty}>이 런에는 체결된 거래가 없습니다.</p>
+    );
+  }
+  const onDownload = () => {
+    const rows = trades.map((t) =>
+      columns.map((c) => {
+        const v = t[c];
+        if (v === null || v === undefined) return null;
+        return typeof v === "number" ? v : String(v);
+      }),
+    );
+    downloadCsv(
+      `run-${runId}-trades-${timestampSlug()}.csv`,
+      toCsv([columns, ...rows]),
+    );
+  };
+  return (
+    <>
+      <div className={styles.tableToolbar}>
+        <button type="button" className={styles.back} onClick={onDownload}>
+          📥 CSV 다운로드
+        </button>
+      </div>
+      <div className={styles.tradesScroll}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>#</th>
+              {columns.map((c) => (
+                <th key={c}>{c}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {trades.map((t, i) => (
+              <tr key={i}>
+                <td>{i + 1}</td>
+                {columns.map((c) => (
+                  <td key={c}>
+                    {typeof t[c] === "number"
+                      ? (t[c] as number).toLocaleString()
+                      : String(t[c] ?? "")}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }

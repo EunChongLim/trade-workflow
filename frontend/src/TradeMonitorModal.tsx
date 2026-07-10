@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+/** 거래·노드 카운트 표 — 라이브 스트림과 과거 런 재열람이 공유하는 표 컴포넌트.
+ *
+ *  구 TradeMonitorModal(모달 껍데기)은 통합 이력 모달(RunHistoryModal)로
+ *  흡수됨 (.scratch/history-monitor-merge/issues/02). 이 파일은 표 렌더링만
+ *  담당하고, 라이브 상태 영속(trade-monitor-state.ts)은 무변경.
+ */
+
+import { useMemo } from "react";
 import type { Node, Edge } from "@xyflow/react";
 
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
@@ -9,138 +16,7 @@ import type {
   TradeRow,
 } from "./types";
 
-export interface TradeMonitorModalProps {
-  open: boolean;
-  onClose: () => void;
-  /** 노드별 누적 거래 행 (App 상태). */
-  partialTrades: Record<string, TradeRow[]>;
-  /** Trade 노드별 누적 영업일 카운트 entry. */
-  dailyNodeCounts: Record<string, DailyNodeCountsEntry[]>;
-  /** 캔버스 nodes/edges — sub-pipeline 토폴로지 분석용. data는 CanvasNodeData
-   *  형태(label/type 등) 라고 가정하지만 prop은 React Flow의 일반 Node 받음. */
-  canvasNodes: Node[];
-  canvasEdges: Edge[];
-  /** NodeMeta library — type → display_name 매핑. */
-  library: NodeMeta[];
-  /** 이 모달이 보여주는 캔버스 키 (스펙 §3 투명화). */
-  workspaceKey: string;
-  /** 그 캔버스의 마지막 실행 완료 시각 (ISO) — 실행 전 null. */
-  lastRunAt: string | null;
-}
-
-type Tab = "trades" | "counts";
-
-export function TradeMonitorModal({
-  open,
-  onClose,
-  partialTrades,
-  dailyNodeCounts,
-  canvasNodes,
-  canvasEdges,
-  library,
-  workspaceKey,
-  lastRunAt,
-}: TradeMonitorModalProps) {
-  const [tab, setTab] = useState<Tab>("trades");
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-
-  // 거래 탭 — 모든 노드의 거래를 append 순서 유지 결합.
-  const flattened = useMemo<{ nodeId: string; row: TradeRow }[]>(() => {
-    const out: { nodeId: string; row: TradeRow }[] = [];
-    for (const [nodeId, rows] of Object.entries(partialTrades)) {
-      for (const row of rows) {
-        out.push({ nodeId, row });
-      }
-    }
-    return out;
-  }, [partialTrades]);
-
-  // 새 행이 들어오면 표 아래쪽으로 자동 스크롤 (거래 탭).
-  useEffect(() => {
-    if (!open || tab !== "trades") return;
-    const el = bodyRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [flattened.length, open, tab]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
-
-  return (
-    <div className={styles.backdrop} onClick={onClose} role="presentation">
-      <div
-        className={styles.modal}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Trade Monitor"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header className={styles.header}>
-          <span className={styles.title}>
-            Trade Monitor
-            <span className={styles.scopeLabel}>
-              {workspaceKey}
-              {lastRunAt
-                ? ` — 마지막 실행 ${new Date(lastRunAt).toLocaleString()}`
-                : " — 실행 기록 없음"}
-            </span>
-          </span>
-          <div className={styles.tabs} role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "trades"}
-              className={`${styles.tab} ${tab === "trades" ? styles.tabActive : ""}`}
-              onClick={() => setTab("trades")}
-            >
-              거래 ({flattened.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "counts"}
-              className={`${styles.tab} ${tab === "counts" ? styles.tabActive : ""}`}
-              onClick={() => setTab("counts")}
-            >
-              노드 카운트
-            </button>
-          </div>
-          <button
-            type="button"
-            className={styles.close}
-            onClick={onClose}
-            aria-label="닫기"
-            title="닫기 (Esc)"
-          >
-            ✕
-          </button>
-        </header>
-
-        <div className={styles.body} ref={bodyRef}>
-          {tab === "trades" ? (
-            <TradesTable flattened={flattened} />
-          ) : (
-            <CountsTable
-              dailyNodeCounts={dailyNodeCounts}
-              canvasNodes={canvasNodes}
-              canvasEdges={canvasEdges}
-              library={library}
-            />
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function TradesTable({
+export function TradesTable({
   flattened,
 }: {
   flattened: { nodeId: string; row: TradeRow }[];
@@ -195,31 +71,25 @@ interface LevelGroup {
   nodeIds: string[]; // 같은 level 내 결정적 순서
 }
 
-function CountsTable({
-  dailyNodeCounts,
-  canvasNodes,
-  canvasEdges,
+/** 일별 노드 카운트 표 — 라이브(캔버스 토폴로지)와 과거 런(스펙 스냅샷
+ *  토폴로지)이 같은 entries 형태({date, items})를 공유한다. */
+export function CountsTable({
+  entries,
+  topologyNodes,
+  topologyEdges,
   library,
+  csvName = "node-counts",
 }: {
-  dailyNodeCounts: Record<string, DailyNodeCountsEntry[]>;
-  canvasNodes: Node[];
-  canvasEdges: Edge[];
+  entries: DailyNodeCountsEntry[];
+  topologyNodes: Node[];
+  topologyEdges: Edge[];
   library: NodeMeta[];
+  csvName?: string;
 }) {
-  // 1개 Trade 노드 가정 (Phase 2 = 단일 활성 스펙). 여러 Trade가 동시 실행되면
-  // 첫 번째 만 표시 — 후속 슬라이스에서 노드 selector 추가 가능.
-  const tradeNodeIds = Object.keys(dailyNodeCounts);
-  const tradeNodeId = tradeNodeIds[0] ?? "";
-  const entries = useMemo(
-    () => (tradeNodeId ? (dailyNodeCounts[tradeNodeId] ?? []) : []),
-    [tradeNodeId, dailyNodeCounts],
-  );
-
-  // sub-pipeline 토폴로지 = Trade 노드의 ancestors (캔버스 edges로 추적).
+  // sub-pipeline 토폴로지 = entries에 등장한 노드들의 level 분석.
   const { levels, maxParallel, displayNameOf } = useMemo(
-    () =>
-      analyzeTopology(tradeNodeId, canvasNodes, canvasEdges, library, entries),
-    [tradeNodeId, canvasNodes, canvasEdges, library, entries],
+    () => analyzeTopology(topologyNodes, topologyEdges, library, entries),
+    [topologyNodes, topologyEdges, library, entries],
   );
   // CSV 다운로드용 — 병렬 노드를 flat columns로 펼침.
   const flatNodeIds = useMemo(
@@ -227,11 +97,11 @@ function CountsTable({
     [levels],
   );
 
-  if (tradeNodeIds.length === 0) {
+  if (entries.length === 0) {
     return (
       <p className={styles.empty}>
-        진행 중 노드 카운트가 아직 없습니다. Trade 노드 실행이 시작되면
-        영업일별로 sub-pipeline 단계별 통과 행 수가 표시됩니다.
+        노드 카운트 기록이 없습니다. (라이브: Trade 노드 실행 시작 후 표시 /
+        과거 런: 기능 추가 이전 런에는 기록이 없습니다)
       </p>
     );
   }
@@ -245,7 +115,6 @@ function CountsTable({
   }
 
   void maxParallel; // rowspan 모델 폐기 — NodeStack이 한 cell 안에서 수직 분할
-  const csvDisabled = entries.length === 0;
   const onDownload = () => {
     const header: string[] = ["영업일", ...flatNodeIds.map(displayNameOf)];
     const dataRows = entries.map((entry) => {
@@ -254,7 +123,7 @@ function CountsTable({
       return [entry.date, ...flatNodeIds.map((nid) => counts.get(nid) ?? null)];
     });
     const csv = toCsv([header, ...dataRows]);
-    downloadCsv(`trade-monitor-counts-${timestampSlug()}.csv`, csv);
+    downloadCsv(`${csvName}-${timestampSlug()}.csv`, csv);
   };
 
   return (
@@ -264,7 +133,6 @@ function CountsTable({
         type="button"
         className={styles.csvButton}
         onClick={onDownload}
-        disabled={csvDisabled}
         title="CSV 다운로드"
       >
         📥 CSV 다운로드
@@ -336,17 +204,16 @@ function NodeStack({
 }
 
 /**
- * sub-pipeline 토폴로지 분석: Trade 노드의 ancestors → level 할당.
+ * sub-pipeline 토폴로지 분석: entries에 등장한 노드들 → level 할당.
  * level = source(in-degree 0)로부터의 최대 거리.
  * 같은 level은 결정적 순서(node_id sort).
  *
- * entries에 나타나는 노드만 sub-pipeline으로 간주 (안전 폴백: canvas
- * ancestors와 교집합).
+ * topologyNodes/Edges는 라이브=현재 캔버스, 과거 런=스펙 스냅샷에서 합성한
+ * React Flow 노드 (pipelineSpecToCanvas 재사용) — 둘 다 data.label을 가진다.
  */
 function analyzeTopology(
-  tradeNodeId: string,
-  canvasNodes: Node[],
-  canvasEdges: Edge[],
+  topologyNodes: Node[],
+  topologyEdges: Edge[],
   library: NodeMeta[],
   entries: DailyNodeCountsEntry[],
 ): {
@@ -363,8 +230,8 @@ function analyzeTopology(
     return { levels: [], maxParallel: 1, displayNameOf: (id) => id };
   }
 
-  // canvas edges 중 sub-pipeline 노드들 사이의 edges만.
-  const subEdges = canvasEdges.filter(
+  // edges 중 sub-pipeline 노드들 사이의 edges만.
+  const subEdges = topologyEdges.filter(
     (e) => presentIds.has(String(e.source)) && presentIds.has(String(e.target)),
   );
   const incoming = new Map<string, string[]>();
@@ -412,10 +279,10 @@ function analyzeTopology(
 
   const maxParallel = Math.max(1, ...levels.map((lg) => lg.nodeIds.length));
 
-  // display_name: 캔버스 노드 label > library NodeMeta display_name > id.
+  // display_name: 토폴로지 노드 label > library NodeMeta display_name > id.
   const labelById = new Map<string, string>();
-  for (const n of canvasNodes) {
-    const data = n.data as { label?: string } | undefined;
+  for (const n of topologyNodes) {
+    const data = n.data as { label?: string; type?: string } | undefined;
     if (data?.label) labelById.set(String(n.id), data.label);
   }
   const displayByType = new Map<string, string>();
@@ -423,7 +290,10 @@ function analyzeTopology(
     if (m.display_name) displayByType.set(m.type, m.display_name);
   }
   const typeById = new Map<string, string>();
-  for (const n of canvasNodes) typeById.set(String(n.id), String(n.type));
+  for (const n of topologyNodes) {
+    const data = n.data as { type?: string } | undefined;
+    typeById.set(String(n.id), String(data?.type ?? n.type ?? ""));
+  }
 
   function displayNameOf(id: string): string {
     return (
@@ -433,9 +303,6 @@ function analyzeTopology(
       id
     );
   }
-
-  // 사용하지 않는 변수 경고 회피 — tradeNodeId는 entries 키로 이미 의미함.
-  void tradeNodeId;
 
   return { levels, maxParallel, displayNameOf };
 }
