@@ -14,7 +14,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from ..dependencies import get_workspaces
+from ..dependencies import get_snapshots, get_workspaces
 from ..nodes import PipelineSpec
 from ..workspaces import Workspace, WorkspaceBroker, WorkspaceMeta, WorkspaceStore
 
@@ -59,9 +59,17 @@ def put_workspace(
     name: str,
     body: WorkspaceUpsert,
     store: WorkspaceStore = Depends(get_workspaces),
+    snapshots=Depends(get_snapshots),
 ) -> Workspace:
     validate_namespace(namespace)
     validate_name(name)
+    # 비파괴 덮어쓰기 — 기존 워크스페이스가 있으면 put 직전 스냅샷 백업.
+    # AI 쓰기(chat tools)와 동일한 복구 경로(restore=단계별 undo)를 사용자
+    # 저장에도 부여한다. 신규 생성은 save() 호출자 계약대로 백업 제외.
+    if snapshots is not None:
+        existing = store.get(namespace, name)
+        if existing is not None:
+            snapshots.save(existing)
     return store.put(
         namespace,
         name,

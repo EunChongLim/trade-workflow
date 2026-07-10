@@ -73,10 +73,14 @@ async def lifespan(app: FastAPI):
     from .run_history import RunHistory
 
     app.state.run_history = RunHistory(path=cache_dir / "run_history.jsonl")
-    # AI 패널 스냅샷 저장소 (ADR 0010) — AI 쓰기 전 자동 백업·복원.
+    # 워크스페이스 스냅샷 저장소 (ADR 0010) — 쓰기 전 자동 백업·복원.
+    # AI 쓰기(chat tools) + 사용자 PUT 덮어쓰기 양쪽이 공유 — 사용자 저장이
+    # 회전에 끼므로 keep을 20→50 상향 (파일 수 KB, 비용 무시 가능).
     from .chat.snapshots import WorkspaceSnapshotStore
 
-    app.state.snapshots = WorkspaceSnapshotStore(cache_dir / "workspace_snapshots")
+    app.state.snapshots = WorkspaceSnapshotStore(
+        cache_dir / "workspace_snapshots", keep=50
+    )
     # AI 패널 채팅 매니저 (ADR 0010 Task 10) — ClaudeAgentAdapter(OAuth·키0)
     # + ChatSessionManager. chat_model·턴 타임아웃은 어댑터가 settings를
     # 매 턴 재조회(핫 반영 — PUT 후 다음 턴부터 적용).

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import styles from "./WorkspaceMenu.module.css";
 import {
   listWorkspaces,
+  resolveSaveName,
   type WorkspaceMeta,
   type WorkspaceNamespace,
 } from "./workspaces";
@@ -70,19 +71,34 @@ export function WorkspaceMenu({
   );
 
   const handleSaveClick = useCallback(() => {
-    const name = window.prompt(
-      "새 워크스페이스 이름 (영문/숫자/_/-만 허용):",
-      "h1",
+    // 열린 user/* 워크스페이스 재저장이 기본 동선 — 기본값을 그 이름으로.
+    // (claude/*는 read-only + 복제 동선이 따로 있어 기본값에 쓰지 않음)
+    const currentUserName =
+      currentWorkspace?.namespace === "user" ? currentWorkspace.name : null;
+    const input = window.prompt(
+      "워크스페이스 이름 (영문/숫자/_/-만 허용):",
+      currentUserName ?? "h1",
     );
-    if (name === null) return;
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    const resolved = resolveSaveName(
+      input,
+      currentUserName,
+      userEntries.map((w) => w.name),
+    );
+    if (resolved.kind === "cancelled") return;
+    if (resolved.kind === "invalid") {
       window.alert("이름 규약 위반: 영문/숫자/_/-만 허용합니다.");
       return;
     }
-    onSave(trimmed);
-  }, [onSave]);
+    if (
+      resolved.kind === "needs-confirm" &&
+      !window.confirm(
+        `기존 워크스페이스 '${resolved.name}'을(를) 덮어씁니다. 계속할까요?\n(직전 상태는 스냅샷으로 백업됩니다)`,
+      )
+    ) {
+      return;
+    }
+    onSave(resolved.name);
+  }, [onSave, currentWorkspace, userEntries]);
 
   const currentValue = currentWorkspace
     ? `${currentWorkspace.namespace}/${currentWorkspace.name}`

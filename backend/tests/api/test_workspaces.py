@@ -88,6 +88,64 @@ def test_invalid_name_returns_422(tmp_path):
         assert r.status_code == 422, f"PUT {bad!r}: {r.status_code}"
 
 
+def test_put_overwrite_snapshots_previous(tmp_path):
+    """덮어쓰기 PUT은 직전 상태를 스냅샷으로 백업한다 — 비파괴 저장.
+
+    사용자 실수(오타 이름으로 기존 워크스페이스 upsert) 복구 경로.
+    AI 쓰기(chat tools)만 백업하던 비대칭 해소 (.scratch/streamsets-ux/issues/01).
+    """
+    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
+
+    app = _app(tmp_path)
+    snaps = WorkspaceSnapshotStore(tmp_path / "snap")
+    app.state.snapshots = snaps
+    c = TestClient(app)
+
+    c.put(
+        "/workspaces/user/h1",
+        json={"spec": {"nodes": [], "edges": []}, "label": "원본"},
+    )
+    assert snaps.count("user", "h1") == 0  # 신규 생성은 백업 대상 아님
+
+    c.put(
+        "/workspaces/user/h1",
+        json={"spec": {"nodes": [], "edges": []}, "label": "덮어씀"},
+    )
+    assert snaps.count("user", "h1") == 1
+
+    # 복원하면 직전(원본) 상태로 돌아온다
+    store = app.state.workspaces
+    assert snaps.restore("user", "h1", store) is True
+    assert store.get("user", "h1").label == "원본"
+
+
+def test_put_new_workspace_creates_no_snapshot(tmp_path):
+    """신규 생성 PUT은 스냅샷을 만들지 않는다 — save() 호출자 계약 유지."""
+    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
+
+    app = _app(tmp_path)
+    snaps = WorkspaceSnapshotStore(tmp_path / "snap")
+    app.state.snapshots = snaps
+    c = TestClient(app)
+
+    r = c.put("/workspaces/user/fresh", json={"spec": {"nodes": [], "edges": []}})
+    assert r.status_code == 200
+    assert snaps.count("user", "fresh") == 0
+
+
+def test_put_overwrite_without_snapshot_store_still_works(tmp_path):
+    """snapshots 미배선 앱(fake app 격리 테스트 등)에서도 PUT은 동작한다."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+
+    assert c.put("/workspaces/user/h1", json={"spec": spec}).status_code == 200
+    assert (
+        c.put("/workspaces/user/h1", json={"spec": spec, "label": "v2"}).status_code
+        == 200
+    )
+
+
 def test_list_with_prefix_filter(tmp_path):
     """LIST는 ``?prefix=<namespace>`` 필수. 해당 namespace의 ``WorkspaceMeta``만 반환
     (spec 페이로드 없음). ADR 0007 결정 2번.

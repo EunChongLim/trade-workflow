@@ -412,6 +412,7 @@ function ActionCard({
               type="button"
               className={styles.actionButton}
               onClick={() => onRestore(ns, name)}
+              title="직전 스냅샷 상태로 복원 (AI 수정·사용자 저장 덮어쓰기가 백업을 공유)"
             >
               되돌리기
             </button>

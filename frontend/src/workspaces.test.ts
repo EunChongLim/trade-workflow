@@ -6,6 +6,7 @@ import {
   listWorkspaces,
   nextAvailableName,
   putWorkspace,
+  resolveSaveName,
 } from "./workspaces";
 
 afterEach(() => {
@@ -26,6 +27,43 @@ function mockFetchOnce(
   vi.stubGlobal("fetch", fn);
   return fn;
 }
+
+describe("resolveSaveName", () => {
+  // 저장 안전망 (.scratch/streamsets-ux/issues/01) — 입력 이름을 판정:
+  // 취소/공백 → cancelled, 규약 위반 → invalid,
+  // "현재 열린 것이 아닌" 기존 이름과 충돌 → needs-confirm, 그 외 → save.
+  it("cancels on null (prompt 취소) and blank input", () => {
+    expect(resolveSaveName(null, null, []).kind).toBe("cancelled");
+    expect(resolveSaveName("   ", null, []).kind).toBe("cancelled");
+  });
+
+  it("rejects names violating [a-zA-Z0-9_-]+", () => {
+    expect(resolveSaveName("a b", null, []).kind).toBe("invalid");
+    expect(resolveSaveName("한글", null, []).kind).toBe("invalid");
+    expect(resolveSaveName("a.b", null, []).kind).toBe("invalid");
+  });
+
+  it("saves trimmed name when no conflict", () => {
+    const r = resolveSaveName("  h7 ", null, ["h1", "h2"]);
+    expect(r).toEqual({ kind: "save", name: "h7" });
+  });
+
+  it("asks confirm when overwriting an existing name that is not the open workspace", () => {
+    const r = resolveSaveName("h2", "h1", ["h1", "h2"]);
+    expect(r).toEqual({ kind: "needs-confirm", name: "h2" });
+  });
+
+  it("saves silently when re-saving the currently open workspace", () => {
+    const r = resolveSaveName("h1", "h1", ["h1", "h2"]);
+    expect(r).toEqual({ kind: "save", name: "h1" });
+  });
+
+  it("asks confirm when draft canvas targets an existing name", () => {
+    // currentName=null(드래프트)에서 기존 이름으로 저장 → 덮어쓰기 확인
+    const r = resolveSaveName("h1", null, ["h1"]);
+    expect(r).toEqual({ kind: "needs-confirm", name: "h1" });
+  });
+});
 
 describe("nextAvailableName", () => {
   it("returns base when no conflict", () => {

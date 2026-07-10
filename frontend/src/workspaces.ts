@@ -52,6 +52,36 @@ export function nextAvailableName(
   }
 }
 
+/** 저장 이름 판정 결과 — WorkspaceMenu 저장 버튼이 소비. */
+export type SaveNameResolution =
+  | { kind: "cancelled" }
+  | { kind: "invalid" }
+  | { kind: "save"; name: string }
+  | { kind: "needs-confirm"; name: string };
+
+/** 저장 입력 이름을 판정한다 (비파괴 저장 UX — .scratch/streamsets-ux/issues/01).
+ *
+ *  - prompt 취소(null)/공백 → cancelled
+ *  - 이름 규약 `[a-zA-Z0-9_-]+` 위반 → invalid
+ *  - "현재 열린 워크스페이스가 아닌" 기존 user/* 이름과 충돌 → needs-confirm
+ *    (백엔드가 덮어쓰기 직전 스냅샷을 남기지만, 의도 확인은 프론트 몫)
+ *  - 그 외 → save
+ */
+export function resolveSaveName(
+  input: string | null,
+  currentName: string | null,
+  existingUserNames: string[],
+): SaveNameResolution {
+  if (input === null) return { kind: "cancelled" };
+  const name = input.trim();
+  if (!name) return { kind: "cancelled" };
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) return { kind: "invalid" };
+  if (name !== currentName && existingUserNames.includes(name)) {
+    return { kind: "needs-confirm", name };
+  }
+  return { kind: "save", name };
+}
+
 export async function listWorkspaces(
   prefix: WorkspaceNamespace,
 ): Promise<WorkspaceMeta[]> {
