@@ -87,8 +87,13 @@ async def lifespan(app: FastAPI):
     # + ChatSessionManager. chat_model·턴 타임아웃은 어댑터가 settings를
     # 매 턴 재조회(핫 반영 — PUT 후 다음 턴부터 적용).
     from .chat.agent import ClaudeAgentAdapter
+    from .chat.auth import ClaudeAuthService
     from .chat.session import ChatSessionManager
     from .chat.tools import ChatToolService
+
+    # Claude 연결 (이슈 04) — 저장된 장기 토큰을 env로 복원.
+    # 어댑터·judge 스폰 전에 생성해 CLAUDE_CODE_OAUTH_TOKEN 주입이 선행되게 한다.
+    app.state.claude_auth = ClaudeAuthService(cache_dir / "chat")
 
     chat_tools = ChatToolService(
         workspaces=app.state.workspaces,

@@ -216,6 +216,74 @@ def test_restore_snapshot_endpoint(client):
     assert res2.status_code == 404  # 더 이상 스냅샷 없음
 
 
+# ── Claude 연결 API (.scratch/ai-panel-conversations/04) ─────────────────────
+
+class FakeAuth:
+    def __init__(self):
+        self.saved: list[str] = []
+        self.cleared = 0
+        self.opened: list[str] = []
+        self._token = False
+
+    def status(self):
+        return {"connected": True, "detail": "연결됨", "token_saved": self._token}
+
+    def save_token(self, token):
+        if " " in token:
+            raise ValueError("bad")
+        self.saved.append(token)
+        self._token = True
+
+    def clear_token(self):
+        self.cleared += 1
+        self._token = False
+
+    def open_login_window(self, mode):
+        if mode not in ("login", "setup-token"):
+            raise ValueError("bad mode")
+        self.opened.append(mode)
+
+
+@pytest.fixture
+def auth_client(client):
+    client.app.state.claude_auth = FakeAuth()
+    yield client
+    delattr(client.app.state, "claude_auth")
+
+
+def test_claude_auth_status(auth_client):
+    res = auth_client.get("/chat/claude-auth/status")
+    assert res.status_code == 200
+    assert res.json()["connected"] is True
+    # 토큰 값 미노출 — boolean만
+    assert "token" not in res.json()
+
+
+def test_claude_auth_token_save_and_delete(auth_client):
+    fake: FakeAuth = auth_client.app.state.claude_auth
+    res = auth_client.post("/chat/claude-auth/token", json={"token": "sk-ant-oat01-x"})
+    assert res.status_code == 200 and fake.saved == ["sk-ant-oat01-x"]
+    assert res.json()["token_saved"] is True  # 저장 후 상태 동반 반환
+    assert auth_client.delete("/chat/claude-auth/token").status_code == 200
+    assert fake.cleared == 1
+
+
+def test_claude_auth_token_invalid_returns_422(auth_client):
+    res = auth_client.post("/chat/claude-auth/token", json={"token": "has space"})
+    assert res.status_code == 422
+
+
+def test_claude_auth_open_login(auth_client):
+    fake: FakeAuth = auth_client.app.state.claude_auth
+    assert auth_client.post(
+        "/chat/claude-auth/open-login", json={"mode": "setup-token"}
+    ).status_code == 200
+    assert fake.opened == ["setup-token"]
+    assert auth_client.post(
+        "/chat/claude-auth/open-login", json={"mode": "evil"}
+    ).status_code == 422
+
+
 def test_restore_snapshot_supports_draft(client):
     """AI의 draft 수정 되돌리기 — ("draft","draft") 허용 (이슈 02)."""
     store: WorkspaceStore = client.app.state.workspaces

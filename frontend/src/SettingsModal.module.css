@@ -137,3 +137,42 @@
   background: #b8b8bd;
   cursor: not-allowed;
 }
+
+/* Claude 연결 (이슈 04) */
+.authRow {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+
+.authButton {
+  background: #f5f5f7;
+  color: #1a1a1a;
+  border: 1px solid #d1d1d6;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.authButton:hover:not(:disabled) {
+  background: #e8e8ed;
+}
+
+.authButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.authOk {
+  font-size: 12px;
+  color: #1a7f37;
+  margin: 6px 0;
+}
+
+.authBad {
+  font-size: 12px;
+  color: #d70015;
+  margin: 6px 0;
+}

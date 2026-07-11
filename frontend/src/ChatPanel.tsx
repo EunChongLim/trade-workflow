@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import styles from "./ChatPanel.module.css";
 import {
+  authReconnectHint,
   connectChat,
   createConversation,
   deleteConversation,
@@ -99,10 +100,23 @@ export function ChatPanel({
           // busyThread가 이미 null이라 무해 — 아래 로직 전부 멱등.
           setBusyThread(null);
           if (event.type === "error" && mine) {
-            setMessages((prev) => [
-              ...prev,
-              { role: "assistant", text: `⚠️ ${event.message ?? "오류가 발생했습니다"}`, actions: [] },
-            ]);
+            setMessages((prev) => {
+              const base = event.message ?? "오류가 발생했습니다";
+              // 인증 실패 감지 — 에러 자체 또는 직전 어시스턴트 텍스트
+              // (실제 401은 "Failed to authenticate…"가 assistant_text로 온다)
+              const lastAssistant =
+                [...prev].reverse().find((m) => m.role === "assistant")?.text ?? "";
+              const hint =
+                authReconnectHint(base) ?? authReconnectHint(lastAssistant);
+              return [
+                ...prev,
+                {
+                  role: "assistant",
+                  text: `⚠️ ${base}${hint ? `\n${hint}` : ""}`,
+                  actions: [],
+                },
+              ];
+            });
           }
           if (event.type === "cancelled" && mine) {
             setMessages((prev) => [

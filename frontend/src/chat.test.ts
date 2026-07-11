@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  authReconnectHint,
   connectChat,
   createConversation,
+  deleteClaudeToken,
   deleteConversation,
   eventTargetsThread,
   getChatHistory,
+  getClaudeAuthStatus,
   listConversations,
+  openClaudeLogin,
   parseChatEvent,
+  saveClaudeToken,
   selectConversation,
 } from "./chat";
 
@@ -269,6 +274,63 @@ describe("대화 다중화 REST 클라이언트 (.scratch/ai-panel-conversations
     await getChatHistory("draft", "c123");
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/chat/history?workspace=draft&conversation_id=c123");
+  });
+});
+
+describe("Claude 연결 REST 클라이언트 (.scratch/ai-panel-conversations/04)", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ connected: true, detail: "연결됨", token_saved: false }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("getClaudeAuthStatus — GET /api/chat/claude-auth/status", async () => {
+    const s = await getClaudeAuthStatus();
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/chat/claude-auth/status");
+    expect(s.connected).toBe(true);
+  });
+
+  it("saveClaudeToken — POST 토큰, 상태 반환", async () => {
+    await saveClaudeToken("sk-ant-oat01-x");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/claude-auth/token");
+    expect(JSON.parse(init.body)).toEqual({ token: "sk-ant-oat01-x" });
+  });
+
+  it("deleteClaudeToken — DELETE", async () => {
+    await deleteClaudeToken();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/claude-auth/token");
+    expect(init.method).toBe("DELETE");
+  });
+
+  it("openClaudeLogin — POST mode", async () => {
+    await openClaudeLogin("setup-token");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/claude-auth/open-login");
+    expect(JSON.parse(init.body)).toEqual({ mode: "setup-token" });
+  });
+});
+
+describe("authReconnectHint — 인증 실패 에러에 재연결 안내", () => {
+  it("401/authenticate/Not logged in 계열을 감지한다", () => {
+    expect(authReconnectHint("Failed to authenticate. API Error: 401 ...")).toBeTruthy();
+    expect(authReconnectHint("Not logged in · Please run /login")).toBeTruthy();
+    expect(authReconnectHint("Invalid bearer token")).toBeTruthy();
+  });
+  it("무관한 에러에는 안내를 붙이지 않는다", () => {
+    expect(authReconnectHint("응답 시간 초과(600초)")).toBeNull();
+    expect(authReconnectHint("spec 검증 실패: ...")).toBeNull();
   });
 });
 

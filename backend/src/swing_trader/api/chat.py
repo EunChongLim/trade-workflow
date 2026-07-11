@@ -17,7 +17,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from pydantic import BaseModel
 
 from ..chat.wskey import DRAFT, NAME_PATTERN, validate_workspace
-from ..dependencies import get_chat_manager, get_snapshots, get_workspaces
+from ..dependencies import (
+    get_chat_manager,
+    get_claude_auth,
+    get_snapshots,
+    get_workspaces,
+)
 from .workspaces import validate_name, validate_namespace
 
 logger = logging.getLogger(__name__)
@@ -167,6 +172,57 @@ def restore_snapshot(
         raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
     if not snapshots.restore(body.namespace, body.name, store):
         raise HTTPException(status_code=404, detail="복원할 스냅샷이 없습니다")
+    return {"ok": True}
+
+
+# ── Claude 연결 (.scratch/ai-panel-conversations/04) ─────────────────────────
+# 상태 확인은 CLI 1회 스폰 — 서버 루프의 asyncio 서브프로세스 제약(이슈 03)을
+# 피해 sync def(threadpool) + subprocess.run 경로를 쓴다.
+
+
+def _auth_or_503(auth):
+    if auth is None:
+        raise HTTPException(status_code=503, detail="Claude 연결 미구성")
+    return auth
+
+
+@router.get("/chat/claude-auth/status")
+def claude_auth_status(auth=Depends(get_claude_auth)) -> dict:
+    return _auth_or_503(auth).status()
+
+
+class TokenBody(BaseModel):
+    token: str
+
+
+@router.post("/chat/claude-auth/token")
+def claude_auth_save_token(body: TokenBody, auth=Depends(get_claude_auth)) -> dict:
+    auth = _auth_or_503(auth)
+    try:
+        auth.save_token(body.token)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return auth.status()  # 저장 직후 연결 판정 동반 — UI가 즉시 결과 표시
+
+
+@router.delete("/chat/claude-auth/token")
+def claude_auth_clear_token(auth=Depends(get_claude_auth)) -> dict:
+    _auth_or_503(auth).clear_token()
+    return {"ok": True}
+
+
+class OpenLoginBody(BaseModel):
+    mode: str = "login"
+
+
+@router.post("/chat/claude-auth/open-login")
+def claude_auth_open_login(body: OpenLoginBody, auth=Depends(get_claude_auth)) -> dict:
+    try:
+        _auth_or_503(auth).open_login_window(body.mode)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except RuntimeError as e:  # 비Windows 등 — 명확한 안내
+        raise HTTPException(status_code=501, detail=str(e)) from e
     return {"ok": True}
 
 

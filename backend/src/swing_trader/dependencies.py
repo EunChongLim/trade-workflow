@@ -87,3 +87,8 @@ def get_chat_manager(request: Request):
 def get_snapshots(request: Request):
     """lifespan이 세팅한 WorkspaceSnapshotStore — AI 쓰기 백업·되돌리기."""
     return getattr(request.app.state, "snapshots", None)
+
+
+def get_claude_auth(request: Request):
+    """lifespan이 세팅한 ClaudeAuthService — 앱 내 Claude 연결 (이슈 04)."""
+    return getattr(request.app.state, "claude_auth", None)

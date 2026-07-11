@@ -2,6 +2,13 @@ import { useEffect, useState } from "react";
 
 import { ApiCallError, getSettings, putSettings } from "./api";
 import { chatModelOptions } from "./chat-models";
+import {
+  deleteClaudeToken,
+  getClaudeAuthStatus,
+  openClaudeLogin,
+  saveClaudeToken,
+  type ClaudeAuthStatus,
+} from "./chat";
 import styles from "./SettingsModal.module.css";
 
 export interface SettingsModalProps {
@@ -16,6 +23,11 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Claude 연결 (이슈 04) — 상태는 버튼 클릭 시만 확인 (사용자 확정)
+  const [authStatus, setAuthStatus] = useState<ClaudeAuthStatus | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMsg, setAuthMsg] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -49,8 +61,69 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       setValue("");
       setChatModel("");
       setTurnTimeout("");
+      setAuthStatus(null);
+      setAuthMsg(null);
+      setTokenInput("");
     };
   }, [open]);
+
+  // ── Claude 연결 핸들러 (이슈 04) ──────────────────────────────────────────
+
+  const onAuthCheck = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      setAuthStatus(await getClaudeAuthStatus());
+    } catch (e) {
+      setAuthMsg((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const onOpenLogin = async (mode: "login" | "setup-token") => {
+    setAuthMsg(null);
+    try {
+      await openClaudeLogin(mode);
+      setAuthMsg(
+        mode === "login"
+          ? "로그인 창을 열었어요 — 창에서 /login 입력 → 브라우저 인증 → 여기서 [연결 확인]"
+          : "발급 창을 열었어요 — 브라우저 인증 후 창에 표시된 sk-ant-oat… 토큰을 아래에 붙여넣고 저장하세요",
+      );
+    } catch (e) {
+      setAuthMsg((e as Error).message);
+    }
+  };
+
+  const onSaveToken = async () => {
+    if (!tokenInput.trim()) return;
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const s = await saveClaudeToken(tokenInput.trim());
+      setAuthStatus(s);
+      setTokenInput("");
+      setAuthMsg(s.connected ? "토큰 저장 + 연결 확인 완료 ✓" : `토큰 저장됨 — 연결 실패: ${s.detail}`);
+    } catch (e) {
+      setAuthMsg((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const onDeleteToken = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      await deleteClaudeToken();
+      setAuthStatus(null);
+      setAuthMsg("저장된 토큰을 삭제했어요 — 자격은 CLI 전역 로그인으로 돌아갑니다");
+    } catch (e) {
+      setAuthMsg((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -171,6 +244,80 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <p className={styles.hint}>
             한 응답이 이 시간을 넘으면 끊습니다. 진행 중에는 ⏹ 중단 버튼으로 즉시 끊을 수 있습니다.
           </p>
+
+          <h4 className={styles.sectionTitle}>Claude 연결</h4>
+          <p className={styles.hint}>
+            AI 조수는 Claude Code 구독 인증(키 비용 0원)을 사용합니다. 401 에러가
+            나면 여기서 재연결하세요.
+          </p>
+          <div className={styles.authRow}>
+            <button
+              type="button"
+              className={styles.authButton}
+              onClick={() => void onAuthCheck()}
+              disabled={authBusy}
+            >
+              {authBusy ? "확인 중…" : "연결 확인"}
+            </button>
+            <button
+              type="button"
+              className={styles.authButton}
+              onClick={() => void onOpenLogin("login")}
+              disabled={authBusy}
+              title="데스크톱에 로그인 콘솔 창을 엽니다"
+            >
+              로그인 창 열기
+            </button>
+            <button
+              type="button"
+              className={styles.authButton}
+              onClick={() => void onOpenLogin("setup-token")}
+              disabled={authBusy}
+              title="장기 토큰(만료 재발 방지) 발급 창을 엽니다"
+            >
+              장기 토큰 발급 창
+            </button>
+          </div>
+          {authStatus && (
+            <p className={authStatus.connected ? styles.authOk : styles.authBad}>
+              {authStatus.connected ? "✅ 연결됨" : `❌ ${authStatus.detail}`}
+              {authStatus.token_saved && " · 장기 토큰 저장됨 ✓"}
+            </p>
+          )}
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="claude-token">
+              장기 토큰 (sk-ant-oat…)
+            </label>
+            <input
+              id="claude-token"
+              className={styles.input}
+              type="password"
+              placeholder="발급 창에서 복사한 토큰 붙여넣기"
+              value={tokenInput}
+              disabled={authBusy}
+              onChange={(e) => setTokenInput(e.target.value)}
+            />
+          </div>
+          <div className={styles.authRow}>
+            <button
+              type="button"
+              className={styles.authButton}
+              onClick={() => void onSaveToken()}
+              disabled={authBusy || !tokenInput.trim()}
+            >
+              토큰 저장
+            </button>
+            <button
+              type="button"
+              className={styles.authButton}
+              onClick={() => void onDeleteToken()}
+              disabled={authBusy}
+              title="잘못된 토큰을 저장했다면 삭제로 원복하세요 (CLI 전역 로그인 사용)"
+            >
+              토큰 삭제
+            </button>
+          </div>
+          {authMsg && <p className={styles.hint}>{authMsg}</p>}
 
           {error && <p className={styles.error}>{error}</p>}
         </div>

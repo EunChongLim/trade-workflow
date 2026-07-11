@@ -164,6 +164,64 @@ export async function deleteConversation(
 // resetChat은 대화 다중화로 UI 경로가 소멸해 제거 — 서버 POST /chat/reset은
 // 하위호환으로 남아 있다 (활성 대화 아카이브 의미).
 
+// ── Claude 연결 (.scratch/ai-panel-conversations/04) ──────────────────────────
+
+export interface ClaudeAuthStatus {
+  connected: boolean;
+  detail: string;
+  token_saved: boolean;
+}
+
+export async function getClaudeAuthStatus(): Promise<ClaudeAuthStatus> {
+  const res = await fetch(`${API_BASE}/chat/claude-auth/status`);
+  if (!res.ok) throw new Error(`상태 확인 실패: HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 장기 토큰 저장 — 성공 시 저장 직후 연결 판정을 함께 반환. */
+export async function saveClaudeToken(token: string): Promise<ClaudeAuthStatus> {
+  const res = await fetch(`${API_BASE}/chat/claude-auth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) throw new Error(`토큰 저장 실패: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function deleteClaudeToken(): Promise<void> {
+  const res = await fetch(`${API_BASE}/chat/claude-auth/token`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`토큰 삭제 실패: HTTP ${res.status}`);
+}
+
+export async function openClaudeLogin(
+  mode: "login" | "setup-token",
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/chat/claude-auth/open-login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) throw new Error(`로그인 창 열기 실패: HTTP ${res.status}`);
+}
+
+const AUTH_ERROR_MARKERS = [
+  "401",
+  "authenticate",
+  "not logged in",
+  "invalid bearer token",
+  "authentication",
+];
+
+/** 에러 메시지가 Claude 인증 실패면 재연결 안내 문구, 아니면 null. */
+export function authReconnectHint(message: string): string | null {
+  const lower = message.toLowerCase();
+  if (!AUTH_ERROR_MARKERS.some((m) => lower.includes(m))) return null;
+  return "Claude 연결이 끊긴 것 같아요 — 설정(⚙)의 [Claude 연결]에서 재연결하세요.";
+}
+
 /** 스냅샷 복원. 404이면 false, 성공이면 true. */
 export async function restoreSnapshot(
   namespace: string,
