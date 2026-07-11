@@ -42,7 +42,9 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+import sys
+import threading
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +128,37 @@ class ClaudeAgentAdapter:
 
         # in-process MCP 서버 구성
         self._mcp_server = self._build_mcp_server()
+
+        # SDK 서브프로세스 전용 이벤트 루프 스레드 (lazy) — _ensure_sdk_loop 참조
+        self._sdk_loop: asyncio.AbstractEventLoop | None = None
+        self._sdk_thread: threading.Thread | None = None
+
+    def _ensure_sdk_loop(self) -> asyncio.AbstractEventLoop:
+        """SDK 턴을 돌릴 서브프로세스 가능 전용 루프 (daemon 스레드, lazy 기동).
+
+        서버 루프에 의존하면 안 되는 이유: Windows에서 `uvicorn --reload`는
+        SelectorEventLoop를 쓰고(README 기본 dev 명령), 이 루프는 asyncio
+        서브프로세스를 지원하지 않아 SDK spawn이 NotImplementedError(str이 빈
+        문자열) → "Failed to start Claude Code: "로 죽는다 — 실측 재현.
+        전 플랫폼 단일 경로로 전용 루프를 사용한다 (win32=Proactor 강제).
+        """
+        if (
+            self._sdk_loop is not None
+            and self._sdk_thread is not None
+            and self._sdk_thread.is_alive()
+        ):
+            return self._sdk_loop
+        if sys.platform == "win32":
+            loop: asyncio.AbstractEventLoop = asyncio.ProactorEventLoop()
+        else:  # pragma: no cover — win32 개발 환경
+            loop = asyncio.new_event_loop()
+        thread = threading.Thread(
+            target=loop.run_forever, name="chat-sdk-loop", daemon=True
+        )
+        thread.start()
+        self._sdk_loop = loop
+        self._sdk_thread = thread
+        return loop
 
     def _model(self) -> str:
         """매 턴 settings 재조회 — chat_model 핫 반영 (스펙 §4)."""
@@ -376,12 +409,14 @@ class ClaudeAgentAdapter:
         text: str,
         workspace: str,
         conversation: str,
-        queue: "asyncio.Queue[ChatEvent | None]",
+        emit: Callable[[ChatEvent], None],
     ) -> bool:
-        """SDK 세션 1회 실행 — 이벤트를 큐로 흘리고 출력 발생 여부를 반환.
+        """SDK 세션 1회 실행 — 이벤트를 emit으로 흘리고 출력 발생 여부를 반환.
 
-        예외 시 이미 출력이 있었다면 예외 객체에 ``_st_produced`` 표식 —
-        호출자(produce)의 죽은 resume 재시도 게이트가 이중 실행을 차단한다.
+        전용 SDK 루프 스레드에서 실행된다(_ensure_sdk_loop) — emit은 호출자가
+        메인 루프로 thread-safe하게 배달한다. 예외 시 이미 출력이 있었다면
+        예외 객체에 ``_st_produced`` 표식 — 호출자(produce)의 죽은 resume
+        재시도 게이트가 이중 실행을 차단한다.
         """
         produced = False
         try:
@@ -392,13 +427,13 @@ class ClaudeAgentAdapter:
                     # pending actions 먼저 flush (도구 호출 결과를 앞에 인터리브)
                     for ev in self._drain_actions():
                         produced = True
-                        queue.put_nowait(ev)
+                        emit(ev)
 
                     if isinstance(msg, AssistantMessage):
                         for block in msg.content:
                             if isinstance(block, TextBlock) and block.text:
                                 produced = True
-                                queue.put_nowait(
+                                emit(
                                     ChatEvent(type="assistant_text", text=block.text)
                                 )
                     elif isinstance(msg, ResultMessage):
@@ -408,7 +443,7 @@ class ClaudeAgentAdapter:
                             )
                         if msg.is_error:
                             produced = True
-                            queue.put_nowait(
+                            emit(
                                 ChatEvent(
                                     type="error",
                                     message=f"에이전트 오류 (session={msg.session_id})",
@@ -419,6 +454,30 @@ class ClaudeAgentAdapter:
                 e._st_produced = True  # 재시도 게이트 표식 (자체 속성)
             raise
         return produced
+
+    async def _run_turn_on_sdk_loop(
+        self,
+        text: str,
+        workspace: str,
+        conversation: str,
+        queue: "asyncio.Queue[ChatEvent | None]",
+    ) -> bool:
+        """_run_turn을 전용 SDK 루프에서 실행하고 완료를 기다린다.
+
+        이벤트는 call_soon_threadsafe로 메인 루프의 queue에 배달. 취소/타임아웃은
+        wrap_future 취소 → run_coroutine_threadsafe가 SDK 루프의 태스크로 전파
+        → SDK aexit 정리가 그 루프에서 계속 진행된다.
+        """
+        main_loop = asyncio.get_running_loop()
+
+        def emit(ev: ChatEvent) -> None:
+            main_loop.call_soon_threadsafe(queue.put_nowait, ev)
+
+        fut = asyncio.run_coroutine_threadsafe(
+            self._run_turn(text, workspace, conversation, emit),
+            self._ensure_sdk_loop(),
+        )
+        return await asyncio.wrap_future(fut)
 
     async def send(
         self, text: str, *, workspace: str, conversation: str
@@ -454,7 +513,7 @@ class ClaudeAgentAdapter:
                         self._load_session_id(workspace, conversation) is not None
                     )
                     try:
-                        produced = await self._run_turn(
+                        produced = await self._run_turn_on_sdk_loop(
                             text, workspace, conversation, queue
                         )
                     except Exception as e:
@@ -478,7 +537,7 @@ class ClaudeAgentAdapter:
                             )
                         except OSError:
                             pass
-                        produced = await self._run_turn(
+                        produced = await self._run_turn_on_sdk_loop(
                             text, workspace, conversation, queue
                         )
                     del produced  # 반환값은 재시도 게이트용 — 이후 미사용

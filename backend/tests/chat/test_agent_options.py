@@ -239,6 +239,33 @@ def test_dead_resume_pointer_self_heals(tmp_path, svc, monkeypatch):
     assert adapter._load_session_id("draft", "c1") is None
 
 
+def test_sdk_runs_on_dedicated_subprocess_loop(tmp_path, svc, monkeypatch):
+    """SDK 턴은 전용 루프 스레드(chat-sdk-loop)에서 돈다.
+
+    회귀 가드: Windows `uvicorn --reload`(README dev 명령)는 SelectorEventLoop라
+    asyncio 서브프로세스를 지원하지 않아 서버 루프에서 spawn하면
+    "Failed to start Claude Code: "(NotImplementedError, 빈 str)로 죽는다 — 실측.
+    """
+    import threading
+
+    from swing_trader.chat import agent as agent_mod
+
+    seen: dict = {}
+
+    class _ThreadRecordingClient(_FakeClientResumeDies):
+        instances: list = []
+
+        async def __aenter__(self):
+            seen["thread"] = threading.current_thread().name
+            return self
+
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    monkeypatch.setattr(agent_mod, "ClaudeSDKClient", _ThreadRecordingClient)
+    out = asyncio.run(_drain_send(adapter, workspace="draft", conversation="c1"))
+    assert out[-1].type == "done"
+    assert seen["thread"] == "chat-sdk-loop"
+
+
 def test_no_retry_without_resume_pointer(tmp_path, svc, monkeypatch):
     """resume 없이 죽는 기동 실패는 재시도 없이 error 이벤트 (이중 실행 방지)."""
     from swing_trader.chat import agent as agent_mod

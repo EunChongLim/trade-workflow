@@ -165,6 +165,11 @@ StreamSets UI/기능 비교 분석(갭 분석 + 8영역 설계 중재 워크플�
   `conversation` 전달/echo. 기존 단일 스레드는 기동 시 1회 마이그레이션으로 첫 대화로
   승격(로그·세션 연속성 보존). `reset`의 의미는 "활성 대화 아카이브"로 축소 —
   UI는 [＋ 새 대화]/[🗑 삭제]/드롭다운 목록으로 대체. 동시 턴은 전역 1개 유지.
+- **SDK 전용 루프 스레드**: SDK 턴은 서버 루프가 아니라 전용 서브프로세스 가능
+  루프(`chat-sdk-loop`, win32=Proactor)에서 실행 — Windows `uvicorn --reload`가
+  SelectorEventLoop(서브프로세스 미지원)를 쓰는 탓에 CLI 스폰이
+  "Failed to start Claude Code: "로 죽던 결함의 구조적 수리
+  (.scratch/ai-panel-conversations/issues/03, 실측 재현·검증).
 - **draft 서버 미러**: draft 캔버스(브라우저 localStorage 단독)를 WorkspaceStore의
   `("draft","draft")` 단일 슬롯으로 미러 — 프론트가 draft 편집을 400ms 디바운스로
   `PUT /draft`(스키마 검증만·스냅샷 없음 — 자동저장이 회전을 오염시키지 않게),
