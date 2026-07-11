@@ -14,12 +14,12 @@ from swing_trader.workspaces import WorkspaceStore
 
 
 class FakeAdapter:
-    async def send(self, text, *, workspace):
+    async def send(self, text, *, workspace, conversation):
         yield ChatEvent(type="assistant_text", text=f"echo:{text}")
         yield ChatEvent(type="action", action={"kind": "issue_created", "path": "x", "title": "t"})
         yield ChatEvent(type="done")
 
-    async def reset(self, workspace): ...
+    async def reset(self, workspace, conversation=None): ...
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ class SlowAdapter:
     def __init__(self):
         self.cancelled = False
 
-    async def send(self, text, *, workspace):
+    async def send(self, text, *, workspace, conversation):
         try:
             yield ChatEvent(type="assistant_text", text="chunk1")
             await asyncio.sleep(30)  # cancel이 오면 여기서 중단 신호 수신
@@ -108,7 +108,7 @@ class SlowAdapter:
             self.cancelled = True
             raise
 
-    async def reset(self, workspace): ...
+    async def reset(self, workspace, conversation=None): ...
 
 
 def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
@@ -136,6 +136,70 @@ def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
                 delattr(app.state, "chat_manager")
 
 
+# ── 대화 다중화 API (.scratch/ai-panel-conversations/01) ─────────────────────
+
+def test_conversation_lifecycle_over_api(client):
+    # 새대화 생성 → active
+    created = client.post("/chat/conversations", json={"workspace": "draft"})
+    assert created.status_code == 200
+    cid = created.json()["id"]
+    listing = client.get("/chat/conversations", params={"workspace": "draft"}).json()
+    assert listing["active"] == cid
+    assert [c["id"] for c in listing["conversations"]] == [cid]
+
+    # WS로 그 대화에 send (context.conversation 명시) → 이벤트에 conversation echo
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"text": "안녕", "context": {"workspace": "draft", "conversation": cid}})
+        e1 = ws.receive_json()
+        assert e1["workspace"] == "draft" and e1["conversation"] == cid
+        while ws.receive_json()["type"] != "done":
+            pass
+
+    # conversation_id 명시 히스토리 조회
+    hist = client.get(
+        "/chat/history", params={"workspace": "draft", "conversation_id": cid}
+    ).json()
+    assert len(hist) == 2
+
+    # 두 번째 대화 생성 → 목록 2개, 기본 history는 새(빈) 대화
+    cid2 = client.post("/chat/conversations", json={"workspace": "draft"}).json()["id"]
+    assert client.get("/chat/history", params={"workspace": "draft"}).json() == []
+
+    # 이전 대화 선택(select) → 기본 history가 이전 대화로 복귀
+    sel = client.post(
+        "/chat/conversations/select",
+        json={"workspace": "draft", "conversation_id": cid},
+    )
+    assert sel.status_code == 200
+    assert len(client.get("/chat/history", params={"workspace": "draft"}).json()) == 2
+
+    # 삭제 → 목록에서 사라짐
+    dele = client.delete(f"/chat/conversations/{cid2}", params={"workspace": "draft"})
+    assert dele.status_code == 200
+    listing = client.get("/chat/conversations", params={"workspace": "draft"}).json()
+    assert [c["id"] for c in listing["conversations"]] == [cid]
+
+
+def test_conversation_api_validation(client):
+    # 이물 workspace/conversation_id — 422
+    assert client.get("/chat/conversations", params={"workspace": "etc/x"}).status_code == 422
+    assert client.post(
+        "/chat/conversations/select",
+        json={"workspace": "draft", "conversation_id": "../evil"},
+    ).status_code == 422
+    assert client.get(
+        "/chat/history", params={"workspace": "draft", "conversation_id": "../evil"}
+    ).status_code == 422
+    # 존재하지 않는 대화 select/delete — 404
+    assert client.post(
+        "/chat/conversations/select",
+        json={"workspace": "draft", "conversation_id": "cNOPE"},
+    ).status_code == 404
+    assert client.delete(
+        "/chat/conversations/cNOPE", params={"workspace": "draft"}
+    ).status_code == 404
+
+
 def test_restore_snapshot_endpoint(client):
     store: WorkspaceStore = client.app.state.workspaces
     snaps: WorkspaceSnapshotStore = client.app.state.snapshots
@@ -150,6 +214,26 @@ def test_restore_snapshot_endpoint(client):
     assert store.get("user", "w1").spec.nodes[0].id == "a"
     res2 = client.post("/chat/restore-snapshot", json={"namespace": "user", "name": "w1"})
     assert res2.status_code == 404  # 더 이상 스냅샷 없음
+
+
+def test_restore_snapshot_supports_draft(client):
+    """AI의 draft 수정 되돌리기 — ("draft","draft") 허용 (이슈 02)."""
+    store: WorkspaceStore = client.app.state.workspaces
+    snaps: WorkspaceSnapshotStore = client.app.state.snapshots
+    spec_a = PipelineSpec.model_validate(
+        {"nodes": [{"id": "a", "type": "t", "params": {}}], "edges": []})
+    store.put("draft", "draft", spec=spec_a)
+    snaps.save(store.get("draft", "draft"))
+    store.put("draft", "draft", spec=PipelineSpec.model_validate(
+        {"nodes": [{"id": "b", "type": "t", "params": {}}], "edges": []}))
+    res = client.post("/chat/restore-snapshot", json={"namespace": "draft", "name": "draft"})
+    assert res.status_code == 200
+    assert store.get("draft", "draft").spec.nodes[0].id == "a"
+
+
+def test_restore_snapshot_draft_requires_fixed_name(client):
+    res = client.post("/chat/restore-snapshot", json={"namespace": "draft", "name": "x"})
+    assert res.status_code == 422
 
 
 # I-1: restore-snapshot namespace/name 검증 (path-traversal 가드)
@@ -189,14 +273,14 @@ class ErrorThenOkAdapter:
     def __init__(self):
         self._call = 0
 
-    async def send(self, text, *, workspace):
+    async def send(self, text, *, workspace, conversation):
         self._call += 1
         if self._call == 1:
             raise RuntimeError("fake error")
         yield ChatEvent(type="assistant_text", text="ok")
         yield ChatEvent(type="done")
 
-    async def reset(self, workspace): ...
+    async def reset(self, workspace, conversation=None): ...
 
 
 def test_ws_error_then_retry_same_connection(tmp_path):
@@ -226,12 +310,12 @@ def test_ws_error_then_retry_same_connection(tmp_path):
 
 # M-2-2: 스트림 중 끊김 → 재연결 (lock 회귀 가드)
 class MultiEventAdapter:
-    async def send(self, text, *, workspace):
+    async def send(self, text, *, workspace, conversation):
         yield ChatEvent(type="assistant_text", text="chunk1")
         yield ChatEvent(type="assistant_text", text="chunk2")
         yield ChatEvent(type="done")
 
-    async def reset(self, workspace): ...
+    async def reset(self, workspace, conversation=None): ...
 
 
 def test_ws_disconnect_and_reconnect(tmp_path):

@@ -1,9 +1,10 @@
-"""AI 패널 API — 채팅 WS(dual-pump cancel) + 히스토리/리셋/스냅샷 복원 (스펙 2026-06-12).
+"""AI 패널 API — 채팅 WS(dual-pump cancel) + 대화 목록/히스토리/리셋/스냅샷 복원.
 
-WS 프로토콜:
-  클라 → 서버: {"text": str, "context": {"workspace": "<캔버스 키>"}}  (연결당 여러 턴)
+WS 프로토콜 (스펙 2026-06-12 + 대화 다중화 .scratch/ai-panel-conversations/01):
+  클라 → 서버: {"text": str, "context": {"workspace": "<캔버스 키>",
+               "conversation": "<대화 id>"?}}  (연결당 여러 턴)
   클라 → 서버: 턴 진행 중 {"type": "cancel"} — 즉시 중단 (어댑터 취소 배관 연결)
-  서버 → 클라: ChatEvent JSON(+workspace echo) 연속 → done | error | cancelled
+  서버 → 클라: ChatEvent JSON(+workspace/conversation echo) 연속 → done | error | cancelled
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from contextlib import aclosing
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from ..chat.wskey import DRAFT, validate_workspace
+from ..chat.wskey import DRAFT, NAME_PATTERN, validate_workspace
 from ..dependencies import get_chat_manager, get_snapshots, get_workspaces
 from .workspaces import validate_name, validate_namespace
 
@@ -31,14 +32,99 @@ def _validated(workspace: str) -> str:
     return workspace
 
 
+def _validated_conversation(conversation_id: str) -> str:
+    if not NAME_PATTERN.fullmatch(conversation_id):
+        raise HTTPException(
+            status_code=422,
+            detail=f"대화 id {conversation_id!r}는 [a-zA-Z0-9_-]+ 형식이어야 한다",
+        )
+    return conversation_id
+
+
+def _manager_or_503(manager):
+    if manager is None:
+        raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
+    return manager
+
+
 @router.get("/chat/history")
 def chat_history(
     workspace: str = Query(default=DRAFT),
+    conversation_id: str | None = Query(default=None),
     manager=Depends(get_chat_manager),
 ) -> list[dict]:
-    if manager is None:
-        raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
-    return manager.history(_validated(workspace))
+    manager = _manager_or_503(manager)
+    if conversation_id is not None:
+        _validated_conversation(conversation_id)
+    return manager.history(_validated(workspace), conversation_id=conversation_id)
+
+
+# ── 대화 목록/생성/선택/삭제 ──────────────────────────────────────────────────
+
+@router.get("/chat/conversations")
+def list_conversations(
+    workspace: str = Query(default=DRAFT),
+    manager=Depends(get_chat_manager),
+) -> dict:
+    manager = _manager_or_503(manager)
+    return manager.list_conversations(_validated(workspace))
+
+
+class ConversationCreateBody(BaseModel):
+    workspace: str = DRAFT
+
+
+@router.post("/chat/conversations")
+def create_conversation(
+    body: ConversationCreateBody | None = None,
+    manager=Depends(get_chat_manager),
+) -> dict:
+    """[새 대화] — 새 대화를 만들고 active로 지정한다 (이전 대화는 목록에 남음)."""
+    manager = _manager_or_503(manager)
+    workspace = _validated((body or ConversationCreateBody()).workspace)
+    return manager.create_conversation(workspace)
+
+
+class ConversationSelectBody(BaseModel):
+    workspace: str = DRAFT
+    conversation_id: str
+
+
+@router.post("/chat/conversations/select")
+def select_conversation(
+    body: ConversationSelectBody,
+    manager=Depends(get_chat_manager),
+) -> dict:
+    """이전 대화 선택 — 다음 send가 그 대화의 세션ID로 resume된다."""
+    manager = _manager_or_503(manager)
+    workspace = _validated(body.workspace)
+    cid = _validated_conversation(body.conversation_id)
+    try:
+        return manager.select_conversation(workspace, cid)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.delete("/chat/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: str,
+    workspace: str = Query(default=DRAFT),
+    manager=Depends(get_chat_manager),
+) -> dict:
+    manager = _manager_or_503(manager)
+    ws = _validated(workspace)
+    cid = _validated_conversation(conversation_id)
+    try:
+        await manager.delete_conversation(ws, cid)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except OSError as e:
+        # Windows 파일 잠금(백신/인덱서 등) — 상태 불변, 재시도 안내 (리뷰 확정 수리)
+        raise HTTPException(
+            status_code=409,
+            detail=f"대화 파일이 사용 중이라 삭제하지 못했다 — 잠시 후 다시 시도: {e}",
+        ) from e
+    return {"ok": True}
 
 
 class ResetBody(BaseModel):
@@ -50,9 +136,8 @@ async def chat_reset(
     body: ResetBody | None = None,
     manager=Depends(get_chat_manager),
 ) -> dict:
-    """해당 캔버스 스레드만 초기화. in-flight 턴 완료까지 블록(중단은 WS cancel)."""
-    if manager is None:
-        raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
+    """활성 대화만 초기화(아카이브). in-flight 턴 완료까지 블록(중단은 WS cancel)."""
+    manager = _manager_or_503(manager)
     workspace = _validated((body or ResetBody()).workspace)
     await manager.reset(workspace)
     return {"ok": True}
@@ -69,8 +154,15 @@ def restore_snapshot(
     snapshots=Depends(get_snapshots),
     store=Depends(get_workspaces),
 ) -> dict:
-    validate_namespace(body.namespace)
-    validate_name(body.name)
+    # draft 미러는 ("draft","draft") 단일 슬롯 — AI draft 수정 되돌리기 (이슈 02)
+    if body.namespace == DRAFT:
+        if body.name != DRAFT:
+            raise HTTPException(
+                status_code=422, detail="draft 캔버스는 name='draft' 단일 슬롯이다"
+            )
+    else:
+        validate_namespace(body.namespace)
+        validate_name(body.name)
     if snapshots is None:
         raise HTTPException(status_code=503, detail="AI 패널 미구성(어댑터 미배선)")
     if not snapshots.restore(body.namespace, body.name, store):
@@ -95,9 +187,15 @@ async def chat_ws(websocket: WebSocket) -> None:
                 continue
             context = incoming.get("context") or {}
             workspace = context.get("workspace") or DRAFT
-            cancelled = await _pump_turn(websocket, manager, text, context, workspace)
+            conversation = context.get("conversation")
+            cancelled = await _pump_turn(
+                websocket, manager, text, context, workspace, conversation
+            )
             if cancelled:
-                await websocket.send_json({"type": "cancelled", "workspace": workspace})
+                await websocket.send_json(
+                    {"type": "cancelled", "workspace": workspace}
+                    | ({"conversation": conversation} if conversation else {})
+                )
     except WebSocketDisconnect:
         return
     except Exception:
@@ -109,7 +207,12 @@ async def chat_ws(websocket: WebSocket) -> None:
 
 
 async def _pump_turn(
-    websocket: WebSocket, manager, text: str, context: dict, workspace: str
+    websocket: WebSocket,
+    manager,
+    text: str,
+    context: dict,
+    workspace: str,
+    conversation: str | None = None,
 ) -> bool:
     """한 턴 dual-pump — 이벤트 송신과 cancel 수신을 동시 진행.
 
@@ -146,6 +249,7 @@ async def _pump_turn(
                         break
                     await websocket.send_json(
                         {**ev.model_dump(exclude_none=True), "workspace": workspace}
+                        | ({"conversation": conversation} if conversation else {})
                     )
                     next_ev = asyncio.ensure_future(anext(agen_it))
         finally:

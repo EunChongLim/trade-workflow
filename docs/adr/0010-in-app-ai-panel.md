@@ -152,6 +152,28 @@ StreamSets UI/기능 비교 분석(갭 분석 + 8영역 설계 중재 워크플�
 기준 4(명시적 실행 선호)는 *무거운 작업*의 자동 트리거를 금지할 뿐, 1ms 순수 함수의
 상시 실행은 해당 없음(폐기된 것은 자동 '미리보기 실행'이었음).
 
+## 개정 — 대화 다중화 + draft 서버 미러 (2026-07-11)
+
+사용자 요구(①대화 목록·새대화 ②세션ID로 이전 대화 재개 ③AI의 draft 읽기·수정)에 따라
+개정한다 (.scratch/ai-panel-conversations/). 가드 3종(②④)·백테스트 실행=사용자 불변.
+
+- **대화 다중화**: 캔버스 키당 스레드 1개 → **대화 N개**. 각 대화는
+  `.cache/chat/{키}/conversations/{conv_id}/`에 `messages.jsonl` + `agent_session.json`
+  (SDK resume session_id — **대화 선택 = 그 대화의 세션ID로 이어짐**)을 갖고,
+  활성 포인터는 `{키}/active.json`. REST `GET/POST /chat/conversations`,
+  `POST /chat/conversations/select`, `DELETE /chat/conversations/{id}` + WS context에
+  `conversation` 전달/echo. 기존 단일 스레드는 기동 시 1회 마이그레이션으로 첫 대화로
+  승격(로그·세션 연속성 보존). `reset`의 의미는 "활성 대화 아카이브"로 축소 —
+  UI는 [＋ 새 대화]/[🗑 삭제]/드롭다운 목록으로 대체. 동시 턴은 전역 1개 유지.
+- **draft 서버 미러**: draft 캔버스(브라우저 localStorage 단독)를 WorkspaceStore의
+  `("draft","draft")` 단일 슬롯으로 미러 — 프론트가 draft 편집을 400ms 디바운스로
+  `PUT /draft`(스키마 검증만·스냅샷 없음 — 자동저장이 회전을 오염시키지 않게),
+  AI 도구 `read_workspace`/`write_workspace`가 draft 슬롯 허용(쓰기는 기존 계약대로
+  **풀 검증+스냅샷+행동 카드**, `restore-snapshot`도 draft 허용). 도구 표면 6개 불변
+  (시그니처·검증 확장만). AI draft 쓰기 알림은 채팅 행동 카드+캔버스 배지
+  (자동 덮어쓰기 없음 — 미저장 편집 보호 유지), [새로고침]/[열기]가 `GET /draft` 적용.
+  localStorage 오토세이브(위치 보존·복원)는 그대로 — 미러는 AI 가시성 채널.
+
 ## 개정 — 실행 이력 × Trade Monitor 통합 (2026-07-11)
 
 사용자 UI 피드백("스펙 스냅샷 텍스트는 이해 어려움 / 재실행 시 Trade Monitor가 덮임 —

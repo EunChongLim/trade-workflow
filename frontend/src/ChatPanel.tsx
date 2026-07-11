@@ -5,12 +5,16 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./ChatPanel.module.css";
 import {
   connectChat,
+  createConversation,
+  deleteConversation,
   eventTargetsThread,
   getChatHistory,
-  resetChat,
+  listConversations,
   restoreSnapshot,
+  selectConversation,
   type ChatAction,
   type ChatSocket,
+  type ConversationMeta,
 } from "./chat";
 
 interface ChatMessage {
@@ -45,6 +49,17 @@ export function ChatPanel({
   const busy = busyThread !== null;
   const [inputText, setInputText] = useState("");
   const [connected, setConnected] = useState(true);
+  // 대화 다중화 — 스레드(캔버스) 태그가 붙은 상태로 보관하고 파생으로 소비:
+  // 캔버스 전환 직후 fetch 완료 전 창에서 이전 캔버스의 대화 id/목록이
+  // 새 캔버스 것으로 오인되는 stale 경로를 구조적으로 차단 (리뷰 확정).
+  const [convState, setConvState] = useState<{
+    thread: string;
+    active: string | null;
+    conversations: ConversationMeta[];
+  } | null>(null);
+  const conversations =
+    convState?.thread === threadKey ? convState.conversations : [];
+  const activeConv = convState?.thread === threadKey ? convState.active : null;
 
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -52,6 +67,10 @@ export function ChatPanel({
   const threadKeyRef = useRef(threadKey);
   useEffect(() => {
     threadKeyRef.current = threadKey;
+  });
+  const activeConvRef = useRef(activeConv);
+  useEffect(() => {
+    activeConvRef.current = activeConv;
   });
   // callbackRef — 마운트 1회 소켓 핸들러가 최신 prop을 항상 참조하도록
   const onWorkspaceWrittenRef = useRef(onWorkspaceWritten);
@@ -62,7 +81,11 @@ export function ChatPanel({
   function openSocket(): void {
     const sock = connectChat(
       (event) => {
-        const mine = eventTargetsThread(event, threadKeyRef.current);
+        const mine = eventTargetsThread(
+          event,
+          threadKeyRef.current,
+          activeConvRef.current ?? undefined,
+        );
         if (event.type === "assistant_text") {
           if (mine) setMessages((prev) => appendAssistantText(prev, event.text ?? ""));
         } else if (event.type === "action" && event.action) {
@@ -91,9 +114,11 @@ export function ChatPanel({
           // (error/cancelled는 재동기화 안 함 — 직후 띄운 경고·중단 카드가 서버 로그에 없어 덮이면 사라지기 때문. 턴 중 이탈-복귀 갭은 다음 전환 시 자가 복구)
           if (mine && event.type === "done") {
             const key = threadKeyRef.current;
-            void getChatHistory(key)
+            const conv = activeConvRef.current;
+            void getChatHistory(key, conv ?? undefined)
               .then((history) => {
                 if (threadKeyRef.current !== key) return; // 전환됐으면 stale 응답 폐기
+                if (activeConvRef.current !== conv) return;
                 setMessages(
                   history.map((entry) => ({
                     role: entry.role,
@@ -101,6 +126,17 @@ export function ChatPanel({
                     actions: entry.actions ?? [],
                   })),
                 );
+              })
+              .catch(() => {});
+            // 목록 메타(제목·시각) + 서버가 자동 생성한 대화 id 반영
+            void listConversations(key)
+              .then((listing) => {
+                if (threadKeyRef.current !== key) return;
+                setConvState({
+                  thread: key,
+                  active: listing.active,
+                  conversations: listing.conversations,
+                });
               })
               .catch(() => {});
           }
@@ -115,11 +151,22 @@ export function ChatPanel({
     socketRef.current = sock;
   }
 
-  // 스레드(캔버스) 전환 시 해당 대화 로드
+  // 스레드(캔버스) 전환 시 대화 목록 + 활성 대화 히스토리 로드.
+  // 도착 전 창의 stale 참조는 convState의 thread 태그 파생이 차단한다.
   useEffect(() => {
     let cancelled = false;
-    getChatHistory(threadKey)
-      .then((history) => {
+    listConversations(threadKey)
+      .then(async (listing) => {
+        if (cancelled) return;
+        setConvState({
+          thread: threadKey,
+          active: listing.active,
+          conversations: listing.conversations,
+        });
+        const history = await getChatHistory(
+          threadKey,
+          listing.active ?? undefined,
+        );
         if (cancelled) return;
         setMessages(
           history.map((entry) => ({
@@ -130,8 +177,11 @@ export function ChatPanel({
         );
       })
       .catch(() => {
-        // 히스토리 로드 실패는 빈 채팅으로 시작
-        if (!cancelled) setMessages([]);
+        // 로드 실패는 빈 채팅으로 시작
+        if (!cancelled) {
+          setConvState({ thread: threadKey, active: null, conversations: [] });
+          setMessages([]);
+        }
       });
     return () => {
       cancelled = true;
@@ -161,22 +211,89 @@ export function ChatPanel({
     ]);
     setBusyThread(threadKey);
     setInputText("");
-    socketRef.current?.send(trimmed, { workspace: threadKey });
+    // 활성 대화 명시 — 없으면 서버가 자동 생성 (done 후 목록 재조회로 id 반영)
+    socketRef.current?.send(trimmed, {
+      workspace: threadKey,
+      conversation: activeConv ?? undefined,
+    });
   }
 
   function handleCancel(): void {
     socketRef.current?.cancel();
   }
 
-  function handleReset(): void {
+  // [＋ 새 대화] — 이전 대화는 목록에 남고, 새 대화가 활성(새 SDK 세션)이 된다.
+  function handleNewConversation(): void {
     if (busy) return;
-    resetChat(threadKey)
-      .then(() => {
+    const key = threadKey;
+    createConversation(key)
+      .then((meta) => {
         setMessages([]);
+        setConvState((prev) => ({
+          thread: key,
+          active: meta.id,
+          conversations: prev?.thread === key ? prev.conversations : [],
+        }));
+        return listConversations(key);
+      })
+      .then((listing) => {
+        if (threadKeyRef.current !== key) return;
+        setConvState({
+          thread: key,
+          active: listing.active,
+          conversations: listing.conversations,
+        });
       })
       .catch(() => {
-        // 실패 무시
+        // 실패 무시 — 다음 send가 자동 생성으로 복구
       });
+  }
+
+  // 대화 선택 — 그 대화의 히스토리 로드, 다음 send는 그 대화의 세션ID로 재개.
+  function handleSelectConversation(conversationId: string): void {
+    if (busy || conversationId === activeConv) return;
+    const key = threadKey;
+    selectConversation(key, conversationId)
+      .then(() => {
+        setConvState((prev) =>
+          prev?.thread === key
+            ? { ...prev, active: conversationId }
+            : { thread: key, active: conversationId, conversations: [] },
+        );
+        return getChatHistory(key, conversationId);
+      })
+      .then((history) => {
+        if (threadKeyRef.current !== key) return;
+        setMessages(
+          history.map((entry) => ({
+            role: entry.role,
+            text: entry.text,
+            actions: entry.actions ?? [],
+          })),
+        );
+      })
+      .catch(() => {});
+  }
+
+  // [🗑] — 현재 대화를 아카이브로 이동 (목록에서 제거).
+  function handleDeleteConversation(): void {
+    if (busy || activeConv === null) return;
+    if (!window.confirm("현재 대화를 삭제할까요? (아카이브로 이동)")) return;
+    const key = threadKey;
+    deleteConversation(key, activeConv)
+      .then(() => {
+        setMessages([]);
+        return listConversations(key);
+      })
+      .then((listing) => {
+        if (threadKeyRef.current !== key) return;
+        setConvState({
+          thread: key,
+          active: listing.active,
+          conversations: listing.conversations,
+        });
+      })
+      .catch(() => {});
   }
 
   function handleReconnect(): void {
@@ -215,17 +332,48 @@ export function ChatPanel({
         <span className={styles.headerWorkspace} title="이 대화가 속한 캔버스">
           💬 {threadKey === "draft" ? "draft 캔버스" : threadKey}
         </span>
+      </header>
+
+      {/* 대화 목록 바 — 목록/새대화/삭제 (캔버스 스코프) */}
+      <div className={styles.convBar}>
+        <select
+          className={styles.convSelect}
+          value={activeConv ?? ""}
+          onChange={(e) => handleSelectConversation(e.target.value)}
+          disabled={busy}
+          title="대화 선택 — 이전 대화는 세션이 이어집니다"
+          aria-label="대화 선택"
+        >
+          {activeConv === null && (
+            <option value="">새 대화 (첫 메시지로 시작)</option>
+          )}
+          {conversations.map((c) => (
+            <option key={c.id} value={c.id}>
+              {conversationLabel(c)}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
-          className={styles.resetButton}
-          onClick={handleReset}
+          className={styles.convButton}
+          onClick={handleNewConversation}
           disabled={busy}
-          title="이 캔버스의 대화 초기화"
-          aria-label="이 캔버스의 대화 초기화"
+          title="새 대화 시작 (이전 대화는 목록에 남음)"
+          aria-label="새 대화 시작"
         >
-          ⟲
+          ＋
         </button>
-      </header>
+        <button
+          type="button"
+          className={styles.convButton}
+          onClick={handleDeleteConversation}
+          disabled={busy || activeConv === null}
+          title="현재 대화 삭제 (아카이브로 이동)"
+          aria-label="현재 대화 삭제"
+        >
+          🗑
+        </button>
+      </div>
 
       {/* 연결 끊김 배너 */}
       {!connected && (
@@ -318,6 +466,21 @@ export function ChatPanel({
   );
 }
 
+// ── 대화 라벨 ────────────────────────────────────────────────────────────────
+
+/** 드롭다운 표시명 — 제목(첫 user 메시지) 또는 생성시각, 뒤에 갱신 시각. */
+function conversationLabel(c: ConversationMeta): string {
+  const title = c.title ?? "(빈 대화)";
+  if (!c.updated_at) return title;
+  const d = new Date(c.updated_at);
+  const stamp = `${String(d.getMonth() + 1).padStart(2, "0")}/${String(
+    d.getDate(),
+  ).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(
+    d.getMinutes(),
+  ).padStart(2, "0")}`;
+  return `${title} · ${stamp}`;
+}
+
 // ── 메시지 병합 헬퍼 ────────────────────────────────────────────────────────
 
 function appendAssistantText(
@@ -394,10 +557,11 @@ function ActionCard({
     const ns = action.namespace ?? "";
     const name = action.name ?? "";
     const label = action.created ? "생성됨" : "수정됨";
+    const displayName = ns === "draft" ? "draft 캔버스" : `${ns}/${name}`;
     return (
       <div className={styles.actionCard}>
         <span className={styles.actionLabel}>
-          🛠 {ns}/{name} {label}
+          🛠 {displayName} {label}
         </span>
         <div className={styles.actionButtons}>
           <button

@@ -263,3 +263,42 @@ def test_lifespan_wires_workspaces_route_and_store(client):
 
     r = client.delete(f"/workspaces/claude/{name}")
     assert r.status_code == 204
+
+
+# ── draft 서버 미러 (.scratch/ai-panel-conversations/02) ─────────────────────
+
+def test_draft_put_then_get_round_trips(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    assert c.get("/draft").status_code == 404  # 미러 없음 — 아직 push 전
+
+    spec = {"nodes": [{"id": "a", "type": "t", "params": {}}], "edges": []}
+    r = c.put("/draft", json={"spec": spec})
+    assert r.status_code == 200
+    got = c.get("/draft")
+    assert got.status_code == 200
+    body = got.json()
+    assert body["namespace"] == "draft" and body["name"] == "draft"
+    assert body["spec"]["nodes"][0]["id"] == "a"
+
+
+def test_draft_put_never_snapshots(tmp_path):
+    """디바운스 자동저장 경로 — 스냅샷 회전을 오염시키지 않는다 (AI 쓰기만 스냅샷)."""
+    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
+
+    app = _app(tmp_path)
+    app.state.snapshots = WorkspaceSnapshotStore(tmp_path / "snap")
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+    c.put("/draft", json={"spec": spec})
+    c.put("/draft", json={"spec": spec})
+    assert app.state.snapshots.count("draft", "draft") == 0
+
+
+def test_draft_put_tolerates_work_in_progress_graph(tmp_path):
+    """스키마만 검증 — 미완성 그래프(미실존 타입·미연결)도 미러링된다."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [{"id": "x", "type": "no_such_type_yet", "params": {}}],
+            "edges": [{"source": "x", "target": "ghost"}]}
+    assert c.put("/draft", json={"spec": spec}).status_code == 200

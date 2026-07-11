@@ -79,6 +79,32 @@ def put_workspace(
     )
 
 
+# ── draft 서버 미러 (.scratch/ai-panel-conversations/02) ─────────────────────
+# 프론트가 draft 캔버스 편집을 디바운스 push — AI 패널 도구가 draft를 읽고
+# 수정하는 통로. 스키마 검증만(작업 중 그래프 관용 — Pipeline() 그래프 검증
+# 없음), 스냅샷 없음(자동저장이 회전을 오염시키지 않게 — AI 쓰기만 스냅샷).
+
+
+class DraftUpsert(BaseModel):
+    spec: PipelineSpec
+
+
+@router.get("/draft", response_model=Workspace)
+def get_draft(store: WorkspaceStore = Depends(get_workspaces)) -> Workspace:
+    ws = store.get("draft", "draft")
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return ws
+
+
+@router.put("/draft", response_model=Workspace)
+def put_draft(
+    body: DraftUpsert,
+    store: WorkspaceStore = Depends(get_workspaces),
+) -> Workspace:
+    return store.put("draft", "draft", spec=body.spec)
+
+
 @router.get("/workspaces", response_model=list[WorkspaceMeta])
 def list_workspaces(
     prefix: str,

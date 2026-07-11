@@ -9,14 +9,15 @@ tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 6개만 가용
 도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
 _pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
-## 멀티턴 방식 — resume 파라미터 사용 (캔버스 키별, 스펙 2026-06-12 §2)
+## 멀티턴 방식 — resume 파라미터 사용 (대화 단위, .scratch/ai-panel-conversations/01)
 
 SDK `ClaudeAgentOptions.resume` 파라미터에 ResultMessage.session_id를 전달해
 이전 세션을 이어받는다. 스파이크에서 같은 클라이언트 재사용으로 검증했지만,
 SDK가 `resume` 파라미터를 공식 지원하므로 이를 채택한다:
 - 각 send()마다 새 ClaudeSDKClient 생성 → 메모리 누수 없음
-- reset(workspace)은 해당 캔버스의 session_id만 삭제 → 다음 send에서 새 세션 시작
-- session_id는 캔버스 키별 `{state_dir}/{dir_key}/agent_session.json`에 영속
+- reset(workspace, conversation)은 그 대화의 session_id만 삭제 → 다음 send에서 새 세션
+- session_id는 대화별 `{state_dir}/{dir_key}/conversations/{conv_id}/agent_session.json`에
+  영속 — **이전 대화 선택 = 그 대화의 session_id로 resume** (세션ID 기반 재개의 실체)
 - 타임아웃·모델은 settings 매 턴 재조회 — PUT 후 다음 턴부터 핫 반영 (스펙 §4)
 
 ## OAuth 강제 — API 키 비용 0원
@@ -59,7 +60,7 @@ from ..settings import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_TURN_TIMEOUT_SEC, Settin
 from .events import ChatEvent
 from .system_prompt import build_system_prompt
 from .tools import TOOL_NAMES, ChatToolService
-from .wskey import dir_key, validate_workspace
+from .wskey import NAME_PATTERN, dir_key, validate_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -138,8 +139,19 @@ class ClaudeAgentAdapter:
             # settings.json 손편집 오타("10m"·null 등) — 기본값으로 관용 (채팅을 죽이지 않는다)
             return float(DEFAULT_CHAT_TURN_TIMEOUT_SEC)
 
-    def _session_path(self, workspace: str) -> Path:
-        return self._state_dir / dir_key(workspace) / _SESSION_FILE
+    def _session_path(self, workspace: str, conversation: str) -> Path:
+        return (
+            self._state_dir / dir_key(workspace) / "conversations"
+            / conversation / _SESSION_FILE
+        )
+
+    @staticmethod
+    def _validate_conversation(conversation: str) -> None:
+        """심층 방어 — 대화 id 형식 검증 (session.py가 선검증하지만 이중 가드)."""
+        if not NAME_PATTERN.fullmatch(conversation):
+            raise ValueError(
+                f"대화 id {conversation!r}는 [a-zA-Z0-9_-]+ 형식이어야 한다"
+            )
 
     def _collect_action(self, action: dict) -> None:
         """ChatToolService on_action 콜백 — pending 큐에 누적."""
@@ -171,7 +183,10 @@ class ClaudeAgentAdapter:
 
         @tool(
             name="list_workspaces",
-            description="user/ 및 claude/ namespace의 워크스페이스 메타 목록을 반환한다.",
+            description=(
+                "user/·claude/ namespace와 draft 미러(존재 시)의 "
+                "워크스페이스 메타 목록을 반환한다."
+            ),
             input_schema={},
         )
         async def _list_workspaces(args: dict) -> dict:
@@ -182,12 +197,17 @@ class ClaudeAgentAdapter:
 
         @tool(
             name="read_workspace",
-            description="워크스페이스 전문(spec 포함)을 반환한다.",
+            description=(
+                "워크스페이스 전문(spec 포함)을 반환한다. "
+                "사용자가 편집 중인 미저장 캔버스는 namespace='draft', name='draft'."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
-                    "namespace": {"type": "string", "description": "user 또는 claude"},
-                    "name": {"type": "string", "description": "워크스페이스 이름 [a-zA-Z0-9_-]+"},
+                    "namespace": {"type": "string",
+                                  "description": "user·claude 또는 draft(미저장 캔버스)"},
+                    "name": {"type": "string",
+                             "description": "워크스페이스 이름 [a-zA-Z0-9_-]+ (draft면 'draft')"},
                 },
                 "required": ["namespace", "name"],
             },
@@ -203,14 +223,17 @@ class ClaudeAgentAdapter:
             description=(
                 "파이프라인 spec을 검증 후 워크스페이스에 저장한다. "
                 "기존이면 스냅샷 백업 후 덮어씀(사용자에게 되돌리기 버튼 제공). "
+                "사용자가 편집 중인 캔버스를 직접 고치려면 namespace='draft', name='draft'. "
                 "spec 형식: {nodes:[{id,type,params}], edges:[{source,target,target_port?}]}. "
                 "방향이 전혀 다른 대안은 claude/ namespace로 새 워크스페이스를 만들어라."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
-                    "namespace": {"type": "string", "description": "user 또는 claude"},
-                    "name": {"type": "string", "description": "워크스페이스 이름 [a-zA-Z0-9_-]+"},
+                    "namespace": {"type": "string",
+                                  "description": "user·claude 또는 draft(미저장 캔버스)"},
+                    "name": {"type": "string",
+                             "description": "워크스페이스 이름 [a-zA-Z0-9_-]+ (draft면 'draft')"},
                     "spec": {
                         "type": "object",
                         "description": "파이프라인 spec — nodes + edges",
@@ -304,23 +327,25 @@ class ClaudeAgentAdapter:
             ],
         )
 
-    def _load_session_id(self, workspace: str) -> str | None:
-        """해당 캔버스의 영속된 session_id 로드. 없으면 None."""
+    def _load_session_id(self, workspace: str, conversation: str) -> str | None:
+        """해당 대화의 영속된 session_id 로드. 없으면 None."""
         try:
-            data = json.loads(self._session_path(workspace).read_text(encoding="utf-8"))
+            data = json.loads(
+                self._session_path(workspace, conversation).read_text(encoding="utf-8")
+            )
             return data.get("session_id")
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return None
 
-    def _save_session_id(self, workspace: str, session_id: str) -> None:
-        p = self._session_path(workspace)
+    def _save_session_id(self, workspace: str, conversation: str, session_id: str) -> None:
+        p = self._session_path(workspace, conversation)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(
             json.dumps({"session_id": session_id}, ensure_ascii=False),
             encoding="utf-8",
         )
 
-    def _build_options(self, workspace: str) -> ClaudeAgentOptions:
+    def _build_options(self, workspace: str, conversation: str) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
         - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 6개만 가용.
@@ -328,9 +353,9 @@ class ClaudeAgentAdapter:
         - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
         - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
         - model: settings 매 턴 재조회 — chat_model 핫 반영.
-        - resume: 해당 캔버스의 영속된 session_id → 키별 멀티턴 컨텍스트 유지.
+        - resume: 해당 대화의 영속된 session_id → 대화별 멀티턴 컨텍스트 유지.
         """
-        session_id = self._load_session_id(workspace)
+        session_id = self._load_session_id(workspace, conversation)
         return ClaudeAgentOptions(
             model=self._model(),
             system_prompt=build_system_prompt(),
@@ -346,7 +371,58 @@ class ClaudeAgentAdapter:
             stderr=lambda line: logger.debug("claude stderr: %s", line),
         )
 
-    async def send(self, text: str, *, workspace: str) -> AsyncIterator[ChatEvent]:
+    async def _run_turn(
+        self,
+        text: str,
+        workspace: str,
+        conversation: str,
+        queue: "asyncio.Queue[ChatEvent | None]",
+    ) -> bool:
+        """SDK 세션 1회 실행 — 이벤트를 큐로 흘리고 출력 발생 여부를 반환.
+
+        예외 시 이미 출력이 있었다면 예외 객체에 ``_st_produced`` 표식 —
+        호출자(produce)의 죽은 resume 재시도 게이트가 이중 실행을 차단한다.
+        """
+        produced = False
+        try:
+            options = self._build_options(workspace, conversation)
+            async with ClaudeSDKClient(options=options) as client:
+                await client.query(text)
+                async for msg in client.receive_response():
+                    # pending actions 먼저 flush (도구 호출 결과를 앞에 인터리브)
+                    for ev in self._drain_actions():
+                        produced = True
+                        queue.put_nowait(ev)
+
+                    if isinstance(msg, AssistantMessage):
+                        for block in msg.content:
+                            if isinstance(block, TextBlock) and block.text:
+                                produced = True
+                                queue.put_nowait(
+                                    ChatEvent(type="assistant_text", text=block.text)
+                                )
+                    elif isinstance(msg, ResultMessage):
+                        if msg.session_id:
+                            self._save_session_id(
+                                workspace, conversation, msg.session_id
+                            )
+                        if msg.is_error:
+                            produced = True
+                            queue.put_nowait(
+                                ChatEvent(
+                                    type="error",
+                                    message=f"에이전트 오류 (session={msg.session_id})",
+                                )
+                            )
+        except Exception as e:
+            if produced:
+                e._st_produced = True  # 재시도 게이트 표식 (자체 속성)
+            raise
+        return produced
+
+    async def send(
+        self, text: str, *, workspace: str, conversation: str
+    ) -> AsyncIterator[ChatEvent]:
         """텍스트를 에이전트에 전송하고 ChatEvent를 비동기 스트림으로 반환한다.
 
         생산자 태스크 + Queue 구조:
@@ -369,35 +445,43 @@ class ClaudeAgentAdapter:
                 # 모든 가용 로직을 try 안에 — 어디서 예외가 나도 finally 센티널이
                 # 큐에 들어가 소비자 영구 대기(=세션 lock 영구 점유)를 구조적으로 차단.
                 validate_workspace(workspace)  # 심층 방어 — 위반 시 error 이벤트로 변환
+                self._validate_conversation(conversation)
                 # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
                 self._tools.set_current_workspace(workspace)
                 timeout_sec = self._turn_timeout()
                 async with asyncio.timeout(timeout_sec):
-                    options = self._build_options(workspace)
-                    async with ClaudeSDKClient(options=options) as client:
-                        await client.query(text)
-                        async for msg in client.receive_response():
-                            # pending actions 먼저 flush (도구 호출 결과를 앞에 인터리브)
-                            for ev in self._drain_actions():
-                                queue.put_nowait(ev)
-
-                            if isinstance(msg, AssistantMessage):
-                                for block in msg.content:
-                                    if isinstance(block, TextBlock) and block.text:
-                                        queue.put_nowait(
-                                            ChatEvent(type="assistant_text", text=block.text)
-                                        )
-                            elif isinstance(msg, ResultMessage):
-                                if msg.session_id:
-                                    self._save_session_id(workspace, msg.session_id)
-                                if msg.is_error:
-                                    queue.put_nowait(
-                                        ChatEvent(
-                                            type="error",
-                                            message=f"에이전트 오류 (session={msg.session_id})",
-                                        )
-                                    )
-
+                    had_resume = (
+                        self._load_session_id(workspace, conversation) is not None
+                    )
+                    try:
+                        produced = await self._run_turn(
+                            text, workspace, conversation, queue
+                        )
+                    except Exception as e:
+                        # 죽은 resume 자가 치유 — Claude Code 트랜스크립트는 ~30일
+                        # 청소되는데 포인터는 영구라 resume이 hard-fail할 수 있다.
+                        # 출력 0의 기동 실패 + resume이 있었을 때만: 포인터 무효화
+                        # 후 새 세션으로 1회 재시도 (출력이 있었으면 도구가 이미
+                        # 실행됐을 수 있어 이중 실행 금지 — 재시도 안 함).
+                        if (
+                            not had_resume
+                            or getattr(e, "_st_produced", False)
+                            or self._pending_actions
+                        ):
+                            raise
+                        logger.warning(
+                            "resume 실패 — 세션 포인터 무효화 후 새 세션 재시도: %s", e
+                        )
+                        try:
+                            self._session_path(workspace, conversation).unlink(
+                                missing_ok=True
+                            )
+                        except OSError:
+                            pass
+                        produced = await self._run_turn(
+                            text, workspace, conversation, queue
+                        )
+                    del produced  # 반환값은 재시도 게이트용 — 이후 미사용
                     # 루프 후 마지막 flush
                     for ev in self._drain_actions():
                         queue.put_nowait(ev)
@@ -431,12 +515,17 @@ class ClaudeAgentAdapter:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
-    async def reset(self, workspace: str) -> None:
-        """해당 캔버스의 SDK 세션만 초기화 — 다음 send에서 새 세션 시작."""
+    async def reset(self, workspace: str, conversation: str | None = None) -> None:
+        """해당 대화의 SDK 세션만 초기화 — 다음 send에서 새 세션 시작.
+
+        conversation=None이면 파일 조작 없음 (manager가 대화 단위로만 호출).
+        """
         # 심층 방어 — session.reset이 선검증하므로 실경로 도달 불가 (위반 시 ValueError 전파)
         validate_workspace(workspace)
-        try:
-            self._session_path(workspace).unlink(missing_ok=True)
-        except OSError:
-            pass
+        if conversation is not None:
+            self._validate_conversation(conversation)
+            try:
+                self._session_path(workspace, conversation).unlink(missing_ok=True)
+            except OSError:
+                pass
         self._pending_actions.clear()

@@ -31,6 +31,8 @@ export interface ChatEvent {
   message?: string;
   /** 서버 echo — 이 이벤트가 속한 캔버스 스레드 */
   workspace?: string;
+  /** 서버 echo — 이 이벤트가 속한 대화 (클라가 context로 보낸 값) */
+  conversation?: string;
 }
 
 export interface ChatLogEntry {
@@ -38,6 +40,22 @@ export interface ChatLogEntry {
   role: "user" | "assistant";
   text: string;
   actions?: ChatAction[];
+}
+
+/** 대화 메타 — 목록 드롭다운 표시용 (.scratch/ai-panel-conversations/01) */
+export interface ConversationMeta {
+  id: string;
+  title: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  message_count: number;
+  /** SDK resume 세션ID — 이 대화를 이어가는 키 (표시는 투명성용) */
+  session_id: string | null;
+}
+
+export interface ConversationList {
+  active: string | null;
+  conversations: ConversationMeta[];
 }
 
 /** WS payload → ChatEvent. 알 수 없는 페이로드는 error 이벤트로 강등(패널이 죽지 않게). */
@@ -69,27 +87,82 @@ export function parseChatEvent(raw: unknown): ChatEvent {
   return parsed as ChatEvent;
 }
 
-/** 이벤트가 주어진 스레드(캔버스 키)의 것인지 — 태그 없으면 현재 스레드로 간주. */
-export function eventTargetsThread(event: ChatEvent, threadKey: string): boolean {
-  return (event.workspace ?? threadKey) === threadKey;
+/** 이벤트가 주어진 스레드(캔버스 키 + 대화)의 것인지 — 태그 없으면 현재 것으로 간주. */
+export function eventTargetsThread(
+  event: ChatEvent,
+  threadKey: string,
+  conversationId?: string,
+): boolean {
+  if ((event.workspace ?? threadKey) !== threadKey) return false;
+  if (conversationId === undefined) return true;
+  return (event.conversation ?? conversationId) === conversationId;
 }
 
-export async function getChatHistory(workspace: string): Promise<ChatLogEntry[]> {
+export async function getChatHistory(
+  workspace: string,
+  conversationId?: string,
+): Promise<ChatLogEntry[]> {
+  const conv = conversationId
+    ? `&conversation_id=${encodeURIComponent(conversationId)}`
+    : "";
   const res = await fetch(
-    `${API_BASE}/chat/history?workspace=${encodeURIComponent(workspace)}`,
+    `${API_BASE}/chat/history?workspace=${encodeURIComponent(workspace)}${conv}`,
   );
   if (!res.ok) throw new Error(`getChatHistory 실패: HTTP ${res.status}`);
   return res.json();
 }
 
-export async function resetChat(workspace: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/chat/reset`, {
+// ── 대화 목록/생성/선택/삭제 (.scratch/ai-panel-conversations/01) ─────────────
+
+export async function listConversations(
+  workspace: string,
+): Promise<ConversationList> {
+  const res = await fetch(
+    `${API_BASE}/chat/conversations?workspace=${encodeURIComponent(workspace)}`,
+  );
+  if (!res.ok) throw new Error(`listConversations 실패: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function createConversation(
+  workspace: string,
+): Promise<ConversationMeta> {
+  const res = await fetch(`${API_BASE}/chat/conversations`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ workspace }),
   });
-  if (!res.ok) throw new Error(`resetChat 실패: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`createConversation 실패: HTTP ${res.status}`);
+  return res.json();
 }
+
+export async function selectConversation(
+  workspace: string,
+  conversationId: string,
+): Promise<ConversationMeta> {
+  const res = await fetch(`${API_BASE}/chat/conversations/select`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workspace, conversation_id: conversationId }),
+  });
+  if (!res.ok) throw new Error(`selectConversation 실패: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function deleteConversation(
+  workspace: string,
+  conversationId: string,
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/chat/conversations/${encodeURIComponent(conversationId)}` +
+      `?workspace=${encodeURIComponent(workspace)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) throw new Error(`deleteConversation 실패: HTTP ${res.status}`);
+}
+
+// resetChat은 대화 다중화로 UI 경로가 소멸해 제거 — 서버 POST /chat/reset은
+// 하위호환으로 남아 있다 (활성 대화 아카이브 의미).
 
 /** 스냅샷 복원. 404이면 false, 성공이면 true. */
 export async function restoreSnapshot(
@@ -107,7 +180,7 @@ export async function restoreSnapshot(
 }
 
 export interface ChatSocket {
-  send(text: string, context: { workspace: string }): void;
+  send(text: string, context: { workspace: string; conversation?: string }): void;
   /** 진행 중 턴 즉시 중단 요청 — 서버가 cancelled 이벤트로 응답. */
   cancel(): void;
   /** 백오프 대기를 건너뛰고 즉시 재연결 시도 — 수동 [재연결] 버튼용. */
@@ -158,7 +231,7 @@ export function connectChat(
   connect();
 
   return {
-    send(text: string, context: { workspace: string }): void {
+    send(text: string, context: { workspace: string; conversation?: string }): void {
       if (ws !== null && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ text, context }));
       }

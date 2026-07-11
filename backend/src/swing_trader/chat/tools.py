@@ -19,9 +19,9 @@ from pathlib import Path
 from ..nodes import Pipeline, PipelineSpec
 from ..nodes.registry import list_nodes
 from ..run_history import RunHistory
-from ..workspaces import WorkspaceStore
+from ..workspaces import WorkspaceMeta, WorkspaceStore
 from .snapshots import WorkspaceSnapshotStore
-from .wskey import ALLOWED_NAMESPACES, NAME_PATTERN, validate_workspace
+from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
 
 TOOL_NAMES = (
     "read_node_catalog",
@@ -75,9 +75,16 @@ class ChatToolService:
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
+        # draft 캔버스 = 서버 미러 단일 슬롯 ("draft","draft") —
+        # AI가 사용자의 미저장 캔버스를 읽고 수정하는 통로 (이슈 02)
+        if namespace == DRAFT:
+            if name != DRAFT:
+                raise ValueError("draft 캔버스는 name='draft' 단일 슬롯이다")
+            return
         if namespace not in ALLOWED_NAMESPACES:
             raise ValueError(
-                f"허용되지 않은 namespace {namespace!r} — {sorted(ALLOWED_NAMESPACES)}만 가능"
+                f"허용되지 않은 namespace {namespace!r} — "
+                f"{sorted(ALLOWED_NAMESPACES)} 또는 draft만 가능"
             )
         if not NAME_PATTERN.fullmatch(name):
             raise ValueError(f"이름 {name!r}은 [a-zA-Z0-9_-]+ 형식이어야 한다")
@@ -89,10 +96,13 @@ class ChatToolService:
         return list_nodes()
 
     def list_workspaces(self) -> list[dict]:
-        """허용 namespace 전체의 워크스페이스 메타 목록."""
+        """허용 namespace 전체 + draft 미러의 워크스페이스 메타 목록."""
         out: list[dict] = []
         for ns in sorted(ALLOWED_NAMESPACES):
             out.extend(m.model_dump(mode="json") for m in self._workspaces.list(ns))
+        draft = self._workspaces.get(DRAFT, DRAFT)
+        if draft is not None:
+            out.append(WorkspaceMeta.from_workspace(draft).model_dump(mode="json"))
         return out
 
     def read_workspace(self, namespace: str, name: str) -> dict:

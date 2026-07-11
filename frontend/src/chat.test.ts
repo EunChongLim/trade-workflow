@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { connectChat, eventTargetsThread, parseChatEvent } from "./chat";
+import {
+  connectChat,
+  createConversation,
+  deleteConversation,
+  eventTargetsThread,
+  getChatHistory,
+  listConversations,
+  parseChatEvent,
+  selectConversation,
+} from "./chat";
 
 /** 자동 재연결 검증용 fake — 연결/끊김을 테스트가 수동 트리거한다. */
 class FakeWebSocket {
@@ -190,5 +199,95 @@ describe("eventTargetsThread", () => {
   });
   it("workspace 태그 없는 이벤트(구버전·로컬)는 현재 스레드로 간주", () => {
     expect(eventTargetsThread({ type: "error", message: "x" }, "user/a")).toBe(true);
+  });
+
+  // ── 대화 다중화: conversation 이중 매칭 ──
+  it("conversation까지 일치해야 true (둘 다 제공 시)", () => {
+    expect(
+      eventTargetsThread(
+        { type: "done", workspace: "draft", conversation: "c1" }, "draft", "c1"),
+    ).toBe(true);
+    expect(
+      eventTargetsThread(
+        { type: "done", workspace: "draft", conversation: "c2" }, "draft", "c1"),
+    ).toBe(false);
+  });
+  it("이벤트에 conversation 태그가 없으면 현재 대화로 간주", () => {
+    expect(
+      eventTargetsThread({ type: "done", workspace: "draft" }, "draft", "c1"),
+    ).toBe(true);
+  });
+});
+
+describe("대화 다중화 REST 클라이언트 (.scratch/ai-panel-conversations/01)", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ active: null, conversations: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("listConversations — GET /api/chat/conversations?workspace=", async () => {
+    await listConversations("user/a");
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/conversations?workspace=user%2Fa");
+  });
+
+  it("createConversation — POST /api/chat/conversations", async () => {
+    await createConversation("draft");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/conversations");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ workspace: "draft" });
+  });
+
+  it("selectConversation — POST /api/chat/conversations/select", async () => {
+    await selectConversation("draft", "c123");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/conversations/select");
+    expect(JSON.parse(init.body)).toEqual({ workspace: "draft", conversation_id: "c123" });
+  });
+
+  it("deleteConversation — DELETE /api/chat/conversations/{id}?workspace=", async () => {
+    await deleteConversation("draft", "c123");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/conversations/c123?workspace=draft");
+    expect(init.method).toBe("DELETE");
+  });
+
+  it("getChatHistory — conversation_id 옵션 전달", async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => [] });
+    await getChatHistory("draft", "c123");
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/history?workspace=draft&conversation_id=c123");
+  });
+});
+
+describe("send의 conversation 컨텍스트", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("conversation을 context에 포함해 보낸다", () => {
+    const sock = connectChat(() => {});
+    FakeWebSocket.instances[0].simulateOpen();
+    sock.send("안녕", { workspace: "draft", conversation: "c9" });
+    expect(JSON.parse(FakeWebSocket.instances[0].sent[0])).toEqual({
+      text: "안녕",
+      context: { workspace: "draft", conversation: "c9" },
+    });
   });
 });

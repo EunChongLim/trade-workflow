@@ -41,19 +41,19 @@ def adapter(tmp_path, svc):
 
 def test_build_options_tools_empty(adapter):
     """tools=[] — 내장 Bash/Read/Write/Edit 전면 비활성."""
-    opts = adapter._build_options("draft")
+    opts = adapter._build_options("draft", "c1")
     assert opts.tools == [], f"내장 도구가 비활성화되지 않음: {opts.tools}"
 
 
 def test_build_options_strict_mcp_config(adapter):
     """strict_mcp_config=True — 글로벌 MCP 서버 세션 로드 차단."""
-    opts = adapter._build_options("draft")
+    opts = adapter._build_options("draft", "c1")
     assert opts.strict_mcp_config is True
 
 
 def test_build_options_allowed_tools_exactly_six_mcp(adapter):
     """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 6개."""
-    opts = adapter._build_options("draft")
+    opts = adapter._build_options("draft", "c1")
     expected = {f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES}
     assert set(opts.allowed_tools) == expected
     assert len(opts.allowed_tools) == 6
@@ -73,14 +73,14 @@ def test_anthropic_api_key_removed_from_environ(tmp_path, svc, monkeypatch):
 def test_build_options_model_defaults_when_unset(tmp_path, svc):
     """chat_model 미설정이면 DEFAULT_CHAT_MODEL 폴백."""
     adapter, _store = _mk_adapter(tmp_path, svc)
-    assert adapter._build_options("draft").model == DEFAULT_CHAT_MODEL
+    assert adapter._build_options("draft", "c1").model == DEFAULT_CHAT_MODEL
 
 
 def test_model_is_read_per_turn_from_settings(tmp_path, svc):
     adapter, store = _mk_adapter(tmp_path, svc, chat_model="claude-sonnet-4-6")
-    assert adapter._build_options("draft").model == "claude-sonnet-4-6"
+    assert adapter._build_options("draft", "c1").model == "claude-sonnet-4-6"
     store.set("chat_model", "claude-haiku-4-5-20251001")  # 핫 변경
-    assert adapter._build_options("draft").model == "claude-haiku-4-5-20251001"
+    assert adapter._build_options("draft", "c1").model == "claude-haiku-4-5-20251001"
 
 
 def test_turn_timeout_is_read_from_settings(tmp_path, svc):
@@ -100,35 +100,39 @@ def test_turn_timeout_falls_back_on_corrupt_setting(tmp_path, svc):
 
 
 def test_build_options_system_prompt_not_empty(adapter):
-    opts = adapter._build_options("draft")
+    opts = adapter._build_options("draft", "c1")
     assert opts.system_prompt and len(opts.system_prompt) > 20
 
 
-# ── resume: 캔버스 키별 세션 파일 ───────────────────────────────────────────
+# ── resume: 대화별 세션 파일 (.scratch/ai-panel-conversations/01) ───────────
 
 def test_build_options_resume_none_when_no_file(adapter):
     """session_id 파일 없으면 resume=None → 새 세션."""
-    opts = adapter._build_options("draft")
+    opts = adapter._build_options("draft", "c1")
     assert opts.resume is None
 
 
-def test_session_files_are_per_workspace(tmp_path, svc):
+def test_session_files_are_per_conversation(tmp_path, svc):
+    """같은 캔버스라도 대화가 다르면 세션이 갈린다 — 대화 선택 = 그 세션으로 resume."""
     adapter, _store = _mk_adapter(tmp_path, svc)
-    adapter._save_session_id("user/a", "sid-a")
-    adapter._save_session_id("draft", "sid-d")
-    assert adapter._load_session_id("user/a") == "sid-a"
-    assert adapter._load_session_id("draft") == "sid-d"
-    assert adapter._load_session_id("user/none") is None
-    assert adapter._build_options("user/a").resume == "sid-a"
+    adapter._save_session_id("user/a", "c1", "sid-a1")
+    adapter._save_session_id("user/a", "c2", "sid-a2")
+    adapter._save_session_id("draft", "c1", "sid-d")
+    assert adapter._load_session_id("user/a", "c1") == "sid-a1"
+    assert adapter._load_session_id("user/a", "c2") == "sid-a2"
+    assert adapter._load_session_id("draft", "c1") == "sid-d"
+    assert adapter._load_session_id("user/none", "c1") is None
+    assert adapter._build_options("user/a", "c1").resume == "sid-a1"
+    assert adapter._build_options("user/a", "c2").resume == "sid-a2"
 
 
-def test_reset_clears_only_target_workspace_session(tmp_path, svc):
+def test_reset_clears_only_target_conversation_session(tmp_path, svc):
     adapter, _store = _mk_adapter(tmp_path, svc)
-    adapter._save_session_id("user/a", "sid-a")
-    adapter._save_session_id("user/b", "sid-b")
-    asyncio.run(adapter.reset("user/a"))
-    assert adapter._load_session_id("user/a") is None
-    assert adapter._load_session_id("user/b") == "sid-b"
+    adapter._save_session_id("user/a", "c1", "sid-a1")
+    adapter._save_session_id("user/a", "c2", "sid-a2")
+    asyncio.run(adapter.reset("user/a", "c1"))
+    assert adapter._load_session_id("user/a", "c1") is None
+    assert adapter._load_session_id("user/a", "c2") == "sid-a2"
 
 
 def test_legacy_global_session_file_removed_on_init(tmp_path, svc):
@@ -153,11 +157,11 @@ def test_send_sets_current_workspace_on_tools(tmp_path, svc, monkeypatch):
     monkeypatch.setattr(
         adapter,
         "_build_options",
-        lambda ws: (_ for _ in ()).throw(RuntimeError("stop")),
+        lambda ws, conv: (_ for _ in ()).throw(RuntimeError("stop")),
     )
 
     async def consume_one():
-        agen = adapter.send("hi", workspace="user/a")
+        agen = adapter.send("hi", workspace="user/a", conversation="c1")
         try:
             await asyncio.wait_for(agen.__anext__(), timeout=2)
         except Exception:
@@ -174,3 +178,79 @@ def test_send_sets_current_workspace_on_tools(tmp_path, svc, monkeypatch):
 def test_state_dir_is_absolute(adapter):
     """state_dir가 절대경로로 저장된다 (resume 세션 키가 cwd에 묶이지 않도록)."""
     assert adapter._state_dir.is_absolute()
+
+
+# ── 죽은 resume 자가 치유 (멀티에이전트 리뷰 확정 major) ────────────────────
+# Claude Code 세션 트랜스크립트는 ~30일 청소되는데 agent_session.json 포인터는
+# 영구 — 죽은 id로 resume하면 CLI가 hard-fail(exit 1)한다. 출력 0 상태의 기동
+# 실패면 포인터를 무효화하고 새 세션으로 1회 재시도해야 한다.
+
+class _FakeClientResumeDies:
+    """resume 설정 시 기동에서 죽고, resume=None이면 정상(빈 응답)인 fake SDK 클라."""
+
+    instances: list = []
+
+    def __init__(self, options=None):
+        type(self).instances.append(options)
+        self._options = options
+
+    async def __aenter__(self):
+        if self._options.resume is not None:
+            raise RuntimeError(
+                "Command failed with exit code 1: No conversation found "
+                f"with session ID: {self._options.resume}"
+            )
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def query(self, text):
+        pass
+
+    async def receive_response(self):
+        return
+        yield  # pragma: no cover — async generator 표식
+
+
+async def _drain_send(adapter, **kw):
+    agen = adapter.send("hi", **kw)
+    try:
+        return [e async for e in agen]
+    finally:
+        await agen.aclose()
+
+
+def test_dead_resume_pointer_self_heals(tmp_path, svc, monkeypatch):
+    """죽은 session_id → 포인터 무효화 + 새 세션 재시도 → 턴이 done으로 완료."""
+    from swing_trader.chat import agent as agent_mod
+
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    adapter._save_session_id("draft", "c1", "sid-dead")
+    _FakeClientResumeDies.instances = []
+    monkeypatch.setattr(agent_mod, "ClaudeSDKClient", _FakeClientResumeDies)
+
+    out = asyncio.run(_drain_send(adapter, workspace="draft", conversation="c1"))
+    assert out[-1].type == "done", f"자가 치유 실패: {[e.model_dump() for e in out]}"
+    # 1차(resume=sid-dead) + 2차(resume=None) 두 번 기동
+    resumes = [o.resume for o in _FakeClientResumeDies.instances]
+    assert resumes == ["sid-dead", None]
+    # 죽은 포인터는 제거됨 — 다음 턴은 처음부터 새 세션
+    assert adapter._load_session_id("draft", "c1") is None
+
+
+def test_no_retry_without_resume_pointer(tmp_path, svc, monkeypatch):
+    """resume 없이 죽는 기동 실패는 재시도 없이 error 이벤트 (이중 실행 방지)."""
+    from swing_trader.chat import agent as agent_mod
+
+    class _AlwaysDies(_FakeClientResumeDies):
+        instances: list = []
+
+        async def __aenter__(self):
+            raise RuntimeError("CLI 없음")
+
+    adapter, _store = _mk_adapter(tmp_path, svc)
+    monkeypatch.setattr(agent_mod, "ClaudeSDKClient", _AlwaysDies)
+    out = asyncio.run(_drain_send(adapter, workspace="draft", conversation="c1"))
+    assert out[-1].type == "error"
+    assert len(_AlwaysDies.instances) == 1  # 단 1회 기동

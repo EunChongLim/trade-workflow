@@ -12,13 +12,13 @@ class FakeAdapter:
         self.workspaces: list[str] = []
         self.reset_keys: list[str] = []
 
-    async def send(self, text: str, *, workspace: str):
+    async def send(self, text: str, *, workspace: str, conversation: str):
         self.received.append(text)
         self.workspaces.append(workspace)
         for ev in self._scripts.pop(0):
             yield ev
 
-    async def reset(self, workspace: str) -> None:
+    async def reset(self, workspace: str, conversation: str | None = None) -> None:
         self.reset_keys.append(workspace)
 
 
@@ -67,10 +67,10 @@ def test_action_events_are_logged_with_assistant_turn(tmp_path):
 
 def test_adapter_exception_yields_error_event(tmp_path):
     class Boom:
-        async def send(self, text, *, workspace):
+        async def send(self, text, *, workspace, conversation):
             raise RuntimeError("claude 죽음")
             yield  # pragma: no cover — async generator로 만들기 위한 표식
-        async def reset(self, workspace): ...
+        async def reset(self, workspace, conversation=None): ...
     mgr = ChatSessionManager(Boom(), log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("hi")))
     assert out[-1].type == "error" and "claude 죽음" in out[-1].message
@@ -82,7 +82,8 @@ def test_reset_archives_log_and_resets_adapter(tmp_path):
     asyncio.run(_drain(mgr.send("x")))
     asyncio.run(mgr.reset("draft"))
     assert adapter.reset_keys == ["draft"] and mgr.history("draft") == []
-    assert len(list((tmp_path / "draft" / "archive").glob("*.jsonl"))) == 1
+    # 대화 다중화 후 아카이브 단위 = 대화 디렉토리
+    assert len(list((tmp_path / "draft" / "archive").glob("*/messages.jsonl"))) == 1
 
 
 def test_abandoned_stream_releases_lock(tmp_path):
@@ -130,8 +131,8 @@ def test_history_skips_corrupt_lines(tmp_path):
     """손상된 JSONL 라인은 건너뛰고 정상 라인만 반환한다."""
     mgr = ChatSessionManager(FakeAdapter([_events("ok")]), log_dir=tmp_path)
     asyncio.run(_drain(mgr.send("hi")))
-    # 로그 파일에 손상 라인 삽입
-    log_path = tmp_path / "draft" / "messages.jsonl"
+    # 로그 파일에 손상 라인 삽입 (대화 다중화 후 경로: conversations/{cid}/)
+    [log_path] = (tmp_path / "draft" / "conversations").glob("*/messages.jsonl")
     good_lines = log_path.read_text(encoding="utf-8").strip().splitlines()
     corrupted = good_lines[:1] + ["INVALID_JSON{{{{"] + good_lines[1:]
     log_path.write_text("\n".join(corrupted) + "\n", encoding="utf-8")

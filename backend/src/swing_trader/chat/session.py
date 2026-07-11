@@ -1,8 +1,13 @@
-"""ChatSessionManager — 캔버스 키별 대화 스레드 + 전역 1턴 직렬화 (스펙 2026-06-12 §2).
+"""ChatSessionManager — 캔버스 키별 대화 목록 + 전역 1턴 직렬화.
 
-스레드별 로그: ``{log_dir}/{dir_key}/messages.jsonl``(append), 아카이브는
-``{log_dir}/{dir_key}/archive/``. 동시 턴은 전역 asyncio.Lock 1개 — 1인 도구.
-어댑터(AgentAdapter)는 주입 — 실 구현 agent.py, 테스트는 fake (ADR 0009 격리).
+캔버스 스레드 1개 고정(스펙 2026-06-12 §2)에서 **대화 다중화**로 확장
+(.scratch/ai-panel-conversations/01): 캔버스 키당 N개 대화, 각 대화는
+``{log_dir}/{dir_key}/conversations/{conv_id}/messages.jsonl``에 영속되고
+SDK resume 세션(agent_session.json)도 대화 단위로 갈린다(어댑터 소유).
+활성 대화 포인터는 ``{dir_key}/active.json``.
+
+동시 턴은 전역 asyncio.Lock 1개 — 1인 도구. 어댑터(AgentAdapter)는 주입 —
+실 구현 agent.py, 테스트는 fake (ADR 0009 격리).
 
 Lock 해제 보장: ``send``는 async generator — 소비자 ``aclose()`` 시 GeneratorExit
 경로에서도 try/finally로 lock 해제 (기존 설계 유지).
@@ -12,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import datetime, timezone
@@ -19,12 +25,24 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .events import ChatEvent
-from .wskey import DRAFT, dir_key, validate_workspace
+from .wskey import DRAFT, NAME_PATTERN, dir_key, validate_workspace
+
+_TITLE_MAX = 40
 
 
 class AgentAdapter(Protocol):
-    def send(self, text: str, *, workspace: str) -> AsyncIterator[ChatEvent]: ...
-    async def reset(self, workspace: str) -> None: ...
+    def send(
+        self, text: str, *, workspace: str, conversation: str
+    ) -> AsyncIterator[ChatEvent]: ...
+    async def reset(self, workspace: str, conversation: str | None = None) -> None: ...
+
+
+def _validate_conversation_id(conversation_id: str) -> None:
+    """클라이언트 입력 대화 id — NAME_PATTERN으로 path traversal 가드."""
+    if not NAME_PATTERN.fullmatch(conversation_id):
+        raise ValueError(
+            f"대화 id {conversation_id!r}는 [a-zA-Z0-9_-]+ 형식이어야 한다"
+        )
 
 
 class ChatSessionManager:
@@ -33,6 +51,9 @@ class ChatSessionManager:
         self._log_dir = Path(log_dir)
         self._lock = asyncio.Lock()
         self._migrate_legacy_root_log()
+        self._migrate_single_thread_layout()
+
+    # ── 마이그레이션 ─────────────────────────────────────────────────────────
 
     def _migrate_legacy_root_log(self) -> None:
         """1회 마이그레이션 — 캔버스 스코프 이전의 전역 로그를 아카이브로 이동.
@@ -50,25 +71,193 @@ class ChatSessionManager:
         except OSError:
             pass  # 이동 실패는 치명 아님 — 다음 기동에서 재시도
 
+    def _migrate_single_thread_layout(self) -> None:
+        """1회 마이그레이션 — 캔버스당 단일 스레드를 첫 대화로 승격.
+
+        ``{dir_key}/messages.jsonl``(+``agent_session.json``)을
+        ``conversations/{새id}/``로 이동하고 active로 지정 — 기존 대화·SDK
+        세션 연속성 보존. 전제: log_dir == state_dir (prod 배선 ``.cache/chat``
+        동일). 분리 배선이면 세션 포인터만 남고 대화 로그만 이동(비치명).
+        """
+        if not self._log_dir.exists():
+            return
+        for d in self._log_dir.iterdir():
+            if not d.is_dir() or d.name == "archive":
+                continue
+            legacy_log = d / "messages.jsonl"
+            if not legacy_log.exists():
+                continue
+            cid = self._new_conversation_id()
+            conv_dir = d / "conversations" / cid
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                legacy_log.rename(conv_dir / "messages.jsonl")
+                legacy_session = d / "agent_session.json"
+                if legacy_session.exists():
+                    legacy_session.rename(conv_dir / "agent_session.json")
+                (d / "active.json").write_text(
+                    json.dumps({"conversation_id": cid}), encoding="utf-8"
+                )
+            except OSError:
+                pass  # 잠긴 파일 등 — 다음 기동에서 재시도
+
+    # ── 경로 ─────────────────────────────────────────────────────────────────
+
     def _thread_dir(self, workspace: str) -> Path:
         return self._log_dir / dir_key(workspace)
 
-    def _log_path(self, workspace: str) -> Path:
-        return self._thread_dir(workspace) / "messages.jsonl"
+    def _conv_dir(self, workspace: str, conversation_id: str) -> Path:
+        return self._thread_dir(workspace) / "conversations" / conversation_id
+
+    def _log_path(self, workspace: str, conversation_id: str) -> Path:
+        return self._conv_dir(workspace, conversation_id) / "messages.jsonl"
+
+    def _active_path(self, workspace: str) -> Path:
+        return self._thread_dir(workspace) / "active.json"
+
+    @staticmethod
+    def _new_conversation_id() -> str:
+        return "c" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+
+    # ── 대화 CRUD ────────────────────────────────────────────────────────────
+
+    def active_conversation(self, workspace: str) -> str | None:
+        """활성 대화 id — 포인터가 가리키는 대화 디렉토리가 실존할 때만."""
+        validate_workspace(workspace)
+        try:
+            data = json.loads(
+                self._active_path(workspace).read_text(encoding="utf-8")
+            )
+            cid = data.get("conversation_id")
+        except (FileNotFoundError, ValueError, OSError):
+            return None
+        if not isinstance(cid, str) or not NAME_PATTERN.fullmatch(cid):
+            return None
+        return cid if self._conv_dir(workspace, cid).exists() else None
+
+    def _set_active(self, workspace: str, conversation_id: str | None) -> None:
+        path = self._active_path(workspace)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if conversation_id is None:
+            path.unlink(missing_ok=True)
+            return
+        path.write_text(
+            json.dumps({"conversation_id": conversation_id}), encoding="utf-8"
+        )
+
+    def create_conversation(self, workspace: str) -> dict:
+        """새 대화 생성 + active 지정 — [새 대화] 액션의 실체."""
+        validate_workspace(workspace)
+        cid = self._new_conversation_id()
+        self._conv_dir(workspace, cid).mkdir(parents=True, exist_ok=True)
+        self._set_active(workspace, cid)
+        return self._conversation_meta(workspace, cid)
+
+    def select_conversation(self, workspace: str, conversation_id: str) -> dict:
+        """이전 대화를 active로 — 다음 send가 그 대화의 세션으로 resume된다."""
+        validate_workspace(workspace)
+        _validate_conversation_id(conversation_id)
+        if not self._conv_dir(workspace, conversation_id).exists():
+            raise ValueError(f"대화 {conversation_id!r}를 찾을 수 없다")
+        self._set_active(workspace, conversation_id)
+        return self._conversation_meta(workspace, conversation_id)
+
+    async def delete_conversation(self, workspace: str, conversation_id: str) -> None:
+        """대화를 archive/로 이동 — active였다면 포인터 해제. 어댑터 세션도 정리.
+
+        순서 계약(리뷰 확정 결함 수리): **move가 먼저** — 이동 실패(Windows 파일
+        잠금 등 OSError)는 그대로 전파하되 세션·포인터·목록 상태를 불변으로 남긴다
+        (어댑터 reset이 선행하면 실패 시 resume 컨텍스트만 조용히 소실).
+        active 판정도 move 전에 — 이동 후 존재 검사로는 항상 불발(스테일 포인터 잔존).
+        """
+        validate_workspace(workspace)
+        _validate_conversation_id(conversation_id)
+        conv_dir = self._conv_dir(workspace, conversation_id)
+        if not conv_dir.exists():
+            raise ValueError(f"대화 {conversation_id!r}를 찾을 수 없다")
+        async with self._lock:
+            was_active = self.active_conversation(workspace) == conversation_id
+            archive = self._thread_dir(workspace) / "archive"
+            archive.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+            shutil.move(str(conv_dir), str(archive / f"{conversation_id}-{ts}"))
+            # move 성공 후에만 — 세션 파일은 conv_dir와 함께 이동됐으므로
+            # (prod: log_dir == state_dir) unlink는 missing_ok no-op, 분리 배선 정리용.
+            await self._adapter.reset(workspace, conversation_id)
+            if was_active:
+                self._set_active(workspace, None)
+
+    def list_conversations(self, workspace: str) -> dict:
+        """대화 목록 (updated_at desc) + 활성 포인터."""
+        validate_workspace(workspace)
+        root = self._thread_dir(workspace) / "conversations"
+        metas: list[dict] = []
+        if root.exists():
+            for d in root.iterdir():
+                if d.is_dir() and NAME_PATTERN.fullmatch(d.name):
+                    metas.append(self._conversation_meta(workspace, d.name))
+        metas.sort(key=lambda m: (m["updated_at"] or "", m["id"]), reverse=True)
+        return {"active": self.active_conversation(workspace), "conversations": metas}
+
+    def _conversation_meta(self, workspace: str, conversation_id: str) -> dict:
+        entries = self._read_log(workspace, conversation_id)
+        title = next(
+            (e["text"] for e in entries if e.get("role") == "user" and e.get("text")),
+            None,
+        )
+        session_id: str | None = None
+        try:
+            session_raw = json.loads(
+                (self._conv_dir(workspace, conversation_id) / "agent_session.json")
+                .read_text(encoding="utf-8")
+            )
+            session_id = session_raw.get("session_id")
+        except (FileNotFoundError, ValueError, OSError):
+            pass  # 어댑터 소유 파일 — 없거나 분리 배선이면 표시 생략 (best-effort)
+        return {
+            "id": conversation_id,
+            "title": (title[:_TITLE_MAX] if title else None),
+            "created_at": entries[0]["at"] if entries else None,
+            "updated_at": entries[-1]["at"] if entries else None,
+            "message_count": len(entries),
+            "session_id": session_id,
+        }
+
+    # ── 턴 ───────────────────────────────────────────────────────────────────
 
     async def send(
         self, text: str, context: dict[str, Any] | None = None
     ) -> AsyncIterator[ChatEvent]:
         workspace = (context or {}).get("workspace") or DRAFT
+        requested = (context or {}).get("conversation")
         try:
             validate_workspace(workspace)
+            if requested is not None:
+                _validate_conversation_id(requested)
         except ValueError as e:
             yield ChatEvent(type="error", message=str(e))
             return
         # lock 명시적 획득 — aclose() 시 finally로 보장 해제
         await self._lock.acquire()
         try:
-            self._append(workspace, {"role": "user", "text": text})
+            # 대화 해석 — 명시 id는 실존 필수(오래된 클라 참조 방지), 생략은 active
+            # 또는 자동 생성. 보낸 대화가 active로 승격 (사용자 의도 추종).
+            if requested is not None:
+                if not self._conv_dir(workspace, requested).exists():
+                    yield ChatEvent(
+                        type="error", message=f"대화 {requested!r}를 찾을 수 없다"
+                    )
+                    return
+                conversation = requested
+            else:
+                conversation = self.active_conversation(workspace)
+                if conversation is None:
+                    conversation = self._new_conversation_id()
+                    self._conv_dir(workspace, conversation).mkdir(
+                        parents=True, exist_ok=True
+                    )
+            self._set_active(workspace, conversation)
+            self._append(workspace, conversation, {"role": "user", "text": text})
             prompt = f"[현재 캔버스: {workspace}]\n{text}"
             collected_text: list[str] = []
             actions: list[dict] = []
@@ -76,7 +265,9 @@ class ChatSessionManager:
                 # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
                 # (소비자 cancel이 첫 스텝 전 도달)에서도 GC에 안 매달린다
                 async with aclosing(
-                    self._adapter.send(prompt, workspace=workspace)
+                    self._adapter.send(
+                        prompt, workspace=workspace, conversation=conversation
+                    )
                 ) as stream:
                     async for ev in stream:
                         if ev.type == "assistant_text" and ev.text:
@@ -88,41 +279,66 @@ class ChatSessionManager:
                 yield ChatEvent(type="error", message=str(e))
             finally:
                 if collected_text or actions:
-                    self._append(workspace, {"role": "assistant",
-                                             "text": "\n".join(collected_text),
-                                             "actions": actions})
+                    self._append(workspace, conversation,
+                                 {"role": "assistant",
+                                  "text": "\n".join(collected_text),
+                                  "actions": actions})
         finally:
             self._lock.release()
 
-    def history(self, workspace: str, limit: int = 200) -> list[dict]:
+    # ── 조회·초기화 ──────────────────────────────────────────────────────────
+
+    def history(
+        self, workspace: str, limit: int = 200, conversation_id: str | None = None
+    ) -> list[dict]:
         validate_workspace(workspace)
-        path = self._log_path(workspace)
+        if conversation_id is not None:
+            _validate_conversation_id(conversation_id)
+        cid = conversation_id or self.active_conversation(workspace)
+        if cid is None:
+            return []
+        return self._read_log(workspace, cid)[-limit:]
+
+    async def reset(self, workspace: str) -> None:
+        """활성 대화만 archive + 어댑터 세션 초기화. 진행 중 턴 완료 대기.
+
+        (대화 다중화 후 의미: [새 대화]와 달리 현 대화를 목록에서도 치운다)
+        """
+        validate_workspace(workspace)
+        async with self._lock:
+            cid = self.active_conversation(workspace)
+            if cid is None:
+                return
+            conv_dir = self._conv_dir(workspace, cid)
+            archive = self._thread_dir(workspace) / "archive"
+            archive.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+            moved = True
+            try:
+                shutil.move(str(conv_dir), str(archive / f"{cid}-{ts}"))
+            except OSError:
+                moved = False  # 이동 실패 비치명 — 포인터만 해제해도 다음 send는 새 대화
+            if moved:
+                # move 성공 후에만 세션 정리 — 실패 시 대화가 목록에 남으므로
+                # resume 컨텍스트를 보존한다 (재선택하면 이어짐, 리뷰 확정 수리)
+                await self._adapter.reset(workspace, cid)
+            self._set_active(workspace, None)
+
+    def _read_log(self, workspace: str, conversation_id: str) -> list[dict]:
+        path = self._log_path(workspace, conversation_id)
         if not path.exists():
             return []
-        lines = path.read_text(encoding="utf-8").splitlines()
         result = []
-        for line in lines[-limit:]:
+        for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 result.append(json.loads(line))
             except ValueError:
-                pass  # 손상 라인은 store.py _read 관용 패턴으로 skip (JSONDecodeError ⊂ ValueError)
+                pass  # 손상 라인은 store.py _read 관용 패턴으로 skip
         return result
 
-    async def reset(self, workspace: str) -> None:
-        """해당 캔버스 스레드만 아카이브 + 어댑터 세션 초기화. 진행 중 턴 완료 대기."""
-        validate_workspace(workspace)
-        async with self._lock:
-            await self._adapter.reset(workspace)
-            path = self._log_path(workspace)
-            if path.exists():
-                archive = self._thread_dir(workspace) / "archive"
-                archive.mkdir(parents=True, exist_ok=True)
-                ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-                path.rename(archive / f"messages-{ts}.jsonl")
-
-    def _append(self, workspace: str, entry: dict) -> None:
-        d = self._thread_dir(workspace)
+    def _append(self, workspace: str, conversation_id: str, entry: dict) -> None:
+        d = self._conv_dir(workspace, conversation_id)
         d.mkdir(parents=True, exist_ok=True)
         entry = {"at": datetime.now(timezone.utc).isoformat(), **entry}
-        with self._log_path(workspace).open("a", encoding="utf-8") as f:
+        with self._log_path(workspace, conversation_id).open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

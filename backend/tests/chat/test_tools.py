@@ -66,6 +66,33 @@ def test_write_workspace_rejects_bad_namespace_or_name(svc):
         svc.write_workspace("user", "bad name!", _valid_spec_dict(svc))
 
 
+# ── draft 미러: AI가 draft 캔버스를 읽고 쓴다 (.scratch/ai-panel-conversations/02) ──
+
+def test_read_and_write_draft_workspace(svc):
+    out = svc.write_workspace("draft", "draft", _valid_spec_dict(svc))
+    assert out["created"] is True and out["namespace"] == "draft"
+    ws = svc.read_workspace("draft", "draft")
+    assert ws["spec"]["nodes"][0]["id"] == "s1"
+    assert any(m["namespace"] == "draft" for m in svc.list_workspaces())
+    assert svc._test_actions[-1]["kind"] == "workspace_written"
+
+
+def test_write_draft_overwrite_snapshots_first(svc):
+    """AI의 draft 덮어쓰기도 되돌리기 대상 — 쓰기 전 스냅샷."""
+    svc.write_workspace("draft", "draft", _valid_spec_dict(svc))
+    out = svc.write_workspace("draft", "draft", _valid_spec_dict(svc))
+    assert out["created"] is False and out["snapshot_saved"] is True
+    assert svc._snapshots.count("draft", "draft") == 1
+
+
+def test_draft_namespace_requires_fixed_name(svc):
+    """draft는 단일 슬롯 — name은 'draft'만 (임의 이름으로 슬롯 증식 방지)."""
+    with pytest.raises(ValueError):
+        svc.read_workspace("draft", "other")
+    with pytest.raises(ValueError):
+        svc.write_workspace("draft", "other", _valid_spec_dict(svc))
+
+
 def test_tool_surface_is_exactly_six(svc):
     """가드 회귀(ADR 0010) — 도구 표면 = 정확히 6개. 새 public 속성/메서드가 생기면 깨진다.
 

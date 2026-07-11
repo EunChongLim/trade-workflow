@@ -34,6 +34,7 @@ import {
   pipelineSpecToCanvas,
 } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
+import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import type {
   DailyNodeCountsEntry,
@@ -186,6 +187,9 @@ export default function App() {
   const [currentWorkspace, setCurrentWorkspace] = useState<WorkspaceRef | null>(
     null,
   );
+  // AI가 현재 캔버스를 수정했을 때 표시하는 배지 — 일찍 선언
+  // (draft 미러 push 게이팅 useEffect가 참조).
+  const [aiModifiedBadge, setAiModifiedBadge] = useState(false);
   // 캔버스 키 — 런 기록·AI 대화·모니터 슬롯의 공통 식별자 (스펙 §0)
   const wsKey = currentWorkspace
     ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
@@ -285,6 +289,21 @@ export default function App() {
     if (currentWorkspace?.namespace === "claude") return;
     persistDraft({ nodes, edges });
   }, [nodes, edges, persistDraft, currentWorkspace]);
+
+  // draft 서버 미러 push — AI 패널이 현재 draft 구성을 읽는 통로 (이슈 02).
+  // draft 캔버스일 때만: 다른 워크스페이스 내용이 draft 미러를 오염시키지 않게.
+  // AI 수정 배지 표시 중엔 정지+대기분 폐기 — 캔버스의 pre-AI 상태가 미러의
+  // AI 수정본을 되덮는 last-write-wins 파괴 방지 (멀티에이전트 리뷰 확정 major).
+  // 배지 해제(새로고침=AI본 적용) 후 재개되므로 미러는 다시 캔버스를 추종한다.
+  const pushDraftMirror = useMemo(() => makeDebouncedDraftPush(400), []);
+  useEffect(() => {
+    if (currentWorkspace !== null) return;
+    if (aiModifiedBadge) {
+      pushDraftMirror.cancel();
+      return;
+    }
+    pushDraftMirror(buildPipelineSpec(nodes, edges));
+  }, [nodes, edges, pushDraftMirror, currentWorkspace, aiModifiedBadge]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node>[]) =>
@@ -583,8 +602,6 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
-  // AI가 현재 열린 워크스페이스를 수정했을 때 표시하는 배지
-  const [aiModifiedBadge, setAiModifiedBadge] = useState(false);
   const isReadOnly = currentWorkspace?.namespace === "claude";
 
   // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
@@ -754,18 +771,64 @@ export default function App() {
 
   // ── ChatPanel 콜백 ──────────────────────────────────────────────────────────
 
+  // 서버 draft 미러를 캔버스에 적용 — AI draft 수정 반영 경로 (이슈 02).
+  const applyDraftFromServer = useCallback(async () => {
+    try {
+      const mirror = await getDraft();
+      if (mirror === null) return; // 미러 없음 — 반영할 것 없음
+      const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
+        mirror.spec,
+        library,
+      );
+      setNodes(newNodes);
+      setEdges(newEdges);
+      setSelectedId(null);
+      setRunResult(null);
+      setNodeStatus({});
+      setNodeRows({});
+      setAiModifiedBadge(false);
+    } catch (e) {
+      setRunError(`draft 반영 실패: ${(e as Error).message}`);
+    }
+  }, [library]);
+
   // ChatPanel [열기] 행동 카드 → 워크스페이스 캔버스 로드.
-  // dirty confirm 포함 (handleLoadWorkspace 재사용).
+  // dirty confirm 포함 (handleLoadWorkspace 재사용). draft 카드는 draft 캔버스로
+  // 전환 후 서버 미러 적용.
   const handleChatOpenWorkspace = useCallback(
     (ns: string, name: string) => {
+      if (ns === "draft") {
+        if (running) {
+          window.alert(
+            "실행 중에는 캔버스를 전환할 수 없습니다. 먼저 중지해 주세요.",
+          );
+          return;
+        }
+        // 다른 워크스페이스를 보던 중이면 캔버스 교체 확인 (미저장 편집 보호)
+        if (currentWorkspace !== null && nodes.length > 0) {
+          const ok = window.confirm(
+            "AI가 수정한 draft를 캔버스에 반영할까요? 현재 캔버스 표시가 대체됩니다.",
+          );
+          if (!ok) return;
+        }
+        setCurrentWorkspace(null);
+        void applyDraftFromServer();
+        return;
+      }
       void handleLoadWorkspace({ namespace: ns as "user" | "claude", name });
     },
-    [handleLoadWorkspace],
+    [handleLoadWorkspace, running, currentWorkspace, nodes.length, applyDraftFromServer],
   );
 
   // ChatPanel workspace_written 이벤트 → 배지 세팅 or 토스트.
   const handleWorkspaceWritten = useCallback(
     (ns: string, name: string) => {
+      // draft 미러 쓰기 — draft 캔버스를 보는 중이면 배지, 아니면 채팅
+      // 액션 카드의 [열기]가 안내 채널 (토스트는 ns/name 전제라 생략).
+      if (ns === "draft") {
+        if (currentWorkspace === null) setAiModifiedBadge(true);
+        return;
+      }
       const namespace = ns as "user" | "claude";
       const isCurrent =
         currentWorkspace?.namespace === namespace &&
@@ -798,12 +861,22 @@ export default function App() {
     [currentWorkspace],
   );
 
-  // 배지 [새로고침] — 현재 워크스페이스 재로드 + 배지 해제.
+  // 배지 [새로고침] — 현재 캔버스 재로드 + 배지 해제 (draft면 서버 미러 적용).
+  // 실행 중 캔버스 교체 차단 — 진행 중 스트림이 노드 상태를 오염 (리뷰 확정).
   const handleAiBadgeRefresh = useCallback(() => {
-    if (!currentWorkspace) return;
+    if (running) {
+      window.alert(
+        "실행 중에는 캔버스를 갱신할 수 없습니다. 먼저 중지해 주세요.",
+      );
+      return;
+    }
+    if (!currentWorkspace) {
+      void applyDraftFromServer(); // 성공 시 배지 해제 포함
+      return;
+    }
     setAiModifiedBadge(false);
     void reloadCurrentWorkspaceSilently(currentWorkspace);
-  }, [currentWorkspace, reloadCurrentWorkspaceSilently]);
+  }, [running, currentWorkspace, reloadCurrentWorkspaceSilently, applyDraftFromServer]);
 
   // currentWorkspace 문자열 ("ns/name") — ChatPanel prop.
   // wsKey와 달리 드래프트를 undefined로 표현 (ChatPanel은 "캔버스 없음" 의미).

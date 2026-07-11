@@ -42,23 +42,49 @@
   text-overflow: ellipsis;
 }
 
-.resetButton {
+/* 대화 목록 바 — 목록 드롭다운 + 새대화/삭제 버튼 */
+.convBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #e5e5ea;
+  background: #fafafa;
+}
+
+.convSelect {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 4px 6px;
+  border: 1px solid #d1d1d6;
+  border-radius: 5px;
+  background: #fff;
+  color: #1a1a1a;
+}
+
+.convSelect:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.convButton {
   background: transparent;
   border: 1px solid #d1d1d6;
   border-radius: 5px;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
-  padding: 3px 7px;
+  padding: 4px 7px;
   cursor: pointer;
   color: #6e6e73;
 }
 
-.resetButton:hover:not(:disabled) {
+.convButton:hover:not(:disabled) {
   background: #f0f0f2;
   color: #1a1a1a;
 }
 
-.resetButton:disabled {
+.convButton:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
