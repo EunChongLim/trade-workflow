@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ApiCallError, getSettings, putSettings } from "./api";
+import { chatModelOptions } from "./chat-models";
 import styles from "./SettingsModal.module.css";
 
 export interface SettingsModalProps {
@@ -131,21 +132,25 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
           <h4 className={styles.sectionTitle}>AI 조수 모델</h4>
           <p className={styles.hint}>
-            채팅 패널에서 사용할 Claude 모델 ID입니다. 변경은 다음 턴부터 즉시 반영됩니다.
+            채팅 패널에서 사용할 Claude 모델입니다. 변경은 다음 턴부터 즉시 반영됩니다.
           </p>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="chat-model">
               AI 조수 모델
             </label>
-            <input
+            <select
               id="chat-model"
               className={styles.input}
-              type="text"
-              placeholder="claude-sonnet-4-6"
               value={chatModel}
               disabled={loading || saving}
               onChange={(e) => setChatModel(e.target.value)}
-            />
+            >
+              {chatModelOptions(chatModel).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="chat-turn-timeout">
