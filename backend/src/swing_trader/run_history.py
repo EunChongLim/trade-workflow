@@ -104,7 +104,14 @@ class RunHistory:
         spec: PipelineSpec,
         result: PipelineResult,
         workspace: str | None = None,
+        daily_node_counts: dict[str, list[dict[str, Any]]] | None = None,
     ) -> RunRecord:
+        """실행 결과를 기록한다.
+
+        ``daily_node_counts``: API 계층이 진행 이벤트에서 누적한 trade 노드별
+        일별 카운트 — 거래 0건 런은 trade 결과 행이 없어 행-lift가 유실되므로
+        그 폴백. 행에 실려 있으면(정상 런) 행-lift가 단일 진실로 우선한다.
+        """
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         summaries = []
         # 행마다 중복되는 무거운 컬럼만 strip — 정보 손실 없음 (top-level 보존)
@@ -130,7 +137,9 @@ class RunHistory:
                 "equity_curve": (rows[0].get("equity_curve") if rows else None) or [],
                 "capital_curve": (rows[0].get("capital_curve") if rows else None) or [],
                 "daily_node_counts": (
-                    (rows[0].get("daily_node_counts") if rows else None) or []
+                    ((rows[0].get("daily_node_counts") if rows else None) or [])
+                    or (daily_node_counts or {}).get(node_id)
+                    or []
                 ),
                 "trades": light,
             })

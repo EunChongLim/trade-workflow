@@ -25,3 +25,11 @@ Status: resolved — 게이트 그린, 라이브 수용 대기 (2026-07-11 루�
 - **과거 런 노드 카운트 empty state**: 기능 추가 이전 런은 "기록 없음" 안내 (오해 방지)
 
 ## Comments
+
+- 2026-07-11 라이브 수용 피드백: 라이브 모니터 OK / 이력 상세의 거래·노드 카운트 빈 화면.
+  JSONL 검사로 진단 — 거래 빈 것은 정상(해당 런 trade_count=0), **노드 카운트 빈 것은 버그**:
+  거래 0건 런은 trade 결과 행이 없어 행-lift(metrics·curve·daily counts)가 전부 유실
+  (`_build_trades_df`의 `not trades` 조기 반환). 수정: WS 핸들러가 node_progress 이벤트에서
+  일별 카운트를 누적해 `record(daily_node_counts=...)` 폴백으로 전달 — 행에 있으면 행이 우선.
+  POST 경로(진행 이벤트 없음)의 0건 런은 여전히 미커버(외부/개발용이라 수용).
+  메트릭 탭 0건 안내 문구 추가("funnel로 원인 확인").

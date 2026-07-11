@@ -103,6 +103,32 @@ def test_record_lifts_daily_node_counts_to_summary():
     assert "daily_node_counts" not in s["trades"][0]
 
 
+def test_record_daily_counts_override_covers_zero_trade_runs():
+    """거래 0건 런은 trade 결과 행이 없어 행-lift가 유실 — API 계층이 이벤트로
+    누적한 카운트를 override로 전달하면 그것을 쓴다 (라이브 버그 수정,
+    .scratch/history-monitor-merge/issues/02 Comments).
+    """
+    h = RunHistory(maxlen=2)
+    res = PipelineResult(
+        node_results={"src": [{"ticker": "005930"}], "bt": []},  # 거래 0건
+        terminal_node_ids=["bt"],
+    )
+    acc = {"bt": [{"date": "2024-01-05", "items": [{"node_id": "src", "count": 3}]}]}
+    h.record(_spec_with_trade(), res, daily_node_counts=acc)
+    s = h.latest(0).trade_summaries[0]
+    assert s["trade_count"] == 0
+    assert s["daily_node_counts"] == acc["bt"]
+
+
+def test_record_daily_counts_row_lift_wins_over_override():
+    """행에 카운트가 실려 있으면(정상 거래 런) 행-lift가 단일 진실 — override 무시."""
+    h = RunHistory(maxlen=2)
+    acc = {"bt": [{"date": "9999-01-01", "items": []}]}
+    h.record(_spec_with_trade(), _result(), daily_node_counts=acc)
+    s = h.latest(0).trade_summaries[0]
+    assert s["daily_node_counts"][0]["date"] == "2024-01-05"  # 행에서 lift
+
+
 def test_record_stores_spec_edges():
     """플로우 시각화용 — 스펙 스냅샷에 edges도 포함 (구 라인은 빈 리스트 관용).
 

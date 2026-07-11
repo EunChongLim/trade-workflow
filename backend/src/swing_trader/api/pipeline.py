@@ -177,6 +177,17 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
         # 워커 스레드에서 호출 — asyncio 큐로 thread-safe하게 전달
         loop.call_soon_threadsafe(event_queue.put_nowait, event)
 
+    # trade 노드별 일별 카운트 누적 — 거래 0건 런은 결과 행이 없어 행-lift가
+    # 유실되므로 record()의 폴백으로 전달 (워커 스레드 단일 접근이라 락 불요).
+    daily_counts_acc: dict[str, list[dict[str, Any]]] = {}
+
+    def emit_and_collect(event: dict[str, Any]) -> None:
+        if event.get("type") == "node_progress" and event.get("daily_node_counts"):
+            daily_counts_acc.setdefault(str(event.get("node_id")), []).extend(
+                event["daily_node_counts"]
+            )
+        emit(event)
+
     def run_in_thread() -> None:
         try:
             context = ExecutionContext(
@@ -190,12 +201,17 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
             )
             result = Pipeline(spec).run_with_progress(
                 context=context,
-                progress_callback=emit,
+                progress_callback=emit_and_collect,
                 cancel_event=cancel_event,
             )
             run_history = getattr(websocket.app.state, "run_history", None)
             if run_history is not None:
-                run_history.record(spec, result, workspace=run_workspace)
+                run_history.record(
+                    spec,
+                    result,
+                    workspace=run_workspace,
+                    daily_node_counts=daily_counts_acc or None,
+                )
             emit({"type": "done", "result": result.model_dump()})
         except PipelineCancelledError as e:
             emit({"type": "cancelled", "message": str(e)})

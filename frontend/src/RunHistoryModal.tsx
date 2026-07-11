@@ -261,7 +261,14 @@ export function RunHistoryModal({
 
             {detailTab === "metrics" &&
               (detailSummary ? (
-                <BacktestMetricsView rows={detailMetricsRows} />
+                detailTrades.length === 0 ? (
+                  <p className={styles.empty}>
+                    체결된 거래가 없는 런이라 성과 메트릭이 없습니다 — [노드
+                    카운트] 탭에서 발굴→타점 funnel로 원인을 확인해 보세요.
+                  </p>
+                ) : (
+                  <BacktestMetricsView rows={detailMetricsRows} />
+                )
               ) : (
                 <div className={styles.noTrade}>
                   <p>Trade 노드가 없는 런 — 노드별 통과 행 수:</p>
