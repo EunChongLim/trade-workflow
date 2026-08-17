@@ -1,6 +1,44 @@
 # 11 — 새로고침 후 엣지가 렌더되지 않음
 
-Status: ready-for-agent
+Status: resolved
+
+## 진단 결과 (2026-08-17)
+
+**원인은 앱이 아니라 관측 환경이었다.** `preview_start`가 여는 Browser pane 탭은
+`document.visibilityState === "hidden"`(비-compositing)이라 **rAF도
+ResizeObserver 콜백도 영원히 실행되지 않는다.** React Flow는 노드 크기·핸들
+좌표를 ResizeObserver로 DOM 실측해서 얻고(`updateNodeInternals`), 실측 전에는
+`getEdgePosition()`이 `null`을 반환해 `EdgeWrapper`가 `null`을 렌더한다.
+→ 노드는 보이는데 엣지만 0개.
+
+계측 근거:
+- store에 엣지는 **정상 2건**, `nodeLookup`의 `measured`는 전부 `{}`,
+  `nodesInitialized: false`, RF error008 로그도 없음(= 핸들 매칭 이전 단계에서 탈락).
+- 콘솔에서 `store.updateNodeInternals(...)`를 **동기로** 직접 호출하자
+  즉시 `measured: {152,56}` + `handleBounds` 채워지고 엣지 path 2개가 그려짐.
+- `document.hidden === true`, `requestAnimationFrame` 0회, ResizeObserver 콜백 0회 확인.
+- 렌더되는 브라우저(gstack headless, `visibilityState: "visible"`)에서는
+  **워크어라운드를 전부 제거한 뒤에도** 새로고침 후 엣지가 정상 렌더됨(19노드/19엣지).
+
+부수 확인: 기존 `updateNodeInternals` 워크어라운드는 애초에 이 증상을 고칠 수
+없었다 — `useUpdateNodeInternals`는 내부적으로 `requestAnimationFrame`으로
+지연 실행되는데, 문제 환경에서는 rAF 자체가 안 돈다.
+
+**교훈: 캔버스 라이브 검증은 compositing 되는 브라우저에서 할 것**
+(Browser pane이 표시되지 않은 상태의 스크린샷/DOM 카운트는 신뢰할 수 없다).
+
+## 조치
+
+`edges: []` 시드 + `setTimeout(0)` 복원 + `updateNodeInternals` 우회를 **전부 제거**했다
+(전제 "RF가 콜드 마운트 시 초기 엣지를 버린다"는 12.10.2에서 사실이 아님).
+드래프트는 이제 노드·엣지를 같은 읽기에서 한 번에 시드한다 → 첫 페인트부터 선이 있다.
+회귀 테스트: `frontend/src/App.draft-restore.test.tsx`.
+
+---
+
+원본 이슈 본문:
+
+Status(원본): ready-for-agent
 크기: S~M · 라운드 3 · 선행: 없음 · **이슈 02 검증 중 발견된 기존 결함(회귀 아님)**
 
 ## 문제
