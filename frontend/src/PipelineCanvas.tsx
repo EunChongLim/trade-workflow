@@ -5,12 +5,15 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type DragEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   ReactFlow,
   Background,
   Controls,
+  MiniMap,
   useReactFlow,
   useUpdateNodeInternals,
   type Connection,
@@ -25,6 +28,9 @@ import {
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
 import { nextNodeId } from "./canvas-utils";
 import { NODE_MIME } from "./LibraryPanel";
+import { categoryColor } from "./node-categories";
+import { NodeSearchPopover } from "./NodeSearchPopover";
+import styles from "./PipelineCanvas.module.css";
 import { defaultParamsFromSchema } from "./schema-utils";
 import type { NodeMeta, NodeRunStatus } from "./types";
 import { isConnectionAllowed } from "./validate";
@@ -46,6 +52,8 @@ export interface PipelineCanvasProps {
   /** ``claude/*`` 워크스페이스 로드 시 true — 편집 props 비활성 + opacity 0.85
    *  (ADR 0007 결정 4번, .scratch/claude-canvas-sync/issues/02 그릴 3). 실행은 허용. */
   readOnly?: boolean;
+  /** 실행 중 — 더블클릭 노드 추가 등 신규 편집 조작 비활성. */
+  running?: boolean;
 }
 
 export interface PipelineCanvasHandle {
@@ -68,10 +76,20 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       onConnect,
       onSelectionChange,
       readOnly = false,
+      running = false,
     },
     ref,
   ) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  // 실행 중·read-only에서는 신규 편집 조작(더블클릭 추가)을 전부 막는다.
+  const canEdit = !readOnly && !running;
+  // 더블클릭 노드 추가 팝오버 — 화면 좌표(팝오버 위치)와 flow 좌표(생성 위치).
+  const [addPopover, setAddPopover] = useState<{
+    screenX: number;
+    screenY: number;
+    flowX: number;
+    flowY: number;
+  } | null>(null);
   const reactFlow = useReactFlow();
   const { screenToFlowPosition } = reactFlow;
   const updateNodeInternals = useUpdateNodeInternals();
@@ -134,21 +152,12 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     [readOnly],
   );
 
-  const handleDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>) => {
-      if (readOnly) return;
-      event.preventDefault();
-      const nodeType = event.dataTransfer.getData(NODE_MIME);
-      if (!nodeType) return;
-      const meta = libraryByType.get(nodeType);
-      if (!meta) return;
-      const position = screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
+  // 드롭·더블클릭 팝오버 공통 — 주어진 flow 좌표에 노드를 만든다.
+  const addNodeAt = useCallback(
+    (meta: NodeMeta, position: { x: number; y: number }) => {
       onAddNode({
         // 복원된 캔버스의 기존 ID와 충돌하지 않도록 현재 그래프 기준으로 생성
-        id: nextNodeId(nodeType, nodes.map((n) => n.id)),
+        id: nextNodeId(meta.type, nodes.map((n) => n.id)),
         type: "swingNode",
         position,
         data: {
@@ -159,8 +168,47 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         },
       });
     },
-    [libraryByType, screenToFlowPosition, onAddNode, readOnly, nodes],
+    [onAddNode, nodes],
   );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (readOnly) return;
+      event.preventDefault();
+      const nodeType = event.dataTransfer.getData(NODE_MIME);
+      if (!nodeType) return;
+      const meta = libraryByType.get(nodeType);
+      if (!meta) return;
+      addNodeAt(
+        meta,
+        screenToFlowPosition({ x: event.clientX, y: event.clientY }),
+      );
+    },
+    [libraryByType, screenToFlowPosition, addNodeAt, readOnly],
+  );
+
+  // 빈 캔버스(pane) 더블클릭 → 그 자리에 검색 팝오버. 노드/엣지/패널 위
+  // 더블클릭은 무시한다 (target이 pane일 때만).
+  const handleDoubleClick = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!canEdit) return;
+      const target = event.target as HTMLElement;
+      if (!target.classList?.contains("react-flow__pane")) return;
+      const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      setAddPopover({
+        screenX: event.clientX,
+        screenY: event.clientY,
+        flowX: flow.x,
+        flowY: flow.y,
+      });
+    },
+    [canEdit, screenToFlowPosition],
+  );
+
+  // 실행 시작·read-only 전환 시 열려 있던 추가 팝오버는 닫는다.
+  useEffect(() => {
+    if (!canEdit) setAddPopover(null);
+  }, [canEdit]);
 
   const checkConnection = useCallback(
     (c: Connection | Edge) => isConnectionAllowed(c, nodes, edges),
@@ -203,6 +251,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       }}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
+      onDoubleClick={handleDoubleClick}
     >
       <ReactFlow
         nodes={nodesWithStatus}
@@ -220,13 +269,41 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         nodesConnectable={!readOnly}
         edgesReconnectable={!readOnly}
         connectionRadius={70}
+        // 편집 가능할 때 더블클릭은 '노드 추가'가 된다 — 기본 확대와 충돌하므로 끈다.
+        zoomOnDoubleClick={!canEdit}
         fitView
       >
         <Background />
         <Controls />
+        <MiniMap pannable zoomable nodeColor={miniMapNodeColor} />
       </ReactFlow>
+      {nodes.length === 0 && (
+        <div className={styles.emptyHint}>
+          <p className={styles.emptyHintLine}>
+            왼쪽 라이브러리에서 노드를 끌어다 놓거나, 캔버스를 더블클릭해 추가하세요.
+          </p>
+          <p className={styles.emptyHintLine}>단축키는 <kbd>?</kbd></p>
+        </div>
+      )}
+      {addPopover && (
+        <NodeSearchPopover
+          library={library}
+          screenX={addPopover.screenX}
+          screenY={addPopover.screenY}
+          onPick={(meta) => {
+            addNodeAt(meta, { x: addPopover.flowX, y: addPopover.flowY });
+            setAddPopover(null);
+          }}
+          onClose={() => setAddPopover(null)}
+        />
+      )}
     </div>
   );
   },
 );
+
+/** 미니맵 노드 색 — 캔버스 카테고리 색 재사용. */
+function miniMapNodeColor(node: Node): string {
+  return categoryColor((node.data as CanvasNodeData | undefined)?.category ?? "");
+}
 

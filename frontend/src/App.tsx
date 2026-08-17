@@ -1106,6 +1106,7 @@ export default function App() {
               onConnect={onConnect}
               onSelectionChange={setSelectedId}
               readOnly={isReadOnly}
+              running={running}
             />
           </ReactFlowProvider>
         )}

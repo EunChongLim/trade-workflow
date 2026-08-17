@@ -1,8 +1,9 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 
 import styles from "./LibraryPanel.module.css";
 import { getNodes } from "./api";
 import { CATEGORY_LABEL, CATEGORY_ORDER } from "./node-categories";
+import { groupNodesByCategory } from "./node-search";
 import { NodeInfoModal } from "./NodeInfoModal";
 import type { NodeMeta } from "./types";
 
@@ -12,6 +13,8 @@ export function LibraryPanel() {
   const [nodes, setNodes] = useState<NodeMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [infoNode, setInfoNode] = useState<NodeMeta | null>(null);
+  // 노드 43종(filter만 20종) — 검색 없이는 스크롤로만 찾아야 한다.
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     getNodes()
@@ -19,32 +22,53 @@ export function LibraryPanel() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
+  const groups = useMemo(
+    () => groupNodesByCategory(nodes, query, CATEGORY_ORDER),
+    [nodes, query],
+  );
+
   if (error) {
     return <p className={styles.error}>라이브러리 로드 실패: {error}</p>;
   }
 
-  const grouped = groupByCategory(nodes);
+  const searching = query.trim() !== "";
 
   return (
     <div>
-      {CATEGORY_ORDER.map((category) => {
-        const items = grouped.get(category) ?? [];
-        if (items.length === 0) return null;
-        return (
-          <section key={category} className={styles.section}>
-            <h3 className={styles.categoryTitle}>
-              {CATEGORY_LABEL[category] ?? category}
-            </h3>
-            {items.map((node) => (
-              <NodeCard
-                key={node.type}
-                node={node}
-                onOpenInfo={() => setInfoNode(node)}
-              />
-            ))}
-          </section>
-        );
-      })}
+      <div className={styles.searchBar}>
+        <input
+          type="search"
+          className={styles.searchInput}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
+          placeholder="노드 검색 — 이름·타입·설명"
+          aria-label="노드 검색"
+        />
+      </div>
+      {searching && groups.length === 0 && (
+        <p className={styles.noMatch}>검색 결과 없음 (Esc로 비우기)</p>
+      )}
+      {groups.map(({ category, items, total }) => (
+        <section key={category} className={styles.section}>
+          <h3 className={styles.categoryTitle}>
+            {CATEGORY_LABEL[category as keyof typeof CATEGORY_LABEL] ?? category}
+            {searching ? ` (${items.length}/${total})` : ""}
+          </h3>
+          {items.map((node) => (
+            <NodeCard
+              key={node.type}
+              node={node}
+              onOpenInfo={() => setInfoNode(node)}
+            />
+          ))}
+        </section>
+      ))}
       <NodeInfoModal node={infoNode} onClose={() => setInfoNode(null)} />
     </div>
   );
@@ -90,12 +114,3 @@ function NodeCard({
   );
 }
 
-function groupByCategory(nodes: NodeMeta[]): Map<string, NodeMeta[]> {
-  const out = new Map<string, NodeMeta[]>();
-  for (const node of nodes) {
-    const list = out.get(node.category) ?? [];
-    list.push(node);
-    out.set(node.category, list);
-  }
-  return out;
-}

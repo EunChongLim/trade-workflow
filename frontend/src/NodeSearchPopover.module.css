@@ -1,0 +1,90 @@
+/* 색·치수 값 모음 — 라운드 3에서 디자인 토큰으로 일괄 치환 예정.
+   커스텀 프로퍼티는 최상위 .popover에 선언되어 하위로 상속된다. */
+.popover {
+  --pop-bg: #ffffff;
+  --pop-border: #d1d1d6;
+  --pop-border-soft: #f0f0f2;
+  --pop-accent: #0a84ff;
+  --pop-accent-soft: rgba(10, 132, 255, 0.3);
+  --pop-text: #1a1a1a;
+  --pop-text-muted: #8e8e93;
+  --pop-hover-bg: #f0f6ff;
+  --pop-shadow: rgba(0, 0, 0, 0.18);
+  --pop-width: 280px;
+  --pop-list-max-height: 260px;
+
+  position: fixed;
+  z-index: 20;
+  width: var(--pop-width);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px var(--pop-shadow);
+  overflow: hidden;
+}
+
+.input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--pop-text);
+  border: none;
+  border-bottom: 1px solid var(--pop-border-soft);
+  outline: none;
+}
+
+.input:focus {
+  outline: 1px solid var(--pop-accent-soft);
+  border-color: var(--pop-accent);
+}
+
+.list {
+  max-height: var(--pop-list-max-height);
+  overflow-y: auto;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--pop-border-soft);
+  padding: 6px 10px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.item:hover {
+  background: var(--pop-hover-bg);
+}
+
+.itemName {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pop-text);
+}
+
+.itemCategory {
+  font-size: 10px;
+  color: var(--pop-text-muted);
+  align-self: center;
+}
+
+.itemType {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  color: var(--pop-text-muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.empty {
+  margin: 0;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--pop-text-muted);
+}
