@@ -329,10 +329,12 @@ class _SlotBook:
     출발한다(퍼센트 모델).
 
     - 청산된 포지션의 기여 = ``_net_return``(수수료·세금 반영) 확정값
-    - 보유 포지션의 기여 = 그날 종가(``_day_close``) MTM. 확정분과 같은 자로
-      재려고 여기에도 ``_net_return``을 쓴다 — 청산 순간 곡선이 비용만큼
-      점프하지 않고(연속), 미실현 평가가 낙관 쪽으로 기울지 않는다.
-      종가 결손(거래정지 등)은 ``_CapitalBook``과 같이 진입가로 폴백.
+    - 보유 포지션의 기여 = 그날 종가(``_day_close``)를 **"지금 팔면 얼마"**로
+      환산한 MTM. 확정분과 같은 자로 재려고 여기에도 ``_net_return``을 쓰고,
+      종가에 ``_sell_fill_price``(매도 슬리피지)까지 얹는다 — 셋 중 하나라도
+      빠지면 청산 순간 곡선이 그만큼 아래로 점프하고(불연속) 보유 내내
+      평가가 낙관 쪽으로 기운다. 종가 결손(거래정지 등)은 ``_CapitalBook``과
+      같이 진입가로 폴백.
 
     자본 레이어가 켜지면 현금계좌 MTM(``_CapitalBook.curve``)이 진실원본이라
     이 곡선은 만들지 않는다.
@@ -347,6 +349,7 @@ class _SlotBook:
     max_positions: int
     commission: float
     tax: float
+    slippage: float = 0.0
     realized: float = 0.0  # 청산 확정 기여 누적 (슬롯 분할 적용 전)
     peak: float = 1.0
     curve: list[dict[str, Any]] = field(default_factory=list)
@@ -361,8 +364,14 @@ class _SlotBook:
         for p in open_positions:
             close = _day_close(ds, p.ticker, d)
             price = close if close is not None else p.entry_price
+            # 미실현도 확정과 같은 자 — 종가를 매도 체결가로 환산한 뒤 비용 차감.
+            # (자본 basis의 ``_CapitalBook._equity``는 반대로 시장가 MTM을 쓴다.
+            #  거긴 실제 계좌 평가액이 진실이고 사이징·차단기의 입력이라 그렇다.)
             unrealized += _net_return(
-                p.entry_price, price, self.commission, self.tax
+                p.entry_price,
+                _sell_fill_price(price, self.slippage),
+                self.commission,
+                self.tax,
             )
         equity = 1.0 + (self.realized + unrealized) / self.max_positions
         self.peak = max(self.peak, equity)
@@ -448,6 +457,7 @@ class _BacktestEngine:
                 max_positions=params.max_positions,
                 commission=params.commission_pct,
                 tax=params.tax_pct,
+                slippage=params.slippage_pct,
             )
         )
         # 일별 보유 슬롯 비율 — exposure(가동률) 지표의 표본.

@@ -46,6 +46,14 @@ function card(container: HTMLElement, label: string) {
   };
 }
 
+/** 가정 배너의 `dt` 라벨에 대응하는 `dd` 본문을 읽는다. */
+function item(container: HTMLElement, label: string) {
+  const dts = [...container.querySelectorAll("dt")];
+  const i = dts.findIndex((dt) => dt.textContent === label);
+  if (i < 0) throw new Error(`항목 없음: ${label}`);
+  return container.querySelectorAll("dd")[i]?.textContent ?? "";
+}
+
 describe("BacktestMetricsView — 자산 소진 런의 비율 지표", () => {
   const depleted = {
     equity_depleted: true,
@@ -138,6 +146,21 @@ describe("BacktestMetricsView — 가정 고지 배너", () => {
     const summary = screen.getByText(/가정: 왕복 비용/);
     expect(summary.textContent).toContain("0.43%");
     expect(summary.textContent).toContain("익일 지정가 체결 (시가 대비 -2.00%)");
+  });
+
+  it("생존편향 항목은 코드로 확인된 것만 말한다 — 상장폐지 O, 거래정지 X", () => {
+    // .mst 마스터엔 거래정지 여부 필드가 없어 정지 종목은 유니버스에 그대로
+    // 남는다. 확인 안 된 항목을 고지에 붙이면 배너 전체의 신뢰가 깎인다.
+    const { container } = render(<BacktestMetricsView rows={[row()]} />);
+    expect(item(container, "생존편향")).toContain("상장폐지");
+    expect(item(container, "생존편향")).toContain("현재 상장 종목");
+    expect(item(container, "생존편향")).not.toContain("거래정지");
+  });
+
+  it("거래정지의 실제 영향은 체결 가정 항목이 맡는다", () => {
+    const { container } = render(<BacktestMetricsView rows={[row()]} />);
+    expect(item(container, "체결 가정")).toContain("거래정지");
+    expect(item(container, "체결 가정")).toContain("보유는 연장");
   });
 
   it("assumptions가 없는 구버전 기록엔 배너를 그리지 않는다", () => {

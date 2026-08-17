@@ -387,6 +387,97 @@ def test_account_breaker_pnl_uses_slipped_fill_price():
     assert float(row["pnl"]) == pytest.approx(expected)
 
 
+def _breaker_edge_run(**overrides):
+    """차단 경계 시나리오 — 종가 92는 진입가 100에선 통과, 102에선 차단.
+
+    차단선 ⇔ 종가 ≲ 진입가/1.1 (100/1.1=90.9 · 102/1.1=92.7). 매수 슬리피지
+    2%가 취득원가를 100→102로 올리면 같은 종가에서 차단이 앞당겨진다.
+    """
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=_BREAKER_BDAYS[1:],
+        opens=[100.0, 95.0, 92.0],
+        highs=[101.0, 96.0, 93.0],
+        lows=[99.0, 91.0, 91.0],
+        closes=[100.0, 92.0, 92.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=_BREAKER_BDAYS, names={"A": "에이"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 2): [{"ticker": "A"}]})
+    kwargs: dict = {
+        "mode": "백테스트",
+        "start_date": date(2025, 1, 2),
+        "end_date": date(2025, 1, 2),
+        "max_positions": 1,
+        "hold_days": 99,
+        "initial_capital": 1_000_000,
+        "account_stop_pct": 0.10,
+        "benchmark_ticker": None,
+    }
+    kwargs.update(overrides)
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+    return TradeNode(TradeParams(**kwargs)).run_meta(sub_runner, ctx)
+
+
+def test_buy_slippage_can_advance_account_block_via_cost_basis():
+    """취득원가가 오르면 같은 종가에서도 평가손실이 커져 차단이 앞당겨진다.
+
+    이건 버그가 아니라 s가 판정에 닿는 *유일하게 정당한* 경로다 — 그 진입이
+    실제로 더 비쌌으니 평가손실도 실제로 더 크다. 종가·계좌 평가 쪽으로는
+    새지 않는다는 것은 test_account_breaker_judgement_uses_raw_close...가
+    반대편에서 잡는다.
+    """
+    base = _breaker_edge_run().iloc[0]
+    slipped = _breaker_edge_run(slippage_pct=0.02).iloc[0]
+    assert base["exit_reason"] == "end_of_data"
+    assert base["exit_date"] == date(2025, 1, 7)
+    assert slipped["exit_reason"] == "account_block"
+    assert slipped["exit_date"] == date(2025, 1, 6)  # 하루 앞당겨짐
+    assert slipped["exit_price"] == pytest.approx(92.0 * (1.0 - 0.02))
+
+
+# ── 슬롯 자산곡선의 미실현분도 "지금 팔면 얼마" ──
+
+
+def test_slot_curve_unrealized_includes_sell_slippage():
+    """보유 중 평가도 매도 슬리피지까지 반영 — 확정분과 같은 자.
+
+    미실현에만 s가 빠지면 곡선이 보유 내내 낙관 쪽으로 기울고, 청산하는
+    순간 정확히 s만큼 아래로 점프한다(_SlotBook 설계가 막으려던 현상).
+    """
+    s = 0.002
+    curve = _time_exit_run(slippage_pct=s).iloc[0]["equity_curve"]
+    by_date = {p["date"]: p["equity"] for p in curve}
+    held = _net_return(
+        100.0 * (1.0 + s), 108.0 * (1.0 - s), 0.00015, 0.0020
+    )
+    assert by_date["2025-01-06"] == pytest.approx(1.0 + held)
+
+
+def test_slot_curve_has_no_slippage_jump_on_exit_day():
+    """청산일 곡선 = 그날 종가로 잰 미실현 값과 동일 (불연속 0).
+
+    s를 크게 잡아 구멍이 있으면 바로 드러나게 한다.
+    """
+    s = 0.01
+    curve = _time_exit_run(slippage_pct=s).iloc[0]["equity_curve"]
+    by_date = {p["date"]: p["equity"] for p in curve}
+    mtm_at_exit_close = _net_return(
+        100.0 * (1.0 + s), 112.0 * (1.0 - s), 0.00015, 0.0020
+    )
+    assert by_date["2025-01-07"] == pytest.approx(1.0 + mtm_at_exit_close)
+
+
+def test_slot_curve_unchanged_at_zero_slippage():
+    """s=0이면 곡선이 도입 전과 바이트 동일 (×1.0은 정확한 부동소수점 연산)."""
+    curve = _time_exit_run().iloc[0]["equity_curve"]
+    by_date = {p["date"]: p["equity"] for p in curve}
+    assert by_date["2025-01-06"] == 1.0 + _net_return(
+        100.0, 108.0, 0.00015, 0.0020
+    )
+
+
 def test_slippage_must_not_be_negative():
     with pytest.raises(ValueError):
         TradeParams(
