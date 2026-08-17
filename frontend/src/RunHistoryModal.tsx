@@ -3,6 +3,9 @@
  *  - 목록: 라이브 모니터(진행 중/마지막 스트림) 고정 카드 + 캔버스 키 이력
  *  - 라이브: 거래/노드 카운트 스트림 (기존 Trade Monitor — 상태 영속 무변경)
  *  - 과거 런: 메트릭 / 거래(전량) / 노드 카운트 / 플로우(스펙 스냅샷) 탭
+ *  - 비교: 목록에서 **정확히 2개**를 고르면 A/B 비교 화면
+ *    (.scratch/product-benchmark/issues/08 — 이 저장소의 모든 결론이 두 런의
+ *    대조였는데 나란히 볼 화면이 없었다. 상세 API를 두 번 부를 뿐 백엔드 무변경)
  *
  *  재실행 시 라이브 슬롯이 덮여도 런별 데이터는 이력에서 재열람된다.
  */
@@ -28,7 +31,12 @@ import {
 import { CanvasNode } from "./CanvasNode";
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
-import { flattenPartialTrades, tradeTableColumns } from "./run-detail";
+import {
+  flattenPartialTrades,
+  toggleCompareSelection,
+  tradeTableColumns,
+} from "./run-detail";
+import { RunCompareView } from "./RunCompareView";
 import styles from "./RunHistoryModal.module.css";
 import { SortableTh } from "./SortableTh";
 import { useTableSort } from "./table-sort";
@@ -85,6 +93,12 @@ export function RunHistoryModal({
   const [liveView, setLiveView] = useState(false);
   const [liveTab, setLiveTab] = useState<LiveTab>("trades");
   const [detailTab, setDetailTab] = useState<DetailTab>("metrics");
+  // 비교 — 선택은 목록의 상태(최대 2), compare는 조회 완료된 두 런 상세.
+  const [selected, setSelected] = useState<string[]>([]);
+  const [compare, setCompare] = useState<[RunRecordDetail, RunRecordDetail] | null>(
+    null,
+  );
+  const [comparing, setComparing] = useState(false);
 
   // WorkspaceMenu 관례 — setState는 fetch 완료 시점에만 (cancelled 가드).
   useEffect(() => {
@@ -97,6 +111,10 @@ export function RunHistoryModal({
         setError(null);
         setDetail(null); // 목록 새로고침 = 상세 열람 종료 (캔버스 전환 잔존 방지)
         setLiveView(false);
+        // 다른 캔버스의 런을 고른 채로 남으면 "무엇과 무엇을 비교 중인가"가
+        // 흐려진다 — 캔버스 스코프화 규약대로 선택도 함께 비운다.
+        setSelected([]);
+        setCompare(null);
       })
       .catch((e: Error) => {
         if (!cancelled) setError(e.message);
@@ -124,6 +142,18 @@ export function RunHistoryModal({
       })
       .catch((e: Error) => setError(e.message));
   }, []);
+
+  /** 선택한 2개 런의 상세를 **기존 상세 API를 두 번 불러** 가져온다.
+   *  (비교 전용 엔드포인트를 새로 만들 이유가 없다 — 이슈 08 C) */
+  const openCompare = useCallback(() => {
+    if (selected.length !== 2) return;
+    setError(null);
+    setComparing(true);
+    Promise.all([getRunRecord(selected[0]), getRunRecord(selected[1])])
+      .then(([a, b]) => setCompare([a, b]))
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setComparing(false));
+  }, [selected]);
 
   const liveFlattened = useMemo(
     () => flattenPartialTrades(partialTrades),
@@ -168,7 +198,10 @@ export function RunHistoryModal({
 
   return (
     <div className={styles.overlay} onClick={onClose}>
-      <div className={styles.panel} onClick={(e) => e.stopPropagation()}>
+      <div
+        className={`${styles.panel}${compare ? ` ${styles.panelWide}` : ""}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className={styles.header}>
           <h2 className={styles.title}>
             🕘 실행 이력 · 모니터 — <code>{workspaceKey}</code>
@@ -180,7 +213,23 @@ export function RunHistoryModal({
 
         {error && <p className={styles.error}>이력 로드 실패: {error}</p>}
 
-        {liveView ? (
+        {compare ? (
+          <div className={styles.detail}>
+            <div className={styles.detailBar}>
+              <button
+                type="button"
+                className={styles.back}
+                onClick={() => setCompare(null)}
+              >
+                ← 목록
+              </button>
+              <span className={styles.pastBadge}>
+                런 A/B 비교 · {fmtAt(compare[0].at)} vs {fmtAt(compare[1].at)}
+              </span>
+            </div>
+            <RunCompareView a={compare[0]} b={compare[1]} library={library} />
+          </div>
+        ) : liveView ? (
           <div className={styles.detail}>
             <div className={styles.detailBar}>
               <button
@@ -352,9 +401,25 @@ export function RunHistoryModal({
                 쌓입니다.
               </p>
             ) : (
+              <>
+              <div className={styles.compareBar}>
+                <button
+                  type="button"
+                  className={styles.compareButton}
+                  disabled={selected.length !== 2 || comparing}
+                  onClick={openCompare}
+                >
+                  {comparing ? "불러오는 중…" : `⚖ 비교 (${selected.length}/2)`}
+                </button>
+                <span className={styles.compareHint}>
+                  두 런을 골라 지표·자본곡선·진단·거래 종목·<strong>스펙 diff</strong>를
+                  나란히 봅니다. 3개째를 고르면 가장 먼저 고른 런이 풀립니다.
+                </span>
+              </div>
               <table className={styles.table}>
                 <thead>
                   <tr>
+                    <th title="비교할 런 2개를 고릅니다">비교</th>
                     <th title="이 캔버스에서 몇 번째 백테스트인가 — 같은 구간에서 시도를 거듭할수록 '좋은 결과'가 우연일 확률도 올라갑니다">
                       #
                     </th>
@@ -385,6 +450,21 @@ export function RunHistoryModal({
                       onClick={() => openDetail(it.run_id)}
                       title="클릭하면 이 런의 메트릭·거래·노드 카운트·플로우를 다시 봅니다"
                     >
+                      <td
+                        className={styles.checkCell}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(it.run_id)}
+                          onChange={() =>
+                            setSelected((prev) =>
+                              toggleCompareSelection(prev, it.run_id),
+                            )
+                          }
+                          aria-label={`${fmtAt(it.at)} 런을 비교 대상으로 선택`}
+                        />
+                      </td>
                       <td className={styles.experimentIndex}>
                         {it.experiment_index > 0 ? it.experiment_index : "—"}
                       </td>
@@ -427,6 +507,7 @@ export function RunHistoryModal({
                   ))}
                 </tbody>
               </table>
+              </>
             )}
           </>
         )}

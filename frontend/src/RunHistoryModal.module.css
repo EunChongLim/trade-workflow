@@ -234,3 +234,47 @@
 .noWarn {
   color: #a0a0a5;
 }
+
+/* 런 A/B 비교 진입 (.scratch/product-benchmark/issues/08 A)
+   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
+   accent #23366e · muted #6e6e73 · disabled #a0a0a5 · border #d5d5da */
+.compareBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.compareButton {
+  border: 1px solid #23366e;
+  background: #23366e;
+  color: #fff;
+  border-radius: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.compareButton:disabled {
+  background: #f2f2f4;
+  border-color: #d5d5da;
+  color: #a0a0a5;
+  cursor: default;
+}
+
+.compareHint {
+  font-size: 11px;
+  color: #6e6e73;
+}
+
+.checkCell {
+  width: 28px;
+  text-align: center;
+  cursor: default;
+}
+
+/* 비교 화면은 좌우 2단(진단·자본곡선)이라 목록 폭으로는 읽히지 않는다 */
+.panelWide {
+  width: min(1100px, 96vw);
+}

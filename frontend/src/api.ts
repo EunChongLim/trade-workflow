@@ -242,7 +242,14 @@ export interface RunRecordDetail {
   reference_time: string | null;
   node_row_counts: Record<string, number>;
   trade_summaries: Array<Record<string, unknown>>;
-  spec_nodes: Array<{ id: string; type: string; params: Record<string, unknown> }>;
+  /** `disabled`는 우회(이슈 07) 스냅샷 — 옛 기록엔 키 자체가 없다(=활성).
+   *  스펙 diff가 "활성 → 우회"를 읽는 근거 (이슈 08 B-5). */
+  spec_nodes: Array<{
+    id: string;
+    type: string;
+    params: Record<string, unknown>;
+    disabled?: boolean;
+  }>;
   /** 플로우 시각화용 — target_port 등 부가 필드가 있을 수 있음. */
   spec_edges: Array<{ source: string; target: string }>;
 }

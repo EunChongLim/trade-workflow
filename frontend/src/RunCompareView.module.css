@@ -1,0 +1,363 @@
+/* 런 A/B 비교 뷰 (.scratch/product-benchmark/issues/08 B).
+   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
+   색 값은 전부 이 블록에 모아 둔다 — 다음 라운드 토큰 스윕이 여기만 보면 되게.
+   등락 방향은 이 저장소 관례(StockDetailCardView·DiagnosticsView): 양수 빨강 / 음수 파랑. */
+.compare {
+  --cmp-text: #1a1a1a;
+  --cmp-muted: #6e6e73;
+  --cmp-faint: #a0a0a5;
+  --cmp-border: #e5e5e7;
+  --cmp-head-bg: #f8f8fa;
+  --cmp-up: #d32f2f;
+  --cmp-down: #1976d2;
+  /* A·B 두 런의 정체색 — 범례·곡선·헤더가 같은 색을 쓴다 */
+  --cmp-a: #6a3fa0;
+  --cmp-b: #0a7d5a;
+  --cmp-a-bg: #f4efff;
+  --cmp-b-bg: #eaf8f3;
+  --cmp-benchmark: #9a9aa0;
+  /* 거래 종목 diff — A만 초록 / B만 빨강 / 공통 무색 (이슈 08 B-4) */
+  --cmp-only-a-bg: #eaf7ee;
+  --cmp-only-a-text: #1b6b34;
+  --cmp-only-b-bg: #fdeeee;
+  --cmp-only-b-text: #a32020;
+  /* 비교 불가(신·구 지표 혼재) 회색 처리 */
+  --cmp-blocked-bg: #f4f4f6;
+  --cmp-blocked-text: #9a9aa0;
+  --cmp-warn: #7a5a00;
+  --cmp-warn-bg: #fff4dd;
+  --cmp-warn-border: #f0d9a6;
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--cmp-text);
+}
+
+/* ── 두 런의 정체 (누가 A이고 누가 B인가) ── */
+.identity {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.card {
+  border: 1px solid var(--cmp-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cardA {
+  border-left: 4px solid var(--cmp-a);
+  background: var(--cmp-a-bg);
+}
+
+.cardB {
+  border-left: 4px solid var(--cmp-b);
+  background: var(--cmp-b-bg);
+}
+
+.cardTitle {
+  font-weight: 700;
+}
+
+.cardMeta {
+  color: var(--cmp-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.legacyBadge {
+  align-self: flex-start;
+  font-size: 10px;
+  color: var(--cmp-warn);
+  background: var(--cmp-warn-bg);
+  border: 1px solid var(--cmp-warn-border);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+/* ── 블록 공통 ── */
+.block {
+  border: 1px solid var(--cmp-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.blockHeader {
+  background: var(--cmp-head-bg);
+  color: var(--cmp-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 10px;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.headerNote {
+  font-weight: 400;
+  color: var(--cmp-faint);
+}
+
+.blockBody {
+  padding: 10px;
+}
+
+.note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--cmp-muted);
+}
+
+.empty {
+  font-size: 12px;
+  color: var(--cmp-muted);
+  margin: 0;
+}
+
+/* ── 지표 3열 표 ── */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  border-bottom: 1px solid var(--cmp-border);
+  padding: 4px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table th {
+  background: var(--cmp-head-bg);
+  color: var(--cmp-muted);
+  font-weight: 600;
+}
+
+.table th:first-child,
+.table td:first-child {
+  text-align: left;
+}
+
+.colA {
+  color: var(--cmp-a);
+}
+
+.colB {
+  color: var(--cmp-b);
+}
+
+.up {
+  color: var(--cmp-up);
+  font-weight: 600;
+}
+
+.down {
+  color: var(--cmp-down);
+  font-weight: 600;
+}
+
+/* 신·구 지표 혼재 — 값은 남기되 회색으로 눌러 "섞어 읽지 말라"를 몸으로 말한다 */
+.blocked td {
+  background: var(--cmp-blocked-bg);
+  color: var(--cmp-blocked-text);
+}
+
+.blockedMark {
+  color: var(--cmp-blocked-text);
+  cursor: help;
+}
+
+.hint {
+  cursor: help;
+  border-bottom: 1px dotted var(--cmp-faint);
+}
+
+/* ── 자본곡선 오버레이 ── */
+.chart {
+  width: 100%;
+  height: 220px;
+}
+
+.axis {
+  stroke: var(--cmp-border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.zeroLine {
+  stroke: var(--cmp-faint);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.lineA,
+.lineB,
+.lineBenchmark {
+  fill: none;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.lineA {
+  stroke: var(--cmp-a);
+}
+
+.lineB {
+  stroke: var(--cmp-b);
+}
+
+.lineBenchmark {
+  stroke: var(--cmp-benchmark);
+  stroke-dasharray: 4 3;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--cmp-muted);
+  margin-bottom: 6px;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.swatch {
+  width: 14px;
+  height: 0;
+  border-top-width: 2px;
+  border-top-style: solid;
+}
+
+.swatchA {
+  border-top-color: var(--cmp-a);
+}
+
+.swatchB {
+  border-top-color: var(--cmp-b);
+}
+
+.swatchBenchmark {
+  border-top-color: var(--cmp-benchmark);
+  border-top-style: dashed;
+}
+
+.axisLabels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--cmp-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 진단 나란히 (이슈 04 DiagnosticsView 재사용) ── */
+.sideBySide {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.sidePane {
+  min-width: 0;
+}
+
+.sideTitle {
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.sideTitleA {
+  color: var(--cmp-a);
+}
+
+.sideTitleB {
+  color: var(--cmp-b);
+}
+
+/* ── 거래 종목 diff ── */
+.tickerScroll {
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.onlyA td {
+  background: var(--cmp-only-a-bg);
+}
+
+.onlyB td {
+  background: var(--cmp-only-b-bg);
+}
+
+.sideTagA {
+  color: var(--cmp-only-a-text);
+  font-weight: 600;
+}
+
+.sideTagB {
+  color: var(--cmp-only-b-text);
+  font-weight: 600;
+}
+
+.sideTagBoth {
+  color: var(--cmp-muted);
+}
+
+/* ── 스펙 diff ── */
+.specList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.specItem {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.specAdded {
+  color: var(--cmp-only-a-text);
+}
+
+.specRemoved {
+  color: var(--cmp-only-b-text);
+}
+
+.specChanged {
+  color: var(--cmp-text);
+}
+
+.specBypass {
+  color: var(--cmp-warn);
+}
+
+.specNodeId {
+  color: var(--cmp-faint);
+  font-size: 11px;
+}
+
+.identical {
+  font-size: 12px;
+  color: var(--cmp-muted);
+  margin: 0;
+}
