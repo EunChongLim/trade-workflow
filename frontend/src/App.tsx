@@ -37,6 +37,7 @@ import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
+import { ShortcutsModal } from "./ShortcutsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { ResultPanel } from "./ResultPanel";
@@ -629,6 +630,7 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const isReadOnly = currentWorkspace?.namespace === "claude";
   // 신규 편집 조작(undo/redo/복제/붙여넣기/더블클릭 추가)의 공통 게이트.
@@ -808,10 +810,17 @@ export default function App() {
   }, [canvasEditable, insertClone]);
 
   // 전역 단축키 — 입력 포커스·모달 열림 중에는 동작하지 않는다.
-  const modalOpen = settingsOpen || autotradeOpen || tradeMonitorOpen;
+  const modalOpen =
+    settingsOpen || autotradeOpen || tradeMonitorOpen || shortcutsOpen;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (modalOpen || isTypingTarget(e.target)) return;
+      // '?' — 입력 포커스가 아닐 때 단축키 목록 (Shift+/ 조합이라 모디파이어 검사 전).
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === "z" && !e.shiftKey) {
@@ -1145,6 +1154,10 @@ export default function App() {
         open={autotradeOpen}
         onClose={() => setAutotradeOpen(false)}
         buildActivationSpec={buildActivationSpec}
+      />
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
       <RunHistoryModal
         open={tradeMonitorOpen}

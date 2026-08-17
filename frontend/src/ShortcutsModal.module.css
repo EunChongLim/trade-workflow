@@ -1,0 +1,124 @@
+/* 색·치수 값 모음 — 라운드 3에서 디자인 토큰으로 일괄 치환 예정.
+   커스텀 프로퍼티는 최상위 .backdrop에 선언되어 하위로 상속된다. */
+.backdrop {
+  --sc-scrim: rgba(0, 0, 0, 0.4);
+  --sc-bg: #ffffff;
+  --sc-border: #e5e5e7;
+  --sc-border-soft: #f0f0f2;
+  --sc-text: #1a1a1a;
+  --sc-text-muted: #6e6e73;
+  --sc-text-dim: #8e8e93;
+  --sc-kbd-bg: #f5f5f7;
+  --sc-kbd-border: #d1d1d6;
+  --sc-shadow: rgba(0, 0, 0, 0.25);
+  --sc-hover-bg: #f0f0f2;
+  --sc-width: 520px;
+
+  position: fixed;
+  inset: 0;
+  background: var(--sc-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 24px;
+}
+
+.modal {
+  background: var(--sc-bg);
+  border-radius: 10px;
+  width: min(var(--sc-width), 100%);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 12px 40px var(--sc-shadow);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--sc-border);
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--sc-text);
+}
+
+.close {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  font-size: 16px;
+  color: var(--sc-text-dim);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.close:hover {
+  background: var(--sc-hover-bg);
+  color: var(--sc-text);
+}
+
+.body {
+  padding: 8px 18px 16px 18px;
+  overflow-y: auto;
+}
+
+.section {
+  margin-top: 12px;
+}
+
+.sectionTitle {
+  margin: 0 0 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sc-text-dim);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table td {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--sc-border-soft);
+  vertical-align: middle;
+}
+
+.keyCell {
+  width: 190px;
+  white-space: nowrap;
+}
+
+.descCell {
+  font-size: 12px;
+  color: var(--sc-text-muted);
+}
+
+.kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  background: var(--sc-kbd-bg);
+  border: 1px solid var(--sc-kbd-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: var(--sc-text);
+}
+
+.plus {
+  font-size: 10px;
+  color: var(--sc-text-dim);
+  margin: 0 3px;
+}
