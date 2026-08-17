@@ -21,10 +21,22 @@ Status: ready-for-agent
 - `:root`에 색 토큰: `--bg-app`, `--bg-surface`, `--bg-raised`, `--border`, `--border-strong`,
   `--text`, `--text-muted`, `--text-faint`, `--accent`, `--accent-fg`, `--positive`, `--negative`,
   `--warning`, 노드 카테고리 색 7종(`--cat-source` … `--cat-liquidation`, `--cat-meta`).
-- 17개 `*.module.css` + 라운드 1·2에서 새로 생긴 CSS의 하드코딩 색을 **기계적으로 `var(--…)` 치환**.
+- 17개 `*.module.css` + 앞 라운드에서 새로 생긴 CSS의 하드코딩 색을 **기계적으로 `var(--…)` 치환**.
   기존 색과 시각적으로 동일한 라이트 팔레트를 먼저 만든 뒤 치환할 것 — **라이트 모드 외관은 변하면 안 된다.**
-- 남은 하드코딩 색이 없는지 확인하는 스크립트/테스트를 하나 넣어라
-  (예: `*.module.css`에서 `#[0-9a-f]{3,6}` 매치가 tokens.css 외에는 0건).
+- ⚠️ **CSS 파일만 훑으면 놓치는 곳이 있다.** 리뷰에서 확인된 것:
+  - `frontend/src/MonthlyReturnsTable.tsx:23-26` — 색이 **JS 상수 + 인라인 `style`**
+    (`:36`, `:85`, `:92`, `:106`)로 들어가 있다. 특히 `TEXT_STRONG = "#1a1a1a"`를 인라인으로
+    강제하므로 **다크 모드에서 반드시 깨진다.**
+  - `frontend/src/BacktestMetricsView.tsx` — `lightweight-charts` 옵션의 색
+  - `frontend/src/CandleChartView.tsx` — 동일
+  - `frontend/src/PipelineCanvas.tsx` — MiniMap `nodeColor`, `node-categories.ts`의 카테고리 색
+  **`.tsx`/`.ts` 안의 색 리터럴도 전수 grep해서 처리하라** (`#[0-9a-fA-F]{3,8}`, `rgb(`, `hsl(`).
+- 앞 라운드 산출물들은 `[디자인 토큰 치환 대상, 이슈 05]` 주석으로 색 블록을 표시해 두었다.
+  `grep -rn "디자인 토큰 치환 대상" frontend/src`로 먼저 목록을 뽑아라.
+- 남은 하드코딩 색이 없는지 확인하는 테스트를 하나 넣어라
+  (`*.module.css` **및** `*.tsx`/`*.ts`에서 색 리터럴 매치가 `tokens.css`·`theme.ts` 외에는 0건).
+  차트 옵션처럼 JS에서 색이 필요한 곳은 `getComputedStyle`로 토큰을 읽거나
+  `theme.ts`가 단일 출처로 노출하게 하고, 그 파일만 예외로 허용하라.
 
 ### B. 다크 모드
 
