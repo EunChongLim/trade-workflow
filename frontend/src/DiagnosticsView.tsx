@@ -10,7 +10,9 @@ import { useMemo } from "react";
 import {
   parseDiagnostics,
   type ExitSummary,
+  type FunnelStage,
   type FunnelSummary,
+  type FunnelUnit,
   type PayoffSummary,
   type QuarterRow,
 } from "./diagnostics";
@@ -41,19 +43,45 @@ function barWidth(value: number, max: number): string {
   return `${Math.max(2, (value / max) * 100).toFixed(1)}%`;
 }
 
-/** 일평균 단계는 깔때기 축 밖의 "수준"이라 막대도 다른 색으로 구분한다. */
-function barClass(isLevel: boolean, isLast: boolean): string {
-  if (isLevel) return `${styles.bar} ${styles.barLevel}`;
-  return isLast ? `${styles.bar} ${styles.barStrong}` : styles.bar;
+/** 관심종목 크기(일평균)는 건수 규모와 다른 자를 쓰므로 막대도 구분한다. */
+function barClass(unit: FunnelUnit, hasConversion: boolean): string {
+  if (unit === "daily_avg") return `${styles.bar} ${styles.barLevel}`;
+  return hasConversion ? `${styles.bar} ${styles.barStrong}` : styles.bar;
 }
 
-/** 관심종목 행의 전환율 자리 — 비율 대신 수준(일평균·최대) 표기. */
-function levelNote(funnel: FunnelSummary): string {
-  const avg = funnel.stages.find((s) => s.unit === "daily_avg");
-  const avgText = avg ? `일평균 ${fmtCount(avg.value)}` : "";
-  return funnel.watchlistMaxSize === null
-    ? avgText
-    : `${avgText} · 최대 ${fmtCount(funnel.watchlistMaxSize)}`;
+/** 각 단계가 **무엇을 몇 번 센 값인지** — 단위 태그(라벨 옆 작은 글씨). */
+const UNIT_TAGS: Record<FunnelUnit, string> = {
+  batch_sum: "발굴 배치 합",
+  daily_avg: "일평균",
+  daily_events: "영업일 누적",
+  count: "체결 건수",
+};
+
+/** 단위별 계수 규칙 — 막대·값에 붙는 툴팁(오독 방지의 마지막 설명). */
+const UNIT_HINTS: Record<FunnelUnit, string> = {
+  batch_sum: "발굴 주기(방문일)마다 그날 통과한 종목 수를 더한 값",
+  daily_avg: "영업일마다 잰 관심종목 개수의 평균",
+  daily_events:
+    "영업일마다 관심종목 전체를 다시 평가한 횟수의 합 — 같은 종목이 남아 있는 날마다 다시 세어진다",
+  count: "실제로 체결된 거래 수",
+};
+
+/** 전환율을 못 붙이는 단계의 오른쪽 열 — 비율 대신 **집계 주기**를 밝힌다
+ *  (라벨 옆 단위 태그가 "무엇을", 이 자리가 "언제마다"를 맡는다). */
+const UNIT_PERIODS: Record<FunnelUnit, string> = {
+  batch_sum: "발굴 주기마다 집계",
+  daily_avg: "영업일마다 집계",
+  daily_events: "영업일마다 재집계",
+  count: "기간 전체 합",
+};
+
+function levelNote(stage: FunnelStage, funnel: FunnelSummary): string {
+  if (stage.unit === "daily_avg") {
+    return funnel.watchlistMaxSize === null
+      ? `일평균 ${fmtCount(stage.value)}`
+      : `일평균 ${fmtCount(stage.value)} · 최대 ${fmtCount(funnel.watchlistMaxSize)}`;
+  }
+  return UNIT_PERIODS[stage.unit];
 }
 
 export function DiagnosticsView({ rows }: { rows: Record<string, unknown>[] }) {
@@ -76,9 +104,10 @@ export function DiagnosticsView({ rows }: { rows: Record<string, unknown>[] }) {
 }
 
 function FunnelBlock({ funnel }: { funnel: FunnelSummary }) {
-  // 막대 길이는 **단위가 같은 단계끼리만** 비교된다. 일평균(관심종목)을
-  // 같은 축에 놓으면 1030 옆에서 21.9가 2%로 뭉개져 "0에 가깝다"고 오독된다.
-  const chainMax = Math.max(
+  // 막대 길이는 "그 층이 처리한 건수 규모"일 뿐 층 간 비율이 아니다.
+  // 관심종목(일평균)만 자가 다르므로 축을 분리한다 — 건수 축에 얹으면
+  // 1030 옆의 21.9가 2%로 뭉개져 "0에 가깝다"고 오독된다.
+  const countMax = Math.max(
     ...funnel.stages.filter((s) => s.unit !== "daily_avg").map((s) => s.value),
     0,
   );
@@ -90,26 +119,26 @@ function FunnelBlock({ funnel }: { funnel: FunnelSummary }) {
   return (
     <details className={styles.block} open>
       <summary className={styles.blockHeader}>
-        발굴 → 진입 퍼널
+        층별 통과량 (발굴 → 진입)
         <span className={styles.headerNote}>
-          전환율은 기간 합 단계끼리만
+          비교 가능한 전환율: 타점 → 진입
         </span>
       </summary>
       <div className={styles.blockBody}>
         <div className={styles.funnel}>
-          {funnel.stages.map((stage, i) => {
+          {funnel.stages.map((stage) => {
             const isLevel = stage.unit === "daily_avg";
             return (
               <div key={stage.key} className={styles.funnelRow}>
-                <span className={styles.funnelLabel}>
+                <span className={styles.funnelLabel} title={UNIT_HINTS[stage.unit]}>
                   {stage.label}
-                  {isLevel && <span className={styles.unitTag}> 일평균</span>}
+                  <span className={styles.unitTag}> {UNIT_TAGS[stage.unit]}</span>
                 </span>
-                <div className={styles.track}>
+                <div className={styles.track} title={UNIT_HINTS[stage.unit]}>
                   <div
-                    className={barClass(isLevel, i === funnel.stages.length - 1)}
+                    className={barClass(stage.unit, stage.conversion !== null)}
                     style={{
-                      width: barWidth(stage.value, isLevel ? levelMax : chainMax),
+                      width: barWidth(stage.value, isLevel ? levelMax : countMax),
                     }}
                   />
                 </div>
@@ -117,21 +146,22 @@ function FunnelBlock({ funnel }: { funnel: FunnelSummary }) {
                   {fmtCount(stage.value)}
                 </span>
                 <span className={styles.conversion}>
-                  {isLevel
-                    ? levelNote(funnel)
-                    : stage.conversion !== null
-                      ? `${stage.conversionFrom} 대비 ${fmtPct(stage.conversion, false)}`
-                      : ""}
+                  {stage.conversion !== null
+                    ? `${stage.conversionFrom} 대비 ${fmtPct(stage.conversion, false)}`
+                    : levelNote(stage, funnel)}
                 </span>
               </div>
             );
           })}
         </div>
         <p className={styles.note}>
-          전환율은 <strong>단위가 같은 단계끼리만</strong> 낸다 — 발굴·타점
-          통과는 기간 합(연인원), 진입은 체결 건수라 이어지지만, 관심종목은
-          그날그날의 보유 후보 <strong>수준(일평균)</strong>이라 전환율도 막대
-          길이도 다른 단계와 나란히 비교하지 않는다.
+          이 블록은 깔때기가 아니라 <strong>층별 작업량 계측</strong>이다 —
+          발굴은 발굴 주기마다, 타점은 영업일마다 관심종목 전체를 다시 세므로
+          층끼리 나눠 "몇 % 남았다"로 읽으면 안 된다(같은 종목이 여러 번
+          계수된다). 비율을 낼 수 있는 유일한 쌍은{" "}
+          <strong>타점 통과 → 진입</strong>이다 — 같은 날 같은 후보에서 슬롯만큼
+          고른 결과라 부분집합이 보장된다. 막대 길이도 각 층의 건수 규모일 뿐,
+          층 간 비율이 아니다.
         </p>
         {funnel.slotBlockedDays !== null && funnel.slotBlockedDays > 0 && (
           <p className={styles.warn}>

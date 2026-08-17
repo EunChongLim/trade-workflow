@@ -51,42 +51,67 @@ describe("parseDiagnostics — 퍼널", () => {
     ]);
     expect(funnel?.stages.map((s) => s.value)).toEqual([4000, 20, 400, 148]);
     expect(funnel?.stages.map((s) => s.unit)).toEqual([
-      "period_sum",
+      "batch_sum",
       "daily_avg",
-      "period_sum",
+      "daily_events",
       "count",
     ]);
   });
 
-  it("전환율은 단위가 비교 가능한 단계끼리만 — 일평균 단계는 체인에서 빠진다", () => {
-    const { funnel } = parsed(FULL);
-    const stages = funnel!.stages;
-    expect(stages[0].conversion).toBeNull(); // 발굴 = 체인 시작
-    expect(stages[1].conversion).toBeNull(); // 관심종목 = 일평균(수준)
-    // 타점의 분모는 직전 행(관심종목)이 아니라 발굴 통과.
-    expect(stages[2].conversion).toBeCloseTo(400 / 4000, 10);
-    expect(stages[2].conversionFrom).toBe("발굴 통과");
-    expect(stages[3].conversion).toBeCloseTo(148 / 400, 10);
-    expect(stages[3].conversionFrom).toBe("타점 통과");
-  });
-
-  it("실데이터 회귀 — 단위 혼합이 만들던 '전환율 315%'가 다시는 안 나온다", () => {
-    // backend/.cache/run_history.jsonl에 실제로 저장된 funnel 값.
-    const { funnel } = parsed({
-      funnel: {
+  // 진짜 불변식: 전환율은 **부분집합이 구조적으로 보장되는 쌍**에서만 나온다.
+  // (같은 날 같은 후보에서 슬롯만큼 고른 결과 ⊆ 후보 — sim_adapter select_entries)
+  // 픽스처 값과 무관하게 성립해야 하므로 서로 다른 3개 런으로 함께 확인한다.
+  it.each([
+    ["큰 런", FULL.funnel],
+    [
+      "실데이터(과거 315% 사례)",
+      {
         discover_passes_total: 1030,
         watchlist_avg_size: 21.875,
         timing_passes_total: 69,
         entry_count: 37,
       },
+    ],
+    [
+      "반례(타점>발굴, 과거 300% 사례)",
+      {
+        discover_passes_total: 10,
+        watchlist_avg_size: 1,
+        timing_passes_total: 30,
+        watchlist_max_size: 4,
+        entry_count: 10,
+      },
+    ],
+  ])("전환율이 붙는 단계는 진입 하나뿐 — %s", (_name, funnelRaw) => {
+    const { funnel } = parsed({ funnel: funnelRaw });
+    const withRatio = funnel!.stages.filter((s) => s.conversion !== null);
+    expect(withRatio.map((s) => s.key)).toEqual(["entry_count"]);
+    expect(withRatio[0].conversionFrom).toBe("타점 통과");
+    expect(withRatio[0].conversion).toBeCloseTo(
+      (funnelRaw.entry_count as number) /
+        (funnelRaw.timing_passes_total as number),
+      10,
+    );
+  });
+
+  it("반례 회귀 — 타점(30) > 발굴(10)이어도 300% 같은 비율을 만들지 않는다", () => {
+    // 리뷰어가 max_positions=1·interval=20·hold_days=1·타점 미배선으로 실제
+    // 실행해 얻은 funnel. 발굴은 방문일 배치 합, 타점은 영업일마다 잔류
+    // watchlist 재계수라 timing/discover = 3.0이 나온다 — 나누면 안 되는 쌍.
+    const { funnel } = parsed({
+      funnel: {
+        discover_passes_total: 10,
+        watchlist_avg_size: 1,
+        timing_passes_total: 30,
+        watchlist_max_size: 4,
+        entry_count: 10,
+      },
     });
-    const conversions = funnel!.stages.map((s) => s.conversion);
-    expect(conversions[0]).toBeNull();
-    expect(conversions[1]).toBeNull();
-    expect(conversions[2]).toBeCloseTo(69 / 1030, 10); // 6.70%
-    expect(conversions[3]).toBeCloseTo(37 / 69, 10); // 53.62%
-    // 깔때기는 좁아지기만 한다 — 100%를 넘는 전환율은 존재할 수 없다.
-    expect(conversions.every((c) => c === null || c <= 1)).toBe(true);
+    const stages = funnel!.stages;
+    expect(stages[0].conversion).toBeNull(); // 발굴 — 분모 없음
+    expect(stages[1].conversion).toBeNull(); // 관심종목 — 수준 지표
+    expect(stages[2].conversion).toBeNull(); // 타점 — 발굴 대비를 내지 않는다
+    expect(stages[3].conversion).toBeCloseTo(10 / 30, 10); // 33.33%
   });
 
   it("슬롯 차단일·watchlist 최대치를 별도로 실어 나른다", () => {
@@ -95,7 +120,7 @@ describe("parseDiagnostics — 퍼널", () => {
     expect(funnel?.watchlistMaxSize).toBe(55);
   });
 
-  it("비교 가능한 직전 단계가 0이면 전환율은 null (0 나눗셈 회피)", () => {
+  it("분모(타점 통과)가 0이면 전환율은 null (0 나눗셈 회피)", () => {
     const { funnel } = parsed({
       funnel: {
         discover_passes_total: 0,
@@ -123,6 +148,9 @@ describe("parseDiagnostics — 퍼널", () => {
       "discover_passes_total",
       "entry_count",
     ]);
+    // 분모 단계(타점 통과)가 없으면 진입도 비율을 만들지 않는다 —
+    // 있는 값끼리 아무거나 나누지 않는다.
+    expect(funnel?.stages.every((s) => s.conversion === null)).toBe(true);
     expect(funnel?.slotBlockedDays).toBeNull();
     expect(funnel?.watchlistMaxSize).toBeNull();
   });

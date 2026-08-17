@@ -8,9 +8,14 @@
  *  기능 추가 이전 런)를 전부 "그 블록만 생략"으로 흡수한다.
  */
 
-/** 퍼널 단계 값의 단위 — 서로 다른 단위끼리 나누면 "전환율 315%"가 나온다.
- *  period_sum = 기간 합(연인원) · daily_avg = 일평균 크기 · count = 최종 체결 수. */
-export type FunnelUnit = "period_sum" | "daily_avg" | "count";
+/** 퍼널 단계 값이 **무엇을 몇 번 세는지**. 이름이 아니라 모집단이 다르면
+ *  나눌 수 없다 (sim_adapter.py 가산 지점 기준):
+ *  - `batch_sum`   발굴 통과 — 방문일(`interval`)마다 그 배치 통과 행 수 가산 (:708)
+ *  - `daily_avg`   관심종목 — 일별 watchlist 크기의 평균 (수준 지표)
+ *  - `daily_events` 타점 통과 — **매 영업일** 잔류 watchlist 전체를 다시 세어
+ *    가산(:764). 한 종목이 남아 있는 날마다 중복 계수된다.
+ *  - `count`       진입 — 최종 체결 거래 수 */
+export type FunnelUnit = "batch_sum" | "daily_avg" | "daily_events" | "count";
 
 export interface FunnelStage {
   /** 백엔드 funnel 키 — 렌더 key 겸 식별자. */
@@ -18,9 +23,9 @@ export interface FunnelStage {
   label: string;
   value: number;
   unit: FunnelUnit;
-  /** **비교 가능한** 직전 단계 대비 전환율(0..1).
-   *  일평균 단계(관심종목)는 기간 합과 단위가 달라 체인에서 빠지므로
-   *  자기 자신도 null이고, 다음 단계의 분모도 되지 않는다. */
+  /** **구조적 부분집합 관계**가 성립하는 단계 대비 전환율(0..1).
+   *  그런 쌍은 타점 통과 → 진입 하나뿐이라(같은 날 같은 후보 집합에서
+   *  슬롯만큼 select_entries, sim_adapter.py:771) 나머지 단계는 항상 null. */
   conversion: number | null;
   /** 그 전환율의 분모가 된 단계 라벨 — "무엇 대비"인지 화면에 밝힌다. */
   conversionFrom: string | null;
@@ -82,12 +87,29 @@ export const EXIT_REASON_LABELS: Record<string, string> = {
   disaster_stop: "재해 손절",
 };
 
-/** 퍼널 4단 — 스펙이 못박은 좌→우 순서 + 각 단계의 단위. */
-const FUNNEL_STAGES: { key: string; label: string; unit: FunnelUnit }[] = [
-  { key: "discover_passes_total", label: "발굴 통과", unit: "period_sum" },
+/** 퍼널 4단 — 스펙이 못박은 좌→우 순서 + 단위 + 전환율 분모(있으면).
+ *
+ *  `comparableTo`는 **부분집합이 구조적으로 보장되는 쌍**만 화이트리스트로
+ *  적는다. 인접하다고 나누면 안 된다 — 발굴(방문일 배치)과 타점(영업일마다
+ *  잔류 후보 재계수)은 모집단이 달라 timing/discover가 300%·315%처럼
+ *  1을 넘긴다(실제 런에서 재현됨).
+ */
+const FUNNEL_STAGES: {
+  key: string;
+  label: string;
+  unit: FunnelUnit;
+  comparableTo?: string;
+}[] = [
+  { key: "discover_passes_total", label: "발굴 통과", unit: "batch_sum" },
   { key: "watchlist_avg_size", label: "관심종목", unit: "daily_avg" },
-  { key: "timing_passes_total", label: "타점 통과", unit: "period_sum" },
-  { key: "entry_count", label: "진입", unit: "count" },
+  { key: "timing_passes_total", label: "타점 통과", unit: "daily_events" },
+  {
+    key: "entry_count",
+    label: "진입",
+    unit: "count",
+    // 같은 날 같은 후보 집합에서 슬롯만큼 고른 결과 ⊆ 후보 → 반드시 ≤ 100%.
+    comparableTo: "timing_passes_total",
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,27 +128,26 @@ export function hasDiagnostics(rows: Record<string, unknown>[]): boolean {
 function parseFunnel(raw: unknown): FunnelSummary | null {
   if (!isRecord(raw)) return null;
   const present = FUNNEL_STAGES.map((s) => ({ ...s, value: num(raw[s.key]) })).filter(
-    (s): s is { key: string; label: string; unit: FunnelUnit; value: number } =>
+    (s): s is (typeof FUNNEL_STAGES)[number] & { value: number } =>
       s.value !== null,
   );
   if (present.length === 0) return null;
-  // 전환율 체인은 **단위가 비교 가능한 단계**만 잇는다. 일평균(관심종목)은
-  // 기간 합과 단위가 달라 건너뛴다 — 안 그러면 타점/관심종목 = 315% 같은
-  // "깔때기가 불어나는" 숫자가 나온다(실데이터 1030·21.875·69·37).
-  // 그래서 타점 통과의 분모는 직전 행이 아니라 발굴 통과다.
-  let prevComparable: { label: string; value: number } | null = null;
+  // 전환율은 인접 단계 체인이 아니라 **화이트리스트 쌍**에서만 나온다.
+  // 나머지 단계는 "얼마나 줄었나"가 아니라 "그 층이 얼마나 일했나"를
+  // 보여주는 수준(level) 지표라 비율을 붙이지 않는다.
   const stages: FunnelStage[] = present.map((s) => {
-    if (s.unit === "daily_avg") {
-      return { ...s, conversion: null, conversionFrom: null };
-    }
-    const usable = prevComparable !== null && prevComparable.value !== 0;
-    const stage: FunnelStage = {
-      ...s,
-      conversion: usable ? s.value / prevComparable!.value : null,
-      conversionFrom: usable ? prevComparable!.label : null,
+    const from = s.comparableTo
+      ? present.find((p) => p.key === s.comparableTo)
+      : undefined;
+    const usable = from !== undefined && from.value !== 0;
+    return {
+      key: s.key,
+      label: s.label,
+      value: s.value,
+      unit: s.unit,
+      conversion: usable ? s.value / from.value : null,
+      conversionFrom: usable ? from.label : null,
     };
-    prevComparable = { label: s.label, value: s.value };
-    return stage;
   });
   return {
     stages,
