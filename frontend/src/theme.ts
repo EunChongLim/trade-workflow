@@ -158,6 +158,10 @@ export function useResolvedTheme(): ResolvedTheme {
 
 // ── 토큰 읽기 ──────────────────────────────────────────────────────────────
 
+/** 토큰을 못 읽었을 때 쓸 중립 회색. 빈 문자열을 넘기면 SVG fill이 조용히
+ *  무효값이 되어 도형이 사라진다 — "폴백은 죽지 않게"가 이 파일의 원칙이다. */
+export const FALLBACK_NEUTRAL = "#8e8e93";
+
 /** CSS 변수 → 실제 색 문자열. 스타일시트가 없으면 fallback.
  *  ``name``은 ``--`` 접두를 포함한 토큰 이름. */
 export function readToken(name: string, fallback: string): string {

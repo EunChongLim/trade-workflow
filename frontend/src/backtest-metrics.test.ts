@@ -226,20 +226,28 @@ describe("asMonthlyReturns / asDrawdownEvents / asExperiment", () => {
     expect(asExperiment({ total_return: 0.1 })).toBeNull();
   });
 
-  it("실린 값은 그대로 읽는다", () => {
-    expect(asMonthlyReturns({ monthly_returns: { "2024": { "01": 0.1 } } })).toEqual({
-      "2024": { "01": 0.1 },
-    });
-    expect(
-      asExperiment({
-        experiment: {
-          index: 3,
-          in_sample_repeat: 2,
-          period_start: "2023-01-02",
-          period_end: "2024-12-30",
-        },
-      })?.index,
-    ).toBe(3);
+  // 이 헬퍼들은 캐스트다 — 값을 되읽는 왕복 단언은 거의 항등식이라 아무것도
+  // 못 잡는다. 진짜 계약은 **거르는 쪽**(잘못된 모양이 통과하면 하위 뷰가 죽는다)과
+  // **복사하지 않는다**는 것.
+  it("모양이 틀린 값은 거른다 — 배열·원시값·null이 dict인 척 통과하지 못한다", () => {
+    for (const bad of [null, undefined, [], [1, 2], "x", 3, true]) {
+      expect(asMonthlyReturns({ monthly_returns: bad })).toBeNull();
+    }
+    for (const bad of [null, undefined, {}, { index: "3" }, "x", 3]) {
+      expect(asExperiment({ experiment: bad })).toBeNull();
+    }
+    for (const bad of [null, undefined, {}, "x", 3]) {
+      expect(asDrawdownEvents({ drawdown_events: bad })).toEqual([]);
+    }
+  });
+
+  it("통과시킬 때는 같은 객체를 그대로 넘긴다 (복사하면 참조 비교가 깨진다)", () => {
+    const monthly = { "2024": { "01": 0.1 } };
+    expect(asMonthlyReturns({ monthly_returns: monthly })).toBe(monthly);
+    const events = [{ peak_date: "2024-01-02" }];
+    expect(asDrawdownEvents({ drawdown_events: events })).toBe(events);
+    const experiment = { index: 3, in_sample_repeat: 2 };
+    expect(asExperiment({ experiment })).toBe(experiment);
   });
 });
 

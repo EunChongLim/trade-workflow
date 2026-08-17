@@ -51,6 +51,7 @@ import { ShortcutsModal } from "./ShortcutsModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { ResultPanel } from "./ResultPanel";
+import { stripHeavyColumns } from "./run-result-cache";
 import {
   buildPipelineSpec,
   computeCanvasPositions,
@@ -93,27 +94,6 @@ const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
 /** 복제·붙여넣기 오프셋 — 원본 위에 정확히 겹쳐 안 보이는 일을 막는다. */
 const DUPLICATE_OFFSET = { x: 40, y: 40 };
 
-// 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
-// 캐시 대상에서 제외 — 새로고침 후 캔들 차트는 재실행 필요.
-const STORAGE_EXCLUDED_COLUMNS = new Set(["ohlcv"]);
-
-function stripHeavyColumns(result: PipelineResult): PipelineResult {
-  const lightened: Record<string, Record<string, unknown>[]> = {};
-  for (const [nodeId, rows] of Object.entries(result.node_results)) {
-    lightened[nodeId] = rows.map((row) => {
-      const next: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(row)) {
-        if (!STORAGE_EXCLUDED_COLUMNS.has(k)) next[k] = v;
-      }
-      return next;
-    });
-  }
-  return {
-    node_results: lightened,
-    terminal_node_ids: result.terminal_node_ids,
-  };
-}
-
 function loadStoredRunResult(): PipelineResult | null {
   try {
     const raw = sessionStorage.getItem(RUN_RESULT_STORAGE_KEY);
@@ -135,9 +115,45 @@ function persistRunResult(result: PipelineResult | null): void {
       RUN_RESULT_STORAGE_KEY,
       JSON.stringify(stripHeavyColumns(result)),
     );
-  } catch {
+  } catch (e) {
+    // 쿼터 초과가 거의 유일한 원인 — 조용히 버리면 "새로고침하면 결과가 사라진다"가
+    // 원인 불명의 버그로 남는다. 최소한 콘솔에는 남긴다.
+    console.warn(
+      "[run-result] sessionStorage 캐시 저장 실패 — 이번 결과는 새로고침 시 사라집니다.",
+      e,
+    );
     sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
   }
+}
+
+/** 실행 이력 모달이 렌더 중 죽었을 때의 자리 — 앱은 살아 있고 캔버스도 그대로다.
+ *  닫혀 있으면 아무것도 그리지 않는다(에러 상태가 남은 채 모달만 열려 보이는 것 방지). */
+function RunHistoryFallback({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <div className={styles.historyFallbackBackdrop} role="presentation" onClick={onClose}>
+      <div
+        className={styles.historyFallbackCard}
+        role="alertdialog"
+        aria-label="실행 이력 오류"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className={styles.historyFallbackText}>
+          실행 이력을 그리는 중 오류가 발생했습니다. 옛 형식의 기록이 섞여 있을 수
+          있습니다 — <strong>캔버스와 실행 결과는 그대로입니다.</strong>
+        </p>
+        <button type="button" className={styles.historyFallbackButton} onClick={onClose}>
+          닫기
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /** 백엔드 응답에 프론트가 모르는 카테고리가 있으면 개발 중에 알린다.
@@ -1315,18 +1331,31 @@ export default function App() {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
-      <RunHistoryModal
-        open={tradeMonitorOpen}
-        onClose={() => setTradeMonitorOpen(false)}
-        workspaceKey={wsKey}
-        running={running}
-        lastRunAt={lastRunAt}
-        partialTrades={partialTrades}
-        dailyNodeCounts={dailyNodeCounts}
-        canvasNodes={nodes}
-        canvasEdges={edges}
-        library={library}
-      />
+      {/* 실행 이력은 임의의 과거 JSONL을 그리는 **최저신뢰 입력**이다 — 옛 스키마의
+          런 하나가 throw하면 전역 폴백까지 내려가 캔버스째 사라진다. 여기서 끊는다.
+          resetKeys에 open을 넣어 닫았다 열면 다시 시도한다. */}
+      <ResultErrorBoundary
+        resetKeys={[tradeMonitorOpen, wsKey]}
+        fallback={
+          <RunHistoryFallback
+            open={tradeMonitorOpen}
+            onClose={() => setTradeMonitorOpen(false)}
+          />
+        }
+      >
+        <RunHistoryModal
+          open={tradeMonitorOpen}
+          onClose={() => setTradeMonitorOpen(false)}
+          workspaceKey={wsKey}
+          running={running}
+          lastRunAt={lastRunAt}
+          partialTrades={partialTrades}
+          dailyNodeCounts={dailyNodeCounts}
+          canvasNodes={nodes}
+          canvasEdges={edges}
+          library={library}
+        />
+      </ResultErrorBoundary>
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
         {running && (

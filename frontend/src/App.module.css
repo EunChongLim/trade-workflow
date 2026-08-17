@@ -445,3 +445,45 @@
   background: var(--bg-hover);
   color: var(--text);
 }
+
+/* 실행 이력 모달이 죽었을 때의 자리 (이슈 05 리뷰) — 모달 톤을 따라간다. */
+.historyFallbackBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+}
+
+.historyFallbackCard {
+  max-width: 420px;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--negative);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  box-shadow: 0 12px 40px var(--shadow-modal);
+}
+
+.historyFallbackText {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.historyFallbackButton {
+  padding: 6px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.historyFallbackButton:hover {
+  background: var(--bg-hover);
+}

@@ -11,6 +11,7 @@ import {
   LineSeries,
   createChart,
   type IChartApi,
+  type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
 
@@ -46,7 +47,7 @@ import {
 import { MonthlyReturnsTable } from "./MonthlyReturnsTable";
 import { SortableTh } from "./SortableTh";
 import { useTableSort } from "./table-sort";
-import { readChartTokens, useResolvedTheme } from "./theme";
+import { readChartTokens, useResolvedTheme, type ChartTokens } from "./theme";
 
 interface CapitalMetrics {
   initial_capital: number;
@@ -582,6 +583,16 @@ function benchmarkCumulative(points: EquityPoint[]): (p: EquityPoint) => number 
       : Number.NaN;
 }
 
+/** 차트 레벨(배경·그리드·축) 옵션 — 생성과 테마 갱신이 같은 값을 쓰도록 한 곳에서. */
+function chartLayoutOptions(c: ChartTokens) {
+  return {
+    layout: { background: { color: c.background }, textColor: c.text },
+    grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+    rightPriceScale: { borderColor: c.border },
+    timeScale: { borderColor: c.border, timeVisible: false },
+  };
+}
+
 function EquityCurveChart({
   points,
   showBenchmark,
@@ -591,8 +602,10 @@ function EquityCurveChart({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  // lightweight-charts는 CSS를 모른다 — 토큰을 읽어 옵션으로 넘기고,
-  // 테마가 바뀌면 통째로 다시 만든다(범례 스와치는 CSS 변수로 따라온다).
+  // lightweight-charts는 CSS를 모른다 — 토큰을 읽어 옵션으로 넘긴다.
+  // 이 차트는 **점별 색이 없어서** 테마 변경을 applyOptions로 처리한다.
+  // 다시 만들면 사용자의 줌·팬이 날아간다.
+  const seriesRef = useRef<ISeriesApi<"Line" | "Area">[]>([]);
   const theme = useResolvedTheme();
 
   useEffect(() => {
@@ -601,16 +614,7 @@ function EquityCurveChart({
     const c = readChartTokens();
     const chart = createChart(container, {
       autoSize: true,
-      layout: {
-        background: { color: c.background },
-        textColor: c.text,
-      },
-      grid: {
-        vertLines: { color: c.grid },
-        horzLines: { color: c.grid },
-      },
-      rightPriceScale: { borderColor: c.border },
-      timeScale: { borderColor: c.border, timeVisible: false },
+      ...chartLayoutOptions(c),
     });
     chartRef.current = chart;
 
@@ -622,6 +626,7 @@ function EquityCurveChart({
     });
     cumLine.setData(toChartSeries(points, (p) => p.cumulative_return * 100));
 
+    let benchRef: ISeriesApi<"Line"> | null = null;
     if (showBenchmark) {
       const benchLine = chart.addSeries(LineSeries, {
         color: c.benchmark,
@@ -630,6 +635,7 @@ function EquityCurveChart({
         priceFormat: { type: "percent" },
       });
       benchLine.setData(toChartSeries(points, benchmarkCumulative(points)));
+      benchRef = benchLine;
     }
 
     const ddArea = chart.addSeries(
@@ -645,14 +651,32 @@ function EquityCurveChart({
       1,
     );
     ddArea.setData(toChartSeries(points, (p) => p.drawdown * 100));
+    seriesRef.current = benchRef ? [cumLine, ddArea, benchRef] : [cumLine, ddArea];
 
     chart.timeScale().fitContent();
 
     return () => {
       chart.remove();
       chartRef.current = null;
+      seriesRef.current = [];
     };
-  }, [points, showBenchmark, theme]);
+  }, [points, showBenchmark]);
+
+  // 테마 변경 — 줌·팬을 유지한 채 색만 갈아 끼운다.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const c = readChartTokens();
+    chart.applyOptions(chartLayoutOptions(c));
+    const [cumLine, ddArea, benchLine] = seriesRef.current;
+    cumLine?.applyOptions({ color: c.down });
+    benchLine?.applyOptions({ color: c.benchmark });
+    ddArea?.applyOptions({
+      topColor: c.drawdownTop,
+      bottomColor: c.drawdownBottom,
+      lineColor: c.drawdownLine,
+    });
+  }, [theme]);
 
   return (
     <div className={styles.chartWrap}>
@@ -690,6 +714,7 @@ function EquityCurveChart({
 function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const seriesRef = useRef<ISeriesApi<"Line" | "Area">[]>([]);
   const theme = useResolvedTheme();
 
   useEffect(() => {
@@ -698,13 +723,7 @@ function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
     const c = readChartTokens();
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { color: c.background }, textColor: c.text },
-      grid: {
-        vertLines: { color: c.grid },
-        horzLines: { color: c.grid },
-      },
-      rightPriceScale: { borderColor: c.border },
-      timeScale: { borderColor: c.border, timeVisible: false },
+      ...chartLayoutOptions(c),
     });
     chartRef.current = chart;
 
@@ -728,13 +747,29 @@ function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
       1,
     );
     ddArea.setData(toChartSeries(points, (p) => p.drawdown * 100));
+    seriesRef.current = [equityLine, ddArea];
 
     chart.timeScale().fitContent();
     return () => {
       chart.remove();
       chartRef.current = null;
+      seriesRef.current = [];
     };
-  }, [points, theme]);
+  }, [points]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const c = readChartTokens();
+    chart.applyOptions(chartLayoutOptions(c));
+    const [equityLine, ddArea] = seriesRef.current;
+    equityLine?.applyOptions({ color: c.equity });
+    ddArea?.applyOptions({
+      topColor: c.drawdownTop,
+      bottomColor: c.drawdownBottom,
+      lineColor: c.drawdownLine,
+    });
+  }, [theme]);
 
   return (
     <div className={styles.chartWrap}>

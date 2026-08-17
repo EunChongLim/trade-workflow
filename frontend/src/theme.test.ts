@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   THEME_PREFS,
+  THEME_PREF_LABEL,
   THEME_STORAGE_KEY,
   applyThemeAttr,
   isThemePref,
@@ -30,9 +31,30 @@ function fakeStorage(initial: Record<string, string> = {}, throws = false) {
 }
 
 describe("테마 선호 파싱", () => {
-  it("세 값만 유효하다", () => {
-    expect([...THEME_PREFS]).toEqual(["light", "dark", "system"]);
-    for (const p of THEME_PREFS) expect(isThemePref(p)).toBe(true);
+  // THEME_PREFS를 리터럴로 되받아 적는 건 상수 재기술이라 아무것도 못 잡는다
+  // (isThemePref도 THEME_PREFS로 구현돼 순환이다). 대신 **선호가 하나 늘었을 때
+  // 실제로 깨질 배선**을 잰다 — 라벨 누락과 해석 누락.
+  it("모든 선호에 UI 라벨이 있다 (없으면 셀렉트에 빈 항목이 뜬다)", () => {
+    for (const p of THEME_PREFS) {
+      expect(THEME_PREF_LABEL[p], `${p} 라벨 없음`).toBeTruthy();
+    }
+    expect(new Set(Object.values(THEME_PREF_LABEL)).size).toBe(THEME_PREFS.length);
+  });
+
+  it("모든 선호가 시스템 상태와 무관하게 light/dark 중 하나로 해석된다", () => {
+    for (const p of THEME_PREFS) {
+      for (const systemDark of [true, false]) {
+        expect(["light", "dark"], `${p}/${systemDark}`).toContain(
+          resolveTheme(p, systemDark),
+        );
+      }
+    }
+  });
+
+  it("선호가 아닌 값은 거른다", () => {
+    for (const bad of ["Dark", "auto", "", null, undefined, 0, {}, []]) {
+      expect(isThemePref(bad), String(bad)).toBe(false);
+    }
   });
 
   it("모르는 값·null·빈 문자열은 전부 system으로 떨어진다", () => {

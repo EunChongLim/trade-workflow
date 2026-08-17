@@ -31,7 +31,7 @@ import { categoryColorVar } from "./node-categories";
 import { NodeSearchPopover } from "./NodeSearchPopover";
 import styles from "./PipelineCanvas.module.css";
 import { defaultParamsFromSchema } from "./schema-utils";
-import { readToken, useResolvedTheme } from "./theme";
+import { FALLBACK_NEUTRAL, readToken, useResolvedTheme } from "./theme";
 import type { NodeMeta, NodeRunStatus } from "./types";
 import { isConnectionAllowed } from "./validate";
 
@@ -323,6 +323,6 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
  *  토큰을 지금 값으로 읽어서 넘긴다(테마가 바뀌면 아래 key로 다시 그린다). */
 function miniMapNodeColor(node: Node): string {
   const category = (node.data as CanvasNodeData | undefined)?.category ?? "";
-  return readToken(categoryColorVar(category), "");
+  return readToken(categoryColorVar(category), FALLBACK_NEUTRAL);
 }
 

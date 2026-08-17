@@ -38,14 +38,19 @@ describe("노드 카테고리 정합", () => {
     expect(missing).toEqual([]);
   });
 
-  it("팔레트 순서(CATEGORY_ORDER)가 모든 카테고리를 빠짐없이 담는다", () => {
-    expect([...CATEGORY_ORDER].sort()).toEqual([...NODE_CATEGORIES].sort());
+  // CATEGORY_ORDER는 NODE_CATEGORIES의 **별칭**이라 둘을 맞대면 항등식이다.
+  // 진짜 계약은 문서 주석이 말하는 것 — "팔레트 표시 순서 = 백엔드 열거 순서".
+  // 그래서 독립 사본인 BACKEND_CATEGORIES와 **순서까지** 맞댄다.
+  it("팔레트 순서가 백엔드 열거 순서와 같다 (정렬하지 않고 그대로)", () => {
+    expect([...CATEGORY_ORDER]).toEqual(BACKEND_CATEGORIES);
   });
 
-  it("모든 카테고리에 한국어/영문 라벨이 있다", () => {
-    for (const category of NODE_CATEGORIES) {
-      expect(CATEGORY_LABEL[category]).toBeTruthy();
-    }
+  it("모든 카테고리 라벨이 존재하고 서로 겹치지 않는다", () => {
+    // toBeTruthy만으로는 라벨 두 개가 같아도 통과한다 — 그러면 팔레트에
+    // 같은 이름의 섹션이 두 개 생겨 어느 쪽이 무엇인지 알 수 없다.
+    const labels = NODE_CATEGORIES.map((c) => CATEGORY_LABEL[c]);
+    expect(labels.filter((l) => !l || l.trim() === "")).toEqual([]);
+    expect(new Set(labels).size).toBe(NODE_CATEGORIES.length);
   });
 
   it("모든 카테고리에 미니맵·배지용 색 토큰이 있고, tokens.css가 그 토큰을 정의한다", () => {

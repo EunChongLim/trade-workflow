@@ -113,11 +113,29 @@ describe("BacktestMetricsView — 가정 고지 배너", () => {
     expect(summary.textContent).toContain("생존편향 있음");
   });
 
-  it("기본은 접힘 — 펼쳐야 4항목이 보인다", () => {
+  // jsdom은 닫힌 <details>의 자식도 그대로 렌더한다 — getByText만으로는
+  // "펼쳐야 보인다"가 검증되지 않는다(open을 true로 바꿔도 똑같이 통과).
+  // 진짜 계약은 **4항목이 details 안에 들어 있다**는 것: 밖으로 새면 접힘이
+  // 무의미해진다.
+  it("기본은 접힘이고, 4항목이 전부 details 안에 들어 있다", () => {
     const { container } = render(<BacktestMetricsView rows={[row()]} />);
-    expect(container.querySelector("details")?.open).toBe(false);
+    const details = container.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details?.open).toBe(false);
     for (const label of ["거래비용", "체결 가정", "생존편향", "지표 기준"]) {
-      expect(screen.getByText(label)).toBeTruthy();
+      const el = screen.getByText(label);
+      expect(details?.contains(el), `"${label}"이 details 밖에 있다`).toBe(true);
+    }
+    // 4항목은 접혀도 보이는 summary가 아니라 그 **바깥 본문**에 있어야 한다.
+    // (문자열 비교는 못 쓴다 — 요약 한 줄이 "생존편향 있음"처럼 같은 낱말을 쓴다.
+    //  잰다면 엘리먼트 위치를 재야 한다.)
+    const summary = details?.querySelector("summary");
+    expect(summary).not.toBeNull();
+    for (const label of ["거래비용", "체결 가정", "생존편향", "지표 기준"]) {
+      expect(
+        summary?.contains(screen.getByText(label)),
+        `"${label}" 항목이 summary 안에 있어 접어도 보인다`,
+      ).toBe(false);
     }
   });
 
