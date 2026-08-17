@@ -219,11 +219,59 @@ class _Position:
 
 
 def _day_close(ds, ticker: str, d: date) -> float | None:
-    """해당 영업일 종가 (MTM·강제청산용). 데이터 없으면 None."""
+    """해당 영업일 종가 (MTM·강제청산용). 데이터 없으면 None.
+
+    단일봉 경로 — ``_DayClosePrices``의 적재 구간 밖 폴백으로만 남는다.
+    """
     ohlcv = ds.get_ohlcv([ticker], d, d)
     if len(ohlcv) == 0:
         return None
     return float(ohlcv.iloc[0]["close"])
+
+
+class _DayClosePrices:
+    """런당 종가 프리페치 — 티커별로 **한 번** 받아 (ticker, date)→종가로 들고 있는다.
+
+    일별 MTM 곡선은 영업일 × 보유종목마다 종가를 묻는데, 그 요청이 그대로
+    ``get_ohlcv([t], d, d)``로 나가면 ``CachedDataSource``가 매번 티커 parquet
+    **파일 전체**를 읽고 단일 IO 뮤텍스를 통과한다(메모이제이션 없음). 3년·보유
+    3종이면 ~2,200회 전체 파일 읽기 — 곡선이라는 *계측*이 주력 워크플로인
+    백테스트의 IO를 지배한다.
+
+    적재 정책(보수적): **그 티커가 처음 필요해진 날부터 시뮬 캘린더 끝까지**.
+    - 발굴 결과가 시점마다 달라지므로 "전 구간 전 종목 선적재"는 하지 않는다.
+      보유가 생긴 티커만, 생긴 시점에 잔여 구간을 한 번 받는다.
+    - 상한이 ``business_days[-1]``(= 시뮬이 실제로 걷는 마지막 영업일)이라
+      프리페치가 시뮬 구간을 넘지 않는다. 캘린더 자체가 ``ds.get_business_days``
+      산출이라 ``CutoffDataSource``의 cutoff가 이미 반영돼 있고, 조회도 같은
+      ``ds``를 그대로 타므로 cutoff를 우회하지 않는다 — **look-ahead 위협면 0**.
+      (적재는 범위지만 조회는 항상 그날 키 1개다. 판정 함수가 미래 봉을 받는
+      경로는 생기지 않는다.)
+    - 적재 구간 밖 질의(하한 이전 날짜 등)는 원 경로 ``_day_close``로 폴백해
+      캐시가 답을 지어내지 않게 한다.
+    """
+
+    def __init__(self, ds, calendar_end: date) -> None:
+        self._ds = ds
+        self._end = calendar_end
+        self._closes: dict[tuple[str, date], float] = {}
+        self._loaded: dict[str, tuple[date, date]] = {}
+
+    def close(self, ticker: str, d: date) -> float | None:
+        loaded = self._loaded.get(ticker)
+        if loaded is None and d <= self._end:
+            self._load(ticker, d)
+            loaded = self._loaded.get(ticker)
+        if loaded is not None and loaded[0] <= d <= loaded[1]:
+            return self._closes.get((ticker, d))
+        return _day_close(self._ds, ticker, d)
+
+    def _load(self, ticker: str, start: date) -> None:
+        ohlcv = self._ds.get_ohlcv([ticker], start, self._end)
+        for _, row in ohlcv.iterrows():
+            bar_date = pd.Timestamp(row["date"]).date()
+            self._closes[(ticker, bar_date)] = float(row["close"])
+        self._loaded[ticker] = (start, self._end)
 
 
 @dataclass
@@ -252,10 +300,12 @@ class _CapitalBook:
     peak: float
     curve: list[dict[str, Any]] = field(default_factory=list)
 
-    def _equity(self, open_positions: list[_Position], ds, d: date) -> float:
+    def _equity(
+        self, open_positions: list[_Position], prices: "_DayClosePrices", d: date
+    ) -> float:
         total = self.cash
         for p in open_positions:
-            close = _day_close(ds, p.ticker, d)
+            close = prices.close(p.ticker, d)
             total += p.shares * (close if close is not None else p.entry_price)
         return total
 
@@ -263,7 +313,7 @@ class _CapitalBook:
         self,
         entry_price: float,
         open_positions: list[_Position],
-        ds,
+        prices: "_DayClosePrices",
         d: date,
         max_positions: int,
         size_multiplier: float = 1.0,
@@ -278,7 +328,7 @@ class _CapitalBook:
         from .rule_engine import decide_qty
 
         equity = (
-            self._equity(open_positions, ds, d)
+            self._equity(open_positions, prices, d)
             if self.compounding
             else self.initial
         )
@@ -302,9 +352,9 @@ class _CapitalBook:
         return proceeds - pos.shares * pos.entry_price * (1.0 + self.commission)
 
     def record_day(
-        self, d: date, open_positions: list[_Position], ds
+        self, d: date, open_positions: list[_Position], prices: "_DayClosePrices"
     ) -> None:
-        equity = self._equity(open_positions, ds, d)
+        equity = self._equity(open_positions, prices, d)
         self.peak = max(self.peak, equity)
         drawdown = (equity - self.peak) / self.peak if self.peak > 0 else 0.0
         self.curve.append(
@@ -358,11 +408,11 @@ class _SlotBook:
         self.realized += float(return_pct)
 
     def record_day(
-        self, d: date, open_positions: list[_Position], ds
+        self, d: date, open_positions: list[_Position], prices: "_DayClosePrices"
     ) -> None:
         unrealized = 0.0
         for p in open_positions:
-            close = _day_close(ds, p.ticker, d)
+            close = prices.close(p.ticker, d)
             price = close if close is not None else p.entry_price
             # 미실현도 확정과 같은 자 — 종가를 매도 체결가로 환산한 뒤 비용 차감.
             # (자본 basis의 ``_CapitalBook._equity``는 반대로 시장가 MTM을 쓴다.
@@ -412,6 +462,10 @@ class _BacktestEngine:
         business_days = ds.get_business_days(params.start_date, fetch_end)
         if not business_days:
             return _empty_trades_df()
+
+        # 종가 프리페치 — 일별 MTM이 영업일 × 보유종목마다 파일 전체를 읽던 것을
+        # 티커당 1회로. 상한은 시뮬이 실제로 걷는 마지막 영업일(look-ahead 0).
+        self._prices = _DayClosePrices(ds, business_days[-1])
 
         visit_days_all = [
             d for d in business_days if params.start_date <= d <= params.end_date
@@ -531,10 +585,10 @@ class _BacktestEngine:
             # 일별 MTM — 자본금 레이어면 현금계좌 평가, 아니면 슬롯 평가.
             # 청산 처리 직후 시점이라 확정분은 realized, 잔여분은 종가 MTM.
             if book is not None:
-                book.record_day(d, positions, ds)
+                book.record_day(d, positions, self._prices)
             else:
                 assert slot_book is not None
-                slot_book.record_day(d, positions, ds)
+                slot_book.record_day(d, positions, self._prices)
             exposure_samples.append(len(positions) / params.max_positions)
 
             # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op).
@@ -865,7 +919,7 @@ class _BacktestEngine:
         )
         if book is not None:
             shares, invested = book.size_and_buy(
-                entry_price, open_positions, ds, d, params.max_positions,
+                entry_price, open_positions, self._prices, d, params.max_positions,
                 size_multiplier=_weight_multiplier(entry.score_cols),
             )
             if shares < 1:
@@ -1021,14 +1075,14 @@ class _BacktestEngine:
         eligible = [p for p in positions if d > p.entry_date]
         if not eligible:
             return positions, []
-        equity = book._equity(positions, ds, d)
+        equity = book._equity(positions, self._prices, d)
         if equity <= 0:
             return positions, []
         threshold = params.account_stop_pct * equity
         survivors = [p for p in positions if d <= p.entry_date]
         trades: list[dict[str, Any]] = []
         for p in eligible:
-            close = _day_close(ds, p.ticker, d)
+            close = self._prices.close(p.ticker, d)
             if close is None:
                 survivors.append(p)
                 continue

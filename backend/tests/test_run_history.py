@@ -394,3 +394,125 @@ def test_experiment_fields_default_on_legacy_json_lines(tmp_path: Path):
 
     rec = RunHistory(maxlen=5, path=p).latest(0)
     assert rec is not None and rec.experiment_index == 0 and rec.in_sample_repeat == 0
+
+
+# ─────────────────────────────────────────────────────────────────────
+# in-sample 반복은 "같은 기간 + 같은 스펙"일 때만
+# (라운드 4 통합 리뷰 비차단 #2 — 우회 A/B가 경고를 자동 유발하던 문제)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _spec_ab(
+    start: str = "2023-01-02",
+    end: str = "2024-12-30",
+    *,
+    disabled: bool = False,
+    stop_loss: float = 0.05,
+    edge_target: str = "bt",
+) -> PipelineSpec:
+    return PipelineSpec.model_validate({
+        "nodes": [
+            {"id": "src", "type": "custom_tickers_source", "params": {"tickers": ["A"]}},
+            {
+                "id": "f1",
+                "type": "market_trend_filter",
+                "params": {"ma_days": 20},
+                "disabled": disabled,
+            },
+            {
+                "id": "bt",
+                "type": "trade",
+                "params": {
+                    "mode": "백테스트",
+                    "start_date": start,
+                    "end_date": end,
+                    "stop_loss_pct": stop_loss,
+                },
+            },
+        ],
+        "edges": [
+            {"source": "src", "target": "f1"},
+            {"source": "f1", "target": edge_target},
+        ],
+        "reference_time": "2024-03-31",
+    })
+
+
+def test_bypass_ab_does_not_count_as_in_sample_repeat():
+    """우회 토글 A/B(기간 동일·노드 하나만 off)는 반복이 아니다.
+
+    이슈 07의 본래 용도가 '정확히 한 비트만 다른 A/B'인데 그걸 하는 순간
+    「OOS 미검증」 경고가 뜨면 두 기능이 서로를 방해한다.
+    """
+    h = RunHistory(maxlen=10)
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    h.record(_spec_ab(disabled=True), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+
+
+def test_param_change_does_not_count_as_in_sample_repeat():
+    """손절 3 vs 5 같은 파라미터 탐색도 '다른 실험' — 같은 기간이어도 반복 아님."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_ab(stop_loss=0.03), _result(), workspace="user/a")
+    h.record(_spec_ab(stop_loss=0.05), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+
+
+def test_edge_rewire_does_not_count_as_in_sample_repeat():
+    h = RunHistory(maxlen=10)
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    h.record(_spec_ab(edge_target="src"), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+
+
+def test_identical_spec_and_period_still_counts_as_repeat():
+    """아무것도 바꾸지 않고 다시 돌린 경우 = 진짜 in-sample 반복."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 3
+
+
+def test_spec_fingerprint_ignores_node_and_edge_ordering():
+    """의미 없는 차이(순서)로 '다른 스펙'이 되면 경고가 반대로 죽는다."""
+    from swing_trader.run_history import spec_fingerprint
+
+    a = _spec_ab().model_dump(mode="json")
+    reordered_nodes = list(reversed(a["nodes"]))
+    reordered_edges = list(reversed(a["edges"]))
+    assert spec_fingerprint(a["nodes"], a["edges"]) == spec_fingerprint(
+        reordered_nodes, reordered_edges
+    )
+    # 파라미터 키 순서도 무의미한 차이
+    shuffled = [
+        {**n, "params": dict(reversed(list((n.get("params") or {}).items())))}
+        for n in a["nodes"]
+    ]
+    assert spec_fingerprint(a["nodes"], a["edges"]) == spec_fingerprint(
+        shuffled, a["edges"]
+    )
+
+
+def test_spec_fingerprint_separates_bypass_and_role_port():
+    """우회 플래그와 역할 포트는 전략이 달라지는 차이 — 지문이 갈려야 한다."""
+    from swing_trader.run_history import spec_fingerprint
+
+    a = _spec_ab().model_dump(mode="json")
+    b = _spec_ab(disabled=True).model_dump(mode="json")
+    assert spec_fingerprint(a["nodes"], a["edges"]) != spec_fingerprint(
+        b["nodes"], b["edges"]
+    )
+    ported = [{**e, "target_port": "청산"} for e in a["edges"]]
+    assert spec_fingerprint(a["nodes"], a["edges"]) != spec_fingerprint(
+        a["nodes"], ported
+    )
+
+
+def test_snapshotless_old_records_never_count_as_repeat():
+    """스펙 스냅샷이 없던 시절 기록과는 '같은 스펙'을 주장할 수 없다."""
+    h = RunHistory(maxlen=10)
+    rec = h.record(_spec_ab(), _result(), workspace="user/a")
+    rec.spec_nodes, rec.spec_edges = [], []  # 구 기록 재현
+    h.record(_spec_ab(), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1

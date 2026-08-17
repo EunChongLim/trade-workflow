@@ -65,6 +65,41 @@ def backtest_period(spec_nodes: list[dict[str, Any]]) -> tuple[str | None, str |
     return None, None
 
 
+def spec_fingerprint(
+    spec_nodes: list[dict[str, Any]], spec_edges: list[dict[str, Any]]
+) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """스펙 스냅샷의 **의미 있는 내용**만 뽑은 비교 지문.
+
+    in-sample 반복 판정의 "같은 스펙인가"를 결정한다. 비교 대상은 프론트
+    스펙 diff(``spec-diff.ts``, 이슈 08)와 같은 자리 — 노드 ``id·type·params·
+    disabled``와 엣지 ``source·target``이다. 여기에 엣지 ``target_port``(역할
+    포트)를 더한다: 발굴↔청산 재배선은 전략이 달라지는 차이라 같은 실험으로
+    셀 수 없다(경고를 덜 띄우는 방향이라 안전하다).
+
+    **정렬·키 순서는 무의미한 차이**라 정규화한다 — 그런 잡음으로 "다른 스펙"이
+    되면 진짜 반복에 경고가 안 뜬다(반대 방향 고장). 캔버스 좌표는 애초에
+    ``NodeSpec``에 없어(프론트 전용) 지문에 닿지 않는다.
+    """
+    nodes = tuple(sorted(
+        (
+            str(n.get("id")),
+            str(n.get("type")),
+            json.dumps(n.get("params") or {}, sort_keys=True, default=str),
+            bool(n.get("disabled")),
+        )
+        for n in spec_nodes
+    ))
+    edges = tuple(sorted(
+        (
+            str(e.get("source")),
+            str(e.get("target")),
+            str(e.get("target_port") or ""),
+        )
+        for e in spec_edges
+    ))
+    return nodes, edges
+
+
 def _to_json_line(rec: RunRecord) -> str:
     d = asdict(rec)
     d["at"] = rec.at.isoformat()
@@ -207,13 +242,16 @@ class RunHistory:
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         spec_dump = spec.model_dump(mode="json")
         spec_nodes = spec_dump.get("nodes", [])
+        spec_edges = spec_dump.get("edges", [])
         at = datetime.now(timezone.utc)
 
         # 카운터 산출 → 결과 metrics 스탬프 → 요약 build 순서를 한 락 안에서.
         # 순번은 "이 deque에 append되는 순간" 확정되는 사실이라 조회와 append가
         # 갈라지면 동시 실행에서 같은 번호가 두 번 나올 수 있다.
         with self._lock:
-            index, repeat, period = self._next_experiment_locked(workspace, spec_nodes)
+            index, repeat, period = self._next_experiment_locked(
+                workspace, spec_nodes, spec_edges
+            )
             _stamp_experiment(result, trade_ids, index, repeat, period)
             rec = RunRecord(
                 at=at,
@@ -225,7 +263,7 @@ class RunHistory:
                 },
                 trade_summaries=_build_summaries(result, trade_ids, daily_node_counts),
                 spec_nodes=spec_nodes,
-                spec_edges=spec_dump.get("edges", []),
+                spec_edges=spec_edges,
                 experiment_index=index,
                 in_sample_repeat=repeat,
             )
@@ -244,13 +282,22 @@ class RunHistory:
         return rec
 
     def _next_experiment_locked(
-        self, workspace: str | None, spec_nodes: list[dict[str, Any]]
+        self,
+        workspace: str | None,
+        spec_nodes: list[dict[str, Any]],
+        spec_edges: list[dict[str, Any]],
     ) -> tuple[int, int, tuple[str | None, str | None]]:
         """이번 런의 (순번, in-sample 반복 회수, 구간). 락 보유 상태에서만 호출.
 
         순번은 "직전 런의 번호 + 1" — ring buffer가 옛 런을 밀어내도 되돌아가지
         않는다(retained 개수로 세면 eviction마다 번호가 줄어든다). 번호를 모르는
         구 기록만 남았으면 retained 개수로 폴백한다.
+
+        in-sample 반복은 **같은 기간 + 같은 스펙**일 때만 센다. 기간만 보고 세면
+        우회 토글(이슈 07)·파라미터 탐색처럼 "한 비트만 다른 A/B" — 그 기능들의
+        본래 용도 — 를 하는 순간 「OOS 미검증」 경고가 자동으로 떠서 두 기능이
+        서로를 방해한다. 경고는 *아무것도 안 바꾸고 같은 구간을 다시 돌릴 때*의
+        신호여야 한다.
         """
         period = backtest_period(spec_nodes)
         prior = [r for r in self._records if r.workspace == workspace]
@@ -261,6 +308,9 @@ class RunHistory:
             last is not None
             and period != (None, None)
             and backtest_period(last.spec_nodes) == period
+            and last.spec_nodes  # 스냅샷 없는 구 기록과는 동일을 주장할 수 없다
+            and spec_fingerprint(spec_nodes, spec_edges)
+            == spec_fingerprint(last.spec_nodes, last.spec_edges)
         ):
             repeat = (last.in_sample_repeat or 1) + 1
         return index, repeat, period
