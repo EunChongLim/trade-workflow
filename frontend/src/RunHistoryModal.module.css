@@ -86,6 +86,19 @@
   font-weight: 600;
 }
 
+/* 구버전(metrics v1) 런 표식 — 신·구 숫자를 섞어 비교하지 못하게 하는 UI 차단기 */
+.legacyBadge {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10px;
+  color: #8a5a00;
+  background: #fff4dd;
+  border: 1px solid #f0d9a6;
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
 .detailBar {
   display: flex;
   align-items: center;

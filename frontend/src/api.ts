@@ -213,11 +213,16 @@ export interface RunHistoryItem {
   at: string;
   workspace: string | null;
   reference_time: string | null;
+  /** metrics v2 요약. metrics_version이 없으면 구버전(v1) 런 — 섞어 비교 금지. */
   summary: {
     total_return: number | null;
+    cagr: number | null;
+    excess_cagr: number | null;
     max_drawdown: number | null;
+    sharpe_ratio: number | null;
     win_rate: number | null;
     trade_count: number | null;
+    metrics_version: number | null;
   };
 }
 

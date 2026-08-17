@@ -18,6 +18,7 @@ import {
   type RunRecordDetail,
 } from "./api";
 import { BacktestMetricsView } from "./BacktestMetricsView";
+import { formatNumber, formatPoints, isLegacyMetrics } from "./backtest-metrics";
 import { CanvasNode } from "./CanvasNode";
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
@@ -349,7 +350,12 @@ export function RunHistoryModal({
                     <th>시각</th>
                     <th>기준일</th>
                     <th>수익률</th>
+                    <th>CAGR</th>
+                    <th title="초과 CAGR — 전략 CAGR − 코스피 CAGR">
+                      코스피 대비
+                    </th>
                     <th>MDD</th>
+                    <th>샤프</th>
                     <th>승률</th>
                     <th>거래</th>
                   </tr>
@@ -362,7 +368,17 @@ export function RunHistoryModal({
                       onClick={() => openDetail(it.run_id)}
                       title="클릭하면 이 런의 메트릭·거래·노드 카운트·플로우를 다시 봅니다"
                     >
-                      <td>{fmtAt(it.at)}</td>
+                      <td>
+                        {fmtAt(it.at)}
+                        {isLegacyMetrics(it.summary) && (
+                          <span
+                            className={styles.legacyBadge}
+                            title="이 런의 지표는 옛 정의(청산일 산술합·실현 기준 MDD·기간 미정규화 샤프)로 계산됐습니다. 새 지표와 섞어 비교하지 마세요 — 다시 실행하면 새 지표가 붙습니다."
+                          >
+                            구버전 지표
+                          </span>
+                        )}
+                      </td>
                       <td>{it.reference_time ?? "—"}</td>
                       <td
                         className={
@@ -375,7 +391,10 @@ export function RunHistoryModal({
                       >
                         {fmtPct(it.summary.total_return)}
                       </td>
+                      <td>{fmtPct(it.summary.cagr)}</td>
+                      <td>{formatPoints(it.summary.excess_cagr)}</td>
                       <td>{fmtPct(it.summary.max_drawdown)}</td>
+                      <td>{formatNumber(it.summary.sharpe_ratio)}</td>
                       <td>{fmtPct(it.summary.win_rate)}</td>
                       <td>{it.summary.trade_count ?? "—"}</td>
                     </tr>
