@@ -33,6 +33,9 @@ Thumbs.db
 # DataSource 디스크 캐시 (영업일 OHLCV/investor Parquet)
 .cache/
 
+# 조사·probe 스크립트가 .scratch/ 아래에 만드는 임시 캐시 (KIS 토큰·마스터 포함)
+.scratch/**/_probe_cache/
+
 # Secrets — .env.example만 추적
 .env
 .env.local
