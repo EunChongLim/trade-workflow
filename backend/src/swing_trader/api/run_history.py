@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..dependencies import get_run_history
-from ..run_history import RunRecord
+from ..run_history import RunRecord, backtest_period
 
 router = APIRouter()
 
@@ -32,13 +32,24 @@ _SUMMARY_METRIC_KEYS = (
 )
 
 
-def _summary_item(rec: RunRecord) -> dict[str, Any]:
+def _summary_item(rec: RunRecord, fallback_index: int) -> dict[str, Any]:
+    """목록 한 줄. ``fallback_index``는 카운터가 없던 시절 기록의 위치 기반 번호.
+
+    기간(start~end)은 스펙 스냅샷에서 읽으므로 옛 기록에도 소급 적용된다 —
+    기간이 다른 런이 나란히 놓여도 구분되게 하는 게 목적
+    (.scratch/product-benchmark/issues/06 C, 이슈 08이 이 컬럼에 의존).
+    """
     metrics = rec.trade_summaries[0]["metrics"] if rec.trade_summaries else {}
+    start, end = backtest_period(rec.spec_nodes)
     return {
         "run_id": rec.run_id,
         "at": rec.at.isoformat(),
         "workspace": rec.workspace,
         "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
+        "start_date": start,
+        "end_date": end,
+        "experiment_index": rec.experiment_index or fallback_index,
+        "in_sample_repeat": rec.in_sample_repeat,
         "summary": {k: metrics.get(k) for k in _SUMMARY_METRIC_KEYS},
     }
 
@@ -63,7 +74,9 @@ def list_run_history(
 ) -> list[dict[str, Any]]:
     if history is None:
         raise HTTPException(status_code=503, detail="run history unavailable")
-    return [_summary_item(r) for r in history.list_for(workspace)]
+    records = history.list_for(workspace)  # 최신순
+    total = len(records)
+    return [_summary_item(r, total - i) for i, r in enumerate(records)]
 
 
 @router.get("/run-history/{run_id}")

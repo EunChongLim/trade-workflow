@@ -32,6 +32,13 @@ export interface Metrics {
   slot_return_approx?: number;
   realized_max_drawdown?: number;
   trade_edge_ratio?: number;
+  // ── 연×월 행렬 · 드로다운 구간 · 실험 카운터 (이슈 06) ──
+  /** `{"2024": {"01": 0.021, …, "YTD": 0.153}}` — 값은 분수, 거래 없는 달도 0.0. */
+  monthly_returns?: MonthlyReturns;
+  benchmark_monthly_returns?: MonthlyReturns;
+  drawdown_events?: DrawdownEvent[];
+  /** 이 런이 이 캔버스의 몇 번째 백테스트인지 — run_history가 기록 시 찍는다. */
+  experiment?: ExperimentStamp;
   // ── 벤치마크 (지수 조회 실패 시 키 자체가 없음) ──
   benchmark_return?: number;
   benchmark_cagr?: number;
@@ -63,6 +70,30 @@ export interface EquityPoint {
   drawdown: number;
   /** 지수 buy&hold를 equity[0] 기준 정규화한 값. 벤치마크 없으면 부재. */
   benchmark_equity?: number;
+}
+
+/** 연 → 월(`"01"`…`"12"`) + `"YTD"` → 수익률(분수). 백엔드 `monthly_returns` 그대로. */
+export type MonthlyReturns = Record<string, Record<string, number>>;
+
+/** 고점 → 저점 → 회복 한 구간. `recovery_*`가 null이면 곡선 끝까지 미회복. */
+export interface DrawdownEvent {
+  peak_date: string;
+  trough_date: string;
+  recovery_date: string | null;
+  /** 저점/고점 − 1 (음수). */
+  depth: number;
+  /** 고점→저점 영업일. */
+  duration_days: number;
+  /** 저점→고점 복귀 영업일. 미회복이면 null. */
+  recovery_days: number | null;
+}
+
+/** 이 런의 실험 카운터 — 이력에 기록되는 순간 확정되는 사실. */
+export interface ExperimentStamp {
+  index: number;
+  in_sample_repeat: number;
+  period_start: string | null;
+  period_end: string | null;
 }
 
 export function asMetrics(row: Record<string, unknown>): Metrics | null {
@@ -157,6 +188,163 @@ export function formatBasisAssumption(
     return "슬롯 균등분할 가정 — 실제 주 단위 반올림·현금제약 미반영. 손익이 다음 베팅에 재투자되지 않습니다(비복리).";
   }
   return null;
+}
+
+// ── 월별 표 · 드로다운 표 · 과최적화 카운터 (이슈 06) ─────────────────────
+
+function asRecordDict(v: unknown): MonthlyReturns | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  return v as MonthlyReturns;
+}
+
+export function asMonthlyReturns(
+  m: MetricsLike | null | undefined,
+): MonthlyReturns | null {
+  return asRecordDict(m?.monthly_returns);
+}
+
+export function asBenchmarkMonthlyReturns(
+  m: MetricsLike | null | undefined,
+): MonthlyReturns | null {
+  return asRecordDict(m?.benchmark_monthly_returns);
+}
+
+export function asDrawdownEvents(
+  m: MetricsLike | null | undefined,
+): DrawdownEvent[] {
+  const e = m?.drawdown_events;
+  return Array.isArray(e) ? (e as DrawdownEvent[]) : [];
+}
+
+export function asExperiment(
+  m: MetricsLike | null | undefined,
+): ExperimentStamp | null {
+  const e = m?.experiment;
+  if (!e || typeof e !== "object") return null;
+  const r = e as Record<string, unknown>;
+  return typeof r.index === "number" ? (e as ExperimentStamp) : null;
+}
+
+export const MONTH_KEYS = [
+  "01", "02", "03", "04", "05", "06",
+  "07", "08", "09", "10", "11", "12",
+] as const;
+
+export interface MonthlyYearRow {
+  year: string;
+  /** 12칸 고정 — 백엔드가 0.0으로 채우지만 여기서도 빈칸을 0으로 메운다. */
+  months: number[];
+  ytd: number;
+  /** 벤치마크가 그 해를 덮을 때만. 없으면 병기 행을 그리지 않는다. */
+  benchmarkMonths?: number[];
+  benchmarkYtd?: number;
+}
+
+/** 월별 dict → 연도 오름차순 행. 표를 그리기 직전의 형태로 정규화한다.
+ *
+ *  12칸 고정이 이 함수의 계약 — 값이 없는 달을 건너뛰면 연도마다 열이
+ *  어긋나 "수익이 몇 달에 몰렸나"를 눈으로 셀 수 없게 된다.
+ */
+export function monthlyYearRows(
+  monthly: MonthlyReturns | null | undefined,
+  benchmark?: MonthlyReturns | null,
+): MonthlyYearRow[] {
+  if (!monthly) return [];
+  const pick = (src: Record<string, number> | undefined, key: string): number => {
+    const v = src?.[key];
+    return typeof v === "number" && Number.isFinite(v) ? v : 0;
+  };
+  return Object.keys(monthly)
+    .sort()
+    .map((year) => {
+      const row = monthly[year];
+      const bench = benchmark?.[year];
+      return {
+        year,
+        months: MONTH_KEYS.map((k) => pick(row, k)),
+        ytd: pick(row, "YTD"),
+        ...(bench
+          ? {
+              benchmarkMonths: MONTH_KEYS.map((k) => pick(bench, k)),
+              benchmarkYtd: pick(bench, "YTD"),
+            }
+          : {}),
+      };
+    });
+}
+
+/** 과최적화 경고 한 건 — **차단하지 않는다**. 판단은 사용자 몫, 도구는 센다. */
+export interface OverfitWarning {
+  id: "sample" | "sharpe" | "in-sample";
+  label: string;
+  /** 배지 툴팁 — 왜 이 숫자가 의심스러운지 한 줄. */
+  hint: string;
+}
+
+/** 표본 부족 기준 — 이보다 적은 거래 수는 승률·손익비가 우연에 흔들린다. */
+const MIN_TRADE_COUNT = 30;
+/** 현실적으로 도달하기 어려운 연율화 샤프 — 넘으면 구간 과적합을 의심한다. */
+const IMPLAUSIBLE_SHARPE = 3;
+
+/** 이 런에 달 경고 배지들 (QuantConnect 파워 게이지 방식 — 세어주기만).
+ *
+ *  샤프 기준은 **연율화 샤프(metrics v2)에만** 적용한다. v1의 샤프는 거래별
+ *  평균/표준편차라 아예 다른 자여서 같은 임계로 재면 오탐이 된다.
+ */
+export function overfitWarnings(
+  m: MetricsLike | null | undefined,
+  inSampleRepeat?: number | null,
+): OverfitWarning[] {
+  const out: OverfitWarning[] = [];
+  const trades = m?.trade_count;
+  if (typeof trades === "number" && trades < MIN_TRADE_COUNT) {
+    out.push({
+      id: "sample",
+      label: `표본 부족: 거래 ${trades}건`,
+      hint: `거래가 ${MIN_TRADE_COUNT}건 미만이면 승률·손익비가 몇 건의 운에 좌우됩니다. 이 런의 성과를 전략의 실력으로 읽지 마세요.`,
+    });
+  }
+  const sharpe = m?.sharpe_ratio;
+  if (
+    typeof m?.metrics_version === "number" &&
+    typeof sharpe === "number" &&
+    Number.isFinite(sharpe) &&
+    sharpe > IMPLAUSIBLE_SHARPE
+  ) {
+    out.push({
+      id: "sharpe",
+      label: `비현실적 샤프 ${sharpe.toFixed(1)} — 과최적화 의심`,
+      hint: `연율화 샤프 ${IMPLAUSIBLE_SHARPE} 초과는 실전에서 보기 어려운 값입니다. 표본이 짧거나 그 구간에 맞춰 파라미터를 고른 결과일 수 있습니다.`,
+    });
+  }
+  if (typeof inSampleRepeat === "number" && inSampleRepeat >= 2) {
+    out.push({
+      id: "in-sample",
+      label: `in-sample 반복 ${inSampleRepeat}회 — OOS 구간 미검증`,
+      hint: "같은 백테스트 구간을 반복해서 돌리고 있습니다. 그 구간에 맞는 값을 고르는 중일 수 있으니, 다른 기간(out-of-sample)에서도 확인하세요.",
+    });
+  }
+  return out;
+}
+
+/** 백테스트 구간 표기. 한쪽이라도 없으면 —(지어내지 않는다). */
+export function formatPeriod(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): string {
+  return start && end ? `${start} ~ ${end}` : "—";
+}
+
+/** 실험 순번 배지 문구. 번호를 모르는 기록(0)은 배지 자체를 달지 않는다. */
+export function experimentLabel(index: number | null | undefined): string | null {
+  return typeof index === "number" && index > 0
+    ? `이 캔버스에서 ${index}번째 백테스트`
+    : null;
+}
+
+/** 드로다운 표의 회복 소요일 — 미회복은 숫자 대신 그 사실을 적는다. */
+export function formatDrawdownDays(days: number | null | undefined): string {
+  return typeof days === "number" && Number.isFinite(days) ? `${days}일` : "미회복";
 }
 
 type Num = number | null | undefined;

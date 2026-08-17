@@ -17,22 +17,35 @@ import {
 import styles from "./BacktestMetricsView.module.css";
 import {
   asAssumptions,
+  asBenchmarkMonthlyReturns,
+  asDrawdownEvents,
   asEquityCurve,
+  asExperiment,
   asMetrics,
+  asMonthlyReturns,
   costShareOfTakeProfit,
+  experimentLabel,
   formatBasisAssumption,
+  formatDrawdownDays,
   formatEntryRule,
   formatNumber,
   formatPct,
+  formatPeriod,
   formatPoints,
   formatRatePct,
   formatWon,
   hasBenchmark,
   isLegacyMetrics,
+  overfitWarnings,
   roundTripCostPct,
   type Assumptions,
+  type DrawdownEvent,
   type EquityPoint,
+  type ExperimentStamp,
 } from "./backtest-metrics";
+import { MonthlyReturnsTable } from "./MonthlyReturnsTable";
+import { SortableTh } from "./SortableTh";
+import { useTableSort } from "./table-sort";
 
 interface CapitalMetrics {
   initial_capital: number;
@@ -105,8 +118,15 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
   const truncatedHint = (raw: string) =>
     `표본 절단 — 자산이 0 이하로 내려간 구간이 있어 일별 수익률 표본이 잘렸습니다. 이 표본에서 계산된 원값 ${raw}는 진단용이며 지표로 읽으면 안 됩니다.`;
 
+  // 실험 카운터·경고 배지 (이슈 06 C) — 세어줄 뿐 아무것도 막지 않는다.
+  const experiment = asExperiment(metrics);
+  const warnings = overfitWarnings(metrics, experiment?.in_sample_repeat);
+  const monthly = asMonthlyReturns(metrics);
+  const drawdownEvents = asDrawdownEvents(metrics);
+
   return (
     <div className={styles.wrap}>
+      <ExperimentBar experiment={experiment} warnings={warnings} />
       {assumptions && <AssumptionsBanner a={assumptions} basis={basis} />}
       {truncated && (
         <p className={styles.legacyNotice}>
@@ -269,6 +289,12 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         </MetricSection>
       ) : null}
 
+      <MonthlyReturnsTable
+        monthly={monthly}
+        benchmark={asBenchmarkMonthlyReturns(metrics)}
+      />
+      <DrawdownEventsTable events={drawdownEvents} />
+
       {equityCurve.length > 0 ? (
         <EquityCurveChart points={equityCurve} showBenchmark={benchmark} />
       ) : null}
@@ -277,6 +303,113 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
       {basis !== "capital" && capitalCurve && capitalCurve.length > 0 ? (
         <CapitalCurveChart points={capitalCurve} />
       ) : null}
+    </div>
+  );
+}
+
+/** 실험 카운터 + 과최적화 경고 배지 (.scratch/product-benchmark/issues/06 C).
+ *
+ *  수십 회의 파라미터 탐색을 **아무도 세어주지 않았고** 그 대부분이 같은
+ *  구간에서 이뤄졌다 — "몇 번째 시도였나"가 진짜 발견과 그 구간 과적합을
+ *  가르는 정보인데 어디에도 없었다. 여기서 세어준다.
+ *
+ *  **아무것도 차단하지 않는다** (QuantConnect 파워 게이지 방식). 판단은
+ *  사용자 몫이고 도구는 숫자를 세어 옆에 놓을 뿐이다.
+ */
+function ExperimentBar({
+  experiment,
+  warnings,
+}: {
+  experiment: ExperimentStamp | null;
+  warnings: ReturnType<typeof overfitWarnings>;
+}) {
+  const label = experimentLabel(experiment?.index);
+  if (!label && warnings.length === 0) return null;
+  const period = experiment
+    ? formatPeriod(experiment.period_start, experiment.period_end)
+    : "—";
+  return (
+    <div className={styles.experimentBar}>
+      {label && (
+        <span
+          className={styles.experimentBadge}
+          title="이 캔버스의 실행 이력에서 센 순번입니다. 같은 구간에서 시도를 거듭할수록 '좋은 결과'가 우연히 나올 확률도 함께 올라갑니다."
+        >
+          🧪 {label}
+        </span>
+      )}
+      {experiment && period !== "—" && (
+        <span className={styles.experimentPeriod} title="이 런의 백테스트 구간">
+          {period}
+        </span>
+      )}
+      {warnings.map((w) => (
+        <span key={w.id} className={styles.warnBadge} title={w.hint}>
+          ⚠ {w.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 드로다운 이벤트 표 (.scratch/product-benchmark/issues/06 B).
+ *
+ *  MDD 숫자 하나는 "며칠 만에 회복했나"를 말해주지 않는다 — 실제 감내
+ *  가능성은 회복 기간이 결정한다. 값은 백엔드가 곡선에서 뽑아 런 이력에
+ *  저장한 것을 그대로 읽는다(프론트 재계산 없음 = 이력과 같은 숫자).
+ */
+function DrawdownEventsTable({ events }: { events: DrawdownEvent[] }) {
+  const sort = useTableSort(events);
+  if (events.length === 0) return null;
+  return (
+    <div className={styles.tableBlock}>
+      <div className={styles.chartTitle}>
+        드로다운 구간
+        <span
+          className={styles.tableNote}
+          title="자산곡선의 고점 → 저점 → 고점 복귀 구간을 깊이 순으로 상위 5개. 지속 영업일은 고점에서 저점까지, 회복 소요일은 저점에서 고점 복귀까지입니다."
+        >
+          ⓘ 깊이 상위 5개
+        </span>
+      </div>
+      <div className={styles.tableScroll}>
+        <table className={styles.eventTable}>
+          <thead>
+            <tr>
+              <SortableTh sort={sort} column="peak_date">
+                고점일
+              </SortableTh>
+              <SortableTh sort={sort} column="trough_date">
+                저점일
+              </SortableTh>
+              <SortableTh sort={sort} column="recovery_date">
+                회복일
+              </SortableTh>
+              <SortableTh sort={sort} column="depth">
+                깊이
+              </SortableTh>
+              <SortableTh sort={sort} column="duration_days">
+                지속 영업일
+              </SortableTh>
+              <SortableTh sort={sort} column="recovery_days">
+                회복 소요일
+              </SortableTh>
+            </tr>
+          </thead>
+          <tbody>
+            {sort.rows.map((e) => (
+              <tr key={`${e.peak_date}-${e.trough_date}`}>
+                <td>{e.peak_date}</td>
+                <td>{e.trough_date}</td>
+                <td>{e.recovery_date ?? "미회복"}</td>
+                <td className={styles.cardValueNegative}>{formatPct(e.depth)}</td>
+                <td>{e.duration_days}일</td>
+                <td>{formatDrawdownDays(e.recovery_days)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

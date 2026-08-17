@@ -18,7 +18,13 @@ import {
   type RunRecordDetail,
 } from "./api";
 import { BacktestMetricsView } from "./BacktestMetricsView";
-import { formatNumber, formatPoints, isLegacyMetrics } from "./backtest-metrics";
+import {
+  formatNumber,
+  formatPeriod,
+  formatPoints,
+  isLegacyMetrics,
+  overfitWarnings,
+} from "./backtest-metrics";
 import { CanvasNode } from "./CanvasNode";
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
@@ -349,8 +355,14 @@ export function RunHistoryModal({
               <table className={styles.table}>
                 <thead>
                   <tr>
+                    <th title="이 캔버스에서 몇 번째 백테스트인가 — 같은 구간에서 시도를 거듭할수록 '좋은 결과'가 우연일 확률도 올라갑니다">
+                      #
+                    </th>
                     <th>시각</th>
                     <th>기준일</th>
+                    <th title="이 런의 백테스트 구간 (start ~ end) — 기간이 다르면 수익률을 나란히 비교할 수 없습니다">
+                      백테스트 기간
+                    </th>
                     <th>수익률</th>
                     <th>CAGR</th>
                     <th title="초과 CAGR — 전략 CAGR − 코스피 CAGR">
@@ -360,6 +372,9 @@ export function RunHistoryModal({
                     <th>샤프</th>
                     <th>승률</th>
                     <th>거래</th>
+                    <th title="표본 부족·비현실적 샤프·in-sample 반복 — 세어줄 뿐 아무것도 막지 않습니다. 마우스를 올리면 내용이 보입니다">
+                      경고
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -370,6 +385,9 @@ export function RunHistoryModal({
                       onClick={() => openDetail(it.run_id)}
                       title="클릭하면 이 런의 메트릭·거래·노드 카운트·플로우를 다시 봅니다"
                     >
+                      <td className={styles.experimentIndex}>
+                        {it.experiment_index > 0 ? it.experiment_index : "—"}
+                      </td>
                       <td>
                         {fmtAt(it.at)}
                         {isLegacyMetrics(it.summary) && (
@@ -382,6 +400,9 @@ export function RunHistoryModal({
                         )}
                       </td>
                       <td>{it.reference_time ?? "—"}</td>
+                      <td className={styles.period}>
+                        {formatPeriod(it.start_date, it.end_date)}
+                      </td>
                       <td
                         className={
                           typeof it.summary.total_return === "number"
@@ -399,6 +420,9 @@ export function RunHistoryModal({
                       <td>{formatNumber(it.summary.sharpe_ratio)}</td>
                       <td>{fmtPct(it.summary.win_rate)}</td>
                       <td>{it.summary.trade_count ?? "—"}</td>
+                      <td>
+                        <WarningMarks item={it} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -408,6 +432,24 @@ export function RunHistoryModal({
         )}
       </div>
     </div>
+  );
+}
+
+/** 목록 한 줄의 과최적화 경고 — 개수 + 툴팁 전문 (이슈 06 C).
+ *
+ *  목록은 여러 런을 나란히 훑는 자리라 배지를 전부 펼치면 행이 무너진다.
+ *  세어주기만 하고(차단 없음) 내용은 툴팁·상세 패널이 맡는다.
+ */
+function WarningMarks({ item }: { item: RunHistoryItem }) {
+  const warnings = overfitWarnings(item.summary, item.in_sample_repeat);
+  if (warnings.length === 0) return <span className={styles.noWarn}>—</span>;
+  return (
+    <span
+      className={styles.warnMark}
+      title={warnings.map((w) => `⚠ ${w.label}\n${w.hint}`).join("\n\n")}
+    >
+      ⚠ {warnings.length}
+    </span>
   );
 }
 

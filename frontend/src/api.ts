@@ -213,6 +213,14 @@ export interface RunHistoryItem {
   at: string;
   workspace: string | null;
   reference_time: string | null;
+  /** 백테스트 구간 — 스펙 스냅샷에서 읽는다. 라이브 런·구간 없는 런은 null.
+   *  (.scratch/product-benchmark/issues/06 C — 기간이 다른 런의 구분점) */
+  start_date: string | null;
+  end_date: string | null;
+  /** 이 캔버스에서 몇 번째 백테스트인가 (구 기록은 목록 위치로 폴백). */
+  experiment_index: number;
+  /** 직전 런과 같은 구간을 연속 몇 회째 돌렸나. 0=미상, 1=처음. */
+  in_sample_repeat: number;
   /** metrics v2 요약. metrics_version이 없으면 구버전(v1) 런 — 섞어 비교 금지. */
   summary: {
     total_return: number | null;

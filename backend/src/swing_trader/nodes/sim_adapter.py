@@ -1454,6 +1454,118 @@ def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _monthly_returns(
+    curve: list[dict[str, Any]], value_key: str = "equity"
+) -> dict[str, dict[str, float]]:
+    """일별 자산곡선 → ``{"2024": {"01": 0.021, ..., "YTD": 0.153}}``.
+
+    월 수익률 = 그 달 마지막 값 ÷ 직전 달 마지막 값 − 1 (첫 달의 기준선은
+    곡선 시작값). ``YTD``는 월들의 *합*이 아니라 연말/연초 비율 — 복리다.
+
+    **거래가 없는 달도 0.0으로 채운다** (.scratch/product-benchmark/issues/06 A):
+    수익이 몇 달에 몰려 있는지 보는 게 이 표의 목적이라 12열이 어긋나면 안 된다.
+    다만 그래서 "런이 걸치지 않은 달"과 "무변동인 달"이 같은 0.0으로 보인다 —
+    표를 읽을 때 구간(start~end)을 같이 봐야 한다.
+
+    ``value_key``로 ``benchmark_equity`` 계열도 같은 자로 잰다. 그 키가 하나라도
+    빠진 곡선(지수 조회 실패)은 빈 dict — 반쪽 표를 만들지 않는다.
+    """
+    series: list[tuple[date, float]] = []
+    for p in curve:
+        if value_key not in p:
+            return {}
+        try:
+            series.append((date.fromisoformat(str(p["date"])), float(p[value_key])))
+        except (ValueError, TypeError):
+            return {}
+    if not series:
+        return {}
+
+    # 월말(그 달 마지막 포인트) 값만 시간순으로 — 곡선은 이미 날짜 오름차순.
+    month_end: dict[tuple[int, int], float] = {}
+    for d, v in series:
+        month_end[(d.year, d.month)] = v
+
+    def _ratio(cur: float, base: float) -> float:
+        # 기준선이 0 이하(자산 소진)면 비율이 정의되지 않는다 — 0.0으로 두고
+        # 표를 살린다. 그 런은 equity_depleted 플래그가 이미 서 있다.
+        return cur / base - 1.0 if base > 0 else 0.0
+
+    out: dict[str, dict[str, float]] = {}
+    for year in sorted({y for y, _ in month_end}):
+        out[str(year)] = {f"{m:02d}": 0.0 for m in range(1, 13)}
+
+    prev = series[0][1]  # 첫 달의 기준선 = 곡선 시작값
+    year_base = series[0][1]
+    prev_year: int | None = None
+    for year, month in sorted(month_end):
+        if prev_year is not None and year != prev_year:
+            year_base = prev  # 새 해의 기준선 = 전년 마지막 값
+        value = month_end[(year, month)]
+        out[str(year)][f"{month:02d}"] = _ratio(value, prev)
+        out[str(year)]["YTD"] = _ratio(value, year_base)
+        prev, prev_year = value, year
+    return out
+
+
+def _drawdown_events(
+    curve: list[dict[str, Any]], top_n: int = 5
+) -> list[dict[str, Any]]:
+    """자산곡선 → 고점→저점→회복 구간, 깊이 내림차순 상위 ``top_n``개.
+
+    MDD 숫자 하나는 "며칠 만에 회복했나"에 답하지 못한다 — 실제 감내
+    가능성은 회복 기간이 결정한다 (.scratch/product-benchmark/issues/06 B).
+
+    - ``duration_days`` = 고점→저점 영업일(하락에 걸린 기간)
+    - ``recovery_days`` = 저점→고점 복귀 영업일. 곡선 끝까지 못 넘으면 None(미회복)
+    두 값은 겹치지 않는다 — 합이 그 구간 전체 길이다.
+    백엔드에 두는 이유: 런 이력에 함께 저장돼 나중에 런끼리 비교할 수 있어야 한다.
+    """
+    points: list[tuple[str, float]] = []
+    for p in curve:
+        try:
+            points.append((str(p["date"]), float(p["equity"])))
+        except (KeyError, ValueError, TypeError):
+            return []
+    if not points:
+        return []
+
+    events: list[dict[str, Any]] = []
+    peak_i = 0
+    trough_i: int | None = None
+
+    def _close(recovery_i: int | None) -> None:
+        assert trough_i is not None
+        peak_v = points[peak_i][1]
+        trough_v = points[trough_i][1]
+        events.append(
+            {
+                "peak_date": points[peak_i][0],
+                "trough_date": points[trough_i][0],
+                "recovery_date": points[recovery_i][0] if recovery_i is not None else None,
+                "depth": trough_v / peak_v - 1.0 if peak_v > 0 else 0.0,
+                "duration_days": trough_i - peak_i,
+                "recovery_days": recovery_i - trough_i if recovery_i is not None else None,
+            }
+        )
+
+    for i in range(1, len(points)):
+        value = points[i][1]
+        if value >= points[peak_i][1]:
+            if trough_i is not None:  # 고점 복귀 = 그 구간 종료
+                _close(i)
+                trough_i = None
+            peak_i = i
+        elif trough_i is None or value < points[trough_i][1]:
+            trough_i = i
+    if trough_i is not None:  # 곡선 끝까지 미회복
+        _close(None)
+
+    events = [e for e in events if e["depth"] < 0]
+    events.sort(key=lambda e: e["depth"])  # 가장 깊은(가장 음수) 것이 먼저
+    return events[:top_n]
+
+
 def _profit_factor(trades: list[dict[str, Any]]) -> float | None:
     """Σ(이익 거래 순손익) ÷ |Σ(손실 거래 순손익)|. 손실 0건이면 None.
 
@@ -1496,6 +1608,10 @@ def _compute_metrics(
         "avg_hold_days": avg_hold,
         "profit_factor": _profit_factor(trades),
         "exposure": statistics.mean(samples) if samples else 0.0,
+        # 연×월 행렬·드로다운 구간 — 곡선에서만 나오는 파생물(이슈 06 A·B).
+        # metrics에 실어 결과 패널과 런 이력이 같은 값을 본다.
+        "monthly_returns": _monthly_returns(equity_curve),
+        "drawdown_events": _drawdown_events(equity_curve),
         "equity_basis": equity_basis,
         "metrics_version": _METRICS_VERSION,
         "slot_return_approx": (
@@ -1577,6 +1693,10 @@ def _benchmark_metrics(
         "benchmark_return": bench["total_return"],
         "benchmark_cagr": bench["cagr"],
         "benchmark_max_drawdown": bench["max_drawdown"],
+        # 월별 표의 회색 병기 행 — 전략과 같은 자(월말/직전 월말)로 잰다.
+        "benchmark_monthly_returns": _monthly_returns(
+            curve, value_key="benchmark_equity"
+        ),
         # 어느 한쪽 CAGR이 미정의(자산 소진)면 초과분도 미정의
         "excess_cagr": (
             strategy_cagr - bench["cagr"]

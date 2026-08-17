@@ -49,8 +49,17 @@ _GOLDEN_METRICS: dict[str, object] = {
 }
 
 
+# 비교에서 빼는 키 — 성과 *값*이 아니라 (a) 파라미터 고지(assumptions, 이슈 03),
+# (b) 같은 곡선을 다르게 자른 표현(월별 행렬·드로다운 구간, 이슈 06). 후자는
+# equity_curve의 순수 파생이라 곡선을 못 박는 total_return·max_drawdown이
+# 그대로면 함께 그대로다 — 전용 스위트(test_backtest_monthly_drawdown.py)가 잰다.
+_NON_VALUE_KEYS = frozenset({"assumptions", "monthly_returns", "drawdown_events"})
+
+
 def _metrics_without_assumptions(df) -> dict[str, object]:
-    return {k: v for k, v in df.iloc[0]["metrics"].items() if k != "assumptions"}
+    return {
+        k: v for k, v in df.iloc[0]["metrics"].items() if k not in _NON_VALUE_KEYS
+    }
 
 
 def test_slippage_defaults_to_zero():

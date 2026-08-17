@@ -148,3 +148,111 @@ describe("BacktestMetricsView — 가정 고지 배너", () => {
     expect(screen.queryByText(/가정: 왕복 비용/)).toBeNull();
   });
 });
+
+describe("BacktestMetricsView — 실험 카운터·과최적화 배지 (이슈 06 C)", () => {
+  it("런에 실린 순번을 배지로 — 결과 패널이 이력을 다시 묻지 않는다", () => {
+    render(
+      <BacktestMetricsView
+        rows={[
+          row({
+            experiment: {
+              index: 7,
+              in_sample_repeat: 1,
+              period_start: "2023-01-02",
+              period_end: "2024-12-30",
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText(/이 캔버스에서 7번째 백테스트/)).toBeTruthy();
+    expect(screen.getByText(/2023-01-02 ~ 2024-12-30/)).toBeTruthy();
+  });
+
+  it("거래 30건 미만이면 표본 부족 배지 — 차단하지는 않는다", () => {
+    render(<BacktestMetricsView rows={[row({ trade_count: 4 })]} />);
+    expect(screen.getByText(/표본 부족: 거래 4건/)).toBeTruthy();
+    expect(screen.getByText("승률")).toBeTruthy(); // 지표 카드는 그대로 보인다
+  });
+
+  it("연율화 샤프 3 초과면 과최적화 의심 배지", () => {
+    render(<BacktestMetricsView rows={[row({ sharpe_ratio: 4.2 })]} />);
+    expect(screen.getByText(/비현실적 샤프 4.2/)).toBeTruthy();
+  });
+
+  it("v1 런(metrics_version 없음)의 샤프에는 배지를 달지 않는다", () => {
+    render(
+      <BacktestMetricsView
+        rows={[row({ metrics_version: undefined, sharpe_ratio: 9 })]}
+      />,
+    );
+    expect(screen.queryByText(/비현실적 샤프/)).toBeNull();
+  });
+
+  it("같은 구간 반복이면 OOS 미검증 배지", () => {
+    render(
+      <BacktestMetricsView
+        rows={[
+          row({
+            experiment: {
+              index: 5,
+              in_sample_repeat: 4,
+              period_start: "2023-01-02",
+              period_end: "2024-12-30",
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText(/in-sample 반복 4회/)).toBeTruthy();
+  });
+});
+
+describe("BacktestMetricsView — 월별 표·드로다운 표 (이슈 06 A·B)", () => {
+  const withCurveExtras = row({
+    trade_count: 40,
+    monthly_returns: { "2024": { "01": 0.05, YTD: 0.05 } },
+    drawdown_events: [
+      {
+        peak_date: "2024-03-04",
+        trough_date: "2024-03-20",
+        recovery_date: "2024-05-02",
+        depth: -0.12,
+        duration_days: 12,
+        recovery_days: 29,
+      },
+      {
+        peak_date: "2024-08-01",
+        trough_date: "2024-08-20",
+        recovery_date: null,
+        depth: -0.07,
+        duration_days: 14,
+        recovery_days: null,
+      },
+    ],
+  });
+
+  it("월별 수익률 표를 함께 그린다", () => {
+    render(<BacktestMetricsView rows={[withCurveExtras]} />);
+    expect(screen.getByText("월별 수익률")).toBeTruthy();
+    expect(screen.getByText("2024")).toBeTruthy();
+  });
+
+  it("드로다운 표에 고점·저점·회복·깊이·기간이 있다", () => {
+    render(<BacktestMetricsView rows={[withCurveExtras]} />);
+    expect(screen.getByText("2024-03-04")).toBeTruthy();
+    expect(screen.getByText("-12.00%")).toBeTruthy();
+    expect(screen.getByText("29일")).toBeTruthy();
+  });
+
+  it("미회복 구간은 회복일·회복 소요일을 '미회복'으로", () => {
+    render(<BacktestMetricsView rows={[withCurveExtras]} />);
+    expect(screen.getAllByText("미회복").length).toBe(2); // 회복일 + 소요일
+  });
+
+  it("데이터가 없는 런은 두 표 모두 그리지 않는다", () => {
+    render(<BacktestMetricsView rows={[row()]} />);
+    expect(screen.queryByText("월별 수익률")).toBeNull();
+    expect(screen.queryByText("드로다운 구간")).toBeNull();
+  });
+});

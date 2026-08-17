@@ -182,3 +182,82 @@
   width: 100%;
   height: 220px;
 }
+
+/* 실험 카운터 · 과최적화 경고 배지 (이슈 06 C) — 차단하지 않는 카운터라
+   에러 톤(빨강)이 아니라 주의 톤(노랑)까지만 쓴다.
+   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
+   counter #3a5f8a/#eef4fb/#cfe0f2 · warn #7a5a00/#fff8e1/#f0d68a · muted #6e6e73 */
+.experimentBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.experimentBadge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #3a5f8a;
+  background: #eef4fb;
+  border: 1px solid #cfe0f2;
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: help;
+}
+
+.experimentPeriod {
+  font-size: 11px;
+  color: #6e6e73;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.warnBadge {
+  font-size: 11px;
+  color: #7a5a00;
+  background: #fff8e1;
+  border: 1px solid #f0d68a;
+  border-radius: 999px;
+  padding: 2px 8px;
+  cursor: help;
+}
+
+/* 드로다운 구간 표 (이슈 06 B) */
+.tableBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tableNote {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 11px;
+  color: #8a8a90;
+  cursor: help;
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.eventTable {
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.eventTable th,
+.eventTable td {
+  border: 1px solid #e5e5e7;
+  padding: 3px 8px;
+  text-align: right;
+}
+
+.eventTable th {
+  background: #f8f8fa;
+  color: #6e6e73;
+  font-weight: 600;
+}

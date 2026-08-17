@@ -41,6 +41,28 @@ class RunRecord:
     # edges는 이력 모달 플로우 시각화용 (.scratch/history-monitor-merge/issues/01).
     spec_nodes: list[dict[str, Any]] = field(default_factory=list)
     spec_edges: list[dict[str, Any]] = field(default_factory=list)
+    # 실험 카운터 (.scratch/product-benchmark/issues/06 C) — 0 = 이 필드가
+    # 없던 시절의 기록(미상). 파라미터 탐색을 아무도 세어주지 않아 "A35 채택이
+    # 진짜 발견인지 그 구간 과적합인지"를 가를 정보가 없던 것을 메운다.
+    experiment_index: int = 0  # 이 캔버스에서 몇 번째 백테스트인가
+    in_sample_repeat: int = 0  # 직전 런과 같은 구간을 연속 몇 회째 돌렸나(1=처음)
+
+
+def backtest_period(spec_nodes: list[dict[str, Any]]) -> tuple[str | None, str | None]:
+    """스펙 스냅샷에서 백테스트 구간(start~end)을 읽는다. 없으면 (None, None).
+
+    이력 목록의 기간 컬럼과 in-sample 반복 판정의 공통 출처 — 스냅샷에서 읽으므로
+    이 기능 이전에 기록된 런에도 소급 적용된다. trade 노드가 여럿이면 첫 번째.
+    라이브 모드처럼 구간이 없는 런은 **지어내지 않고 비운다**.
+    """
+    for n in spec_nodes:
+        if n.get("type") != "trade":
+            continue
+        params = n.get("params") or {}
+        start, end = params.get("start_date"), params.get("end_date")
+        if start and end:
+            return str(start), str(end)
+    return None, None
 
 
 def _to_json_line(rec: RunRecord) -> str:
@@ -64,9 +86,79 @@ def _from_json_line(line: str) -> RunRecord | None:
             trade_summaries=d.get("trade_summaries") or [],
             spec_nodes=d.get("spec_nodes") or [],
             spec_edges=d.get("spec_edges") or [],
+            experiment_index=int(d.get("experiment_index") or 0),
+            in_sample_repeat=int(d.get("in_sample_repeat") or 0),
         )
     except (ValueError, KeyError, TypeError):
         return None  # 손상 라인 관용 skip — store.py _read 패턴
+
+
+def _stamp_experiment(
+    result: PipelineResult,
+    trade_ids: list[str],
+    index: int,
+    repeat: int,
+    period: tuple[str | None, str | None],
+) -> None:
+    """이번 런의 실험 카운터를 결과 행의 ``metrics``에 찍는다 — in-place.
+
+    "이 캔버스에서 N번째 백테스트"는 **이력에 기록되는 순간 생기는 사실**이고
+    그 사실의 유일한 소유자가 여기다. 결과 패널이 이력을 따로 조회하지 않고도
+    같은 배지를 말할 수 있게, 기록과 동시에 그 런의 지표에 남긴다
+    (.scratch/product-benchmark/issues/06 C).
+
+    행마다 metrics dict가 따로라(``_build_trades_df``가 행별 복사) 전 행에 찍는다.
+    """
+    info = {
+        "index": index,
+        "in_sample_repeat": repeat,
+        "period_start": period[0],
+        "period_end": period[1],
+    }
+    for node_id in trade_ids:
+        for row in result.node_results.get(node_id, []):
+            metrics = row.get("metrics")
+            if isinstance(metrics, dict):
+                metrics["experiment"] = dict(info)
+
+
+def _build_summaries(
+    result: PipelineResult,
+    trade_ids: list[str],
+    daily_node_counts: dict[str, list[dict[str, Any]]] | None,
+) -> list[dict[str, Any]]:
+    """trade 노드별 저장 요약 — 거래는 전량, 행 안의 복제 컬럼만 strip."""
+    # 행마다 중복되는 무거운 컬럼만 strip — 정보 손실 없음 (top-level 보존)
+    _STRIP = frozenset({
+        "metrics", "diagnostics", "ohlcv",
+        "equity_curve", "capital_curve", "daily_node_counts",
+    })
+    summaries: list[dict[str, Any]] = []
+    for node_id in trade_ids:
+        rows = result.node_results.get(node_id, [])
+        light = [
+            {
+                k: v.isoformat() if isinstance(v, date) else v
+                for k, v in r.items()
+                if k not in _STRIP
+            }
+            for r in rows
+        ]
+        summaries.append({
+            "node_id": node_id,
+            "trade_count": len(rows),
+            "metrics": (rows[0].get("metrics") if rows else None) or {},
+            "diagnostics": (rows[0].get("diagnostics") if rows else None) or {},
+            "equity_curve": (rows[0].get("equity_curve") if rows else None) or [],
+            "capital_curve": (rows[0].get("capital_curve") if rows else None) or [],
+            "daily_node_counts": (
+                ((rows[0].get("daily_node_counts") if rows else None) or [])
+                or (daily_node_counts or {}).get(node_id)
+                or []
+            ),
+            "trades": light,
+        })
+    return summaries
 
 
 class RunHistory:
@@ -113,48 +205,30 @@ class RunHistory:
         그 폴백. 행에 실려 있으면(정상 런) 행-lift가 단일 진실로 우선한다.
         """
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
-        summaries = []
-        # 행마다 중복되는 무거운 컬럼만 strip — 정보 손실 없음 (top-level 보존)
-        _STRIP = frozenset({
-            "metrics", "diagnostics", "ohlcv",
-            "equity_curve", "capital_curve", "daily_node_counts",
-        })
-        for node_id in trade_ids:
-            rows = result.node_results.get(node_id, [])
-            light = [
-                {
-                    k: v.isoformat() if isinstance(v, date) else v
-                    for k, v in r.items()
-                    if k not in _STRIP
-                }
-                for r in rows
-            ]
-            summaries.append({
-                "node_id": node_id,
-                "trade_count": len(rows),
-                "metrics": (rows[0].get("metrics") if rows else None) or {},
-                "diagnostics": (rows[0].get("diagnostics") if rows else None) or {},
-                "equity_curve": (rows[0].get("equity_curve") if rows else None) or [],
-                "capital_curve": (rows[0].get("capital_curve") if rows else None) or [],
-                "daily_node_counts": (
-                    ((rows[0].get("daily_node_counts") if rows else None) or [])
-                    or (daily_node_counts or {}).get(node_id)
-                    or []
-                ),
-                "trades": light,
-            })
+        spec_dump = spec.model_dump(mode="json")
+        spec_nodes = spec_dump.get("nodes", [])
         at = datetime.now(timezone.utc)
-        rec = RunRecord(
-            at=at,
-            run_id=at.strftime("%Y%m%dT%H%M%S%f"),
-            workspace=workspace,
-            reference_time=spec.reference_time,
-            node_row_counts={nid: len(rows) for nid, rows in result.node_results.items()},
-            trade_summaries=summaries,
-            spec_nodes=(_spec_dump := spec.model_dump(mode="json")).get("nodes", []),
-            spec_edges=_spec_dump.get("edges", []),
-        )
+
+        # 카운터 산출 → 결과 metrics 스탬프 → 요약 build 순서를 한 락 안에서.
+        # 순번은 "이 deque에 append되는 순간" 확정되는 사실이라 조회와 append가
+        # 갈라지면 동시 실행에서 같은 번호가 두 번 나올 수 있다.
         with self._lock:
+            index, repeat, period = self._next_experiment_locked(workspace, spec_nodes)
+            _stamp_experiment(result, trade_ids, index, repeat, period)
+            rec = RunRecord(
+                at=at,
+                run_id=at.strftime("%Y%m%dT%H%M%S%f"),
+                workspace=workspace,
+                reference_time=spec.reference_time,
+                node_row_counts={
+                    nid: len(rows) for nid, rows in result.node_results.items()
+                },
+                trade_summaries=_build_summaries(result, trade_ids, daily_node_counts),
+                spec_nodes=spec_nodes,
+                spec_edges=spec_dump.get("edges", []),
+                experiment_index=index,
+                in_sample_repeat=repeat,
+            )
             self._records.append(rec)
             if self._path is not None:
                 try:
@@ -168,6 +242,28 @@ class RunHistory:
                         "run_history 영속 실패 — 메모리 기록만 유지", exc_info=True
                     )
         return rec
+
+    def _next_experiment_locked(
+        self, workspace: str | None, spec_nodes: list[dict[str, Any]]
+    ) -> tuple[int, int, tuple[str | None, str | None]]:
+        """이번 런의 (순번, in-sample 반복 회수, 구간). 락 보유 상태에서만 호출.
+
+        순번은 "직전 런의 번호 + 1" — ring buffer가 옛 런을 밀어내도 되돌아가지
+        않는다(retained 개수로 세면 eviction마다 번호가 줄어든다). 번호를 모르는
+        구 기록만 남았으면 retained 개수로 폴백한다.
+        """
+        period = backtest_period(spec_nodes)
+        prior = [r for r in self._records if r.workspace == workspace]
+        last = prior[-1] if prior else None
+        index = (last.experiment_index or len(prior)) + 1 if last else 1
+        repeat = 1
+        if (
+            last is not None
+            and period != (None, None)
+            and backtest_period(last.spec_nodes) == period
+        ):
+            repeat = (last.in_sample_repeat or 1) + 1
+        return index, repeat, period
 
     def latest(self, index: int = 0) -> RunRecord | None:
         """전역 최신 — index=0이 가장 최근. 범위 밖이면 None."""

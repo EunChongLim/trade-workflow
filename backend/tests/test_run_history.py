@@ -279,3 +279,118 @@ def test_load_compact_rewrite_failure_keeps_loaded_records(
     h2 = RunHistory(maxlen=5, path=p)  # no raise
     assert h2.latest(0) is not None
     assert h2.latest(0).workspace == "user/gc"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 실험 카운터 — "이 캔버스에서 몇 번째 백테스트인가"
+# (.scratch/product-benchmark/issues/06 C)
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _spec_period(start: str, end: str) -> PipelineSpec:
+    return PipelineSpec.model_validate({
+        "nodes": [
+            {
+                "id": "bt",
+                "type": "trade",
+                "params": {"mode": "백테스트", "start_date": start, "end_date": end},
+            }
+        ],
+        "edges": [],
+        "reference_time": "2024-03-31",
+    })
+
+
+def test_backtest_period_reads_first_trade_node_dates():
+    from swing_trader.run_history import backtest_period
+
+    spec = _spec_period("2023-01-02", "2024-12-30")
+    nodes = spec.model_dump(mode="json")["nodes"]
+    assert backtest_period(nodes) == ("2023-01-02", "2024-12-30")
+    # 백테스트 기간이 없는 스펙(라이브 모드·구 기록)은 정직하게 비운다
+    assert backtest_period([{"id": "bt", "type": "trade", "params": {}}]) == (None, None)
+    assert backtest_period([]) == (None, None)
+
+
+def test_experiment_index_counts_per_canvas():
+    """카운터는 캔버스 키별 — 다른 캔버스의 런이 번호를 밀지 않는다."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    assert h.latest_for("user/a").experiment_index == 2
+    assert h.latest_for("draft").experiment_index == 1
+
+
+def test_experiment_index_survives_eviction():
+    """ring buffer가 옛 런을 밀어내도 번호는 되돌아가지 않는다 —
+    직전 런이 자기 번호를 들고 있으므로 거기서 이어 센다."""
+    h = RunHistory(maxlen=2)
+    for _ in range(4):
+        h.record(_spec_with_trade(), _result(), workspace="user/a")
+    assert h.latest_for("user/a").experiment_index == 4
+
+
+def test_in_sample_repeat_counts_consecutive_same_period_runs():
+    """같은 구간을 반복해 돌리면 몇 회째인지 — OOS 미검증 경고의 근거."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+    h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 2
+    # 구간을 바꾸면 리셋 (= OOS로 나갔다)
+    h.record(_spec_period("2022-01-03", "2022-12-29"), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+
+
+def test_in_sample_repeat_ignores_other_canvas_runs():
+    h = RunHistory(maxlen=10)
+    h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
+    h.record(_spec_period("2019-01-02", "2019-12-30"), _result(), workspace="draft")
+    h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 2
+
+
+def test_period_unknown_runs_never_count_as_in_sample_repeat():
+    """기간을 모르는 런(라이브·구 스펙)끼리는 '같은 구간'이라 할 수 없다."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    h.record(_spec_with_trade(), _result(), workspace="user/a")
+    assert h.latest_for("user/a").in_sample_repeat == 1
+
+
+def test_record_stamps_experiment_onto_result_metrics():
+    """순번은 이력에 기록되는 순간 확정되는 사실 — 그 런의 metrics에 함께 남긴다.
+
+    결과 패널이 이력을 다시 조회하지 않고도 「N번째 백테스트」를 말할 수 있는
+    유일한 경로 (기록자 = run_history가 유일한 소유자).
+    """
+    h = RunHistory(maxlen=10)
+    res = _result()
+    res.node_results["bt"] = [dict(res.node_results["bt"][0]) for _ in range(3)]
+    h.record(_spec_period("2023-01-02", "2024-12-30"), res, workspace="user/a")
+
+    for row in res.node_results["bt"]:  # 행마다 metrics가 따로라 전 행에 찍는다
+        exp = row["metrics"]["experiment"]
+        assert exp["index"] == 1
+        assert exp["in_sample_repeat"] == 1
+        assert exp["period_start"] == "2023-01-02"
+        assert exp["period_end"] == "2024-12-30"
+    # 저장된 요약에도 같은 값이 실려 이력 재열람에서 같은 배지가 뜬다
+    assert h.latest(0).trade_summaries[0]["metrics"]["experiment"]["index"] == 1
+
+
+def test_experiment_fields_default_on_legacy_json_lines(tmp_path: Path):
+    """구 스키마 라인(카운터 필드 없음)도 기동 실패 없이 로드된다."""
+    import json as _json
+
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="user/old")
+    d = _json.loads(p.read_text(encoding="utf-8").strip().splitlines()[-1])
+    d.pop("experiment_index", None)
+    d.pop("in_sample_repeat", None)
+    p.write_text(_json.dumps(d, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    rec = RunHistory(maxlen=5, path=p).latest(0)
+    assert rec is not None and rec.experiment_index == 0 and rec.in_sample_repeat == 0
