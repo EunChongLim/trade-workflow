@@ -17,11 +17,19 @@ const GROUPS: ShortcutGroup[] = [
   {
     title: "편집",
     rows: [
-      { keys: ["Ctrl/⌘", "Z"], description: "되돌리기 (노드·엣지 구조 변경)" },
+      {
+        keys: ["Ctrl/⌘", "Z"],
+        description:
+          "되돌리기 — 노드·엣지 구조 변경 단위. 그 사이의 파라미터 수정도 함께 되돌아갑니다",
+      },
       { keys: ["Ctrl/⌘", "Shift", "Z"], description: "다시 실행" },
       { keys: ["Ctrl", "Y"], description: "다시 실행 (대체 키)" },
       { keys: ["Ctrl/⌘", "D"], description: "선택 노드 복제 (+40px)" },
-      { keys: ["Ctrl/⌘", "C"], description: "선택 노드 복사 (앱 내 클립보드)" },
+      {
+        keys: ["Ctrl/⌘", "C"],
+        description:
+          "선택 노드 복사 (앱 내 클립보드) — 복사한 노드는 캔버스를 바꿔도 유지됩니다",
+      },
       { keys: ["Ctrl/⌘", "V"], description: "붙여넣기" },
       { keys: ["Delete"], description: "선택 노드·엣지 삭제" },
       { keys: ["Backspace"], description: "선택 노드·엣지 삭제 (Delete와 동일)" },

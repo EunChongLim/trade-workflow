@@ -4,6 +4,7 @@ import type { Edge, Node } from "@xyflow/react";
 import {
   EMPTY_HISTORY,
   HISTORY_LIMIT,
+  advanceHistory,
   canRedo,
   canUndo,
   recordSnapshot,
@@ -105,6 +106,42 @@ describe("recordSnapshot", () => {
     const h = recordSnapshot(EMPTY_HISTORY, snap([node("n1")]));
     expect(EMPTY_HISTORY.past).toEqual([]);
     expect(h).not.toBe(EMPTY_HISTORY);
+  });
+});
+
+describe("advanceHistory (디바운스 상태 전이)", () => {
+  it("undo/redo·캔버스 교체 적용분은 skip — 지문이 달라도 기록하지 않는다", () => {
+    expect(advanceHistory("A", "B", true)).toBe("skip");
+    expect(advanceHistory("A", "A", true)).toBe("skip");
+  });
+
+  it("구조가 바뀌면 record", () => {
+    expect(advanceHistory("A", "B", false)).toBe("record");
+  });
+
+  it("구조가 같으면 rebase — 대기 중 기록을 **취소**한다", () => {
+    expect(advanceHistory("A", "A", false)).toBe("rebase");
+  });
+
+  // 실버그 재현 (리뷰 차단 2): 엣지 있는 draft를 로드하면
+  //   커밋1 = 노드만(엣지 []), 커밋2 = 엣지 복원
+  // 커밋1이 record를 예약하고 커밋2가 rebase를 돌려준다. rebase에서 예약을
+  // 취소하지 않으면 아무 편집도 안 한 앱에서 undo 버튼이 활성화된다.
+  it("드래프트 엣지 복원 시퀀스는 record → rebase(취소)로 끝난다", () => {
+    const nodes = [node("n1"), node("n2")];
+    const edges = [edge("n1", "n2")];
+    const draftSig = structureSignature(nodes, edges);
+    const noEdgeSig = structureSignature(nodes, []);
+
+    expect(advanceHistory(noEdgeSig, draftSig, false)).toBe("record");
+    expect(advanceHistory(draftSig, draftSig, false)).toBe("rebase");
+  });
+
+  it("드래그했다가 제자리로 되돌리면 rebase — no-op 항목이 쌓이지 않는다", () => {
+    const before = structureSignature([node("n1", 0, 0)], []);
+    const moved = structureSignature([node("n1", 80, 0)], []);
+    expect(advanceHistory(moved, before, false)).toBe("record");
+    expect(advanceHistory(before, before, false)).toBe("rebase");
   });
 });
 

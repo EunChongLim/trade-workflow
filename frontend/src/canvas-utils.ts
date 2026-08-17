@@ -23,6 +23,23 @@ export function nextNodeId(type: string, existingIds: Iterable<string>): string 
   return `${type}-${max + 1}`;
 }
 
+/** 엣지 ID 채번 — 연결 생성·복제가 같은 규칙을 쓴다.
+ *
+ *  결정적(deterministic) 규칙이다: 같은 (source, target, 핸들) 조합이면 같은 ID.
+ *  React Flow의 ``addEdge``가 동일 연결을 이미 걸러 주므로 중복 ID는 생기지
+ *  않고, 타임스탬프가 없어 저장 → 복원 → 재저장에도 ID가 흔들리지 않는다.
+ */
+export function edgeId(
+  source: string,
+  target: string,
+  sourceHandle?: string | null,
+  targetHandle?: string | null,
+): string {
+  const s = sourceHandle ? `:${sourceHandle}` : "";
+  const t = targetHandle ? `:${targetHandle}` : "";
+  return `e-${source}${s}-${target}${t}`;
+}
+
 export interface Subgraph {
   nodes: Node[];
   edges: Edge[];
@@ -74,7 +91,13 @@ export function cloneSubgraph(
     .map((e) => {
       const source = idMap.get(e.source)!;
       const target = idMap.get(e.target)!;
-      return { ...e, id: `e-${source}-${target}`, source, target, selected: true };
+      return {
+        ...e,
+        id: edgeId(source, target, e.sourceHandle, e.targetHandle),
+        source,
+        target,
+        selected: true,
+      };
     });
 
   return { nodes, edges };

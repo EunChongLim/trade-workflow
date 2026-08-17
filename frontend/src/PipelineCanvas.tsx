@@ -26,7 +26,7 @@ import {
 } from "@xyflow/react";
 
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
-import { nextNodeId } from "./canvas-utils";
+import { edgeId, nextNodeId } from "./canvas-utils";
 import { NODE_MIME } from "./LibraryPanel";
 import { categoryColor } from "./node-categories";
 import { NodeSearchPopover } from "./NodeSearchPopover";
@@ -137,7 +137,12 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
 
   const handleConnect = useCallback(
     (params: Connection) => {
-      const id = `e-${params.source}-${params.target}-${Date.now()}`;
+      const id = edgeId(
+        params.source,
+        params.target,
+        params.sourceHandle,
+        params.targetHandle,
+      );
       onConnect({ ...params, id });
     },
     [onConnect],
@@ -264,7 +269,9 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
         isValidConnection={checkConnection}
         onSelectionChange={handleSelectionChange}
         nodeTypes={nodeTypes}
-        deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
+        // 실행 중에도 삭제가 살아 있으면 undo가 꺼진 상태에서 노드가 영구
+        // 삭제된다 — C항이 막으려던 바로 그 사고. 편집 게이트와 일치시킨다.
+        deleteKeyCode={canEdit ? ["Backspace", "Delete"] : null}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         edgesReconnectable={!readOnly}

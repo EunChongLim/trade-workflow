@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./NodeSearchPopover.module.css";
 import { CATEGORY_LABEL } from "./node-categories";
 import { filterNodes } from "./node-search";
+import { clampPopoverPosition } from "./popover-position";
 import type { NodeMeta } from "./types";
 
 export interface NodeSearchPopoverProps {
@@ -51,12 +52,18 @@ export function NodeSearchPopover({
   }, [onClose]);
 
   const matches = useMemo(() => filterNodes(library, query), [library, query]);
+  const position = clampPopoverPosition(
+    screenX,
+    screenY,
+    window.innerWidth,
+    window.innerHeight,
+  );
 
   return (
     <div
       ref={rootRef}
       className={styles.popover}
-      style={{ left: screenX, top: screenY }}
+      style={position}
       role="dialog"
       aria-label="노드 추가"
       onDoubleClick={(e) => e.stopPropagation()}

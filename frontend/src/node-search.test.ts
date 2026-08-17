@@ -97,8 +97,47 @@ describe("groupNodesByCategory", () => {
     expect(groups[0].total).toBe(2);
   });
 
-  it("순서 배열에 없는 카테고리는 무시한다", () => {
-    const groups = groupNodesByCategory(LIBRARY, "", ["source"]);
-    expect(groups.map((g) => g.category)).toEqual(["source"]);
+  // A항 재발 방지 — 프론트 CATEGORY_ORDER에 없는 카테고리(백엔드 선행 배포)를
+  // 렌더에서 빠뜨리면 그 노드는 팔레트에서 통째로 사라진다. 무시가 아니라
+  // '뒤에 붙이기'가 계약이다.
+  it("순서 배열에 없는 카테고리도 뒤에 붙여 렌더 대상에서 빠지지 않게 한다", () => {
+    const withUnknown = [
+      ...LIBRARY,
+      meta("hedge_signal", "헤지 신호", "hedge" as NodeMeta["category"], ""),
+    ];
+    // order에 없는 것은 전부 뒤에 이름순으로 — hedge뿐 아니라 score·liquidation도.
+    const groups = groupNodesByCategory(withUnknown, "", ["source", "filter"]);
+    expect(groups.map((g) => g.category)).toEqual([
+      "source",
+      "filter",
+      "hedge",
+      "liquidation",
+      "score",
+    ]);
+    expect(
+      groups.find((g) => g.category === "hedge")?.items.map((n) => n.type),
+    ).toEqual(["hedge_signal"]);
+  });
+
+  it("미등록 카테고리가 여럿이면 이름순으로 뒤에 붙인다", () => {
+    const withUnknown = [
+      meta("z_node", "Z", "zeta" as NodeMeta["category"]),
+      meta("a_node", "A", "alpha" as NodeMeta["category"]),
+    ];
+    const groups = groupNodesByCategory(withUnknown, "", ["source"]);
+    expect(groups.map((g) => g.category)).toEqual(["alpha", "zeta"]);
+  });
+
+  it("미등록 카테고리도 검색 필터를 똑같이 탄다", () => {
+    const withUnknown = [
+      ...LIBRARY,
+      meta("hedge_signal", "헤지 신호", "hedge" as NodeMeta["category"], ""),
+    ];
+    expect(
+      groupNodesByCategory(withUnknown, "헤지", ["source"]).map((g) => g.category),
+    ).toEqual(["hedge"]);
+    expect(
+      groupNodesByCategory(withUnknown, "존재하지않는말", ["source"]),
+    ).toEqual([]);
   });
 });

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -28,6 +29,7 @@ import {
 } from "./api";
 import {
   EMPTY_HISTORY,
+  advanceHistory,
   canRedo,
   canUndo,
   recordSnapshot,
@@ -55,7 +57,10 @@ import {
   pipelineSpecToCanvas,
 } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
+import { NODE_CATEGORIES } from "./node-categories";
 import {
+  PANEL_MAX_WIDTH,
+  PANEL_MIN_WIDTH,
   clampPanelWidth,
   effectivePanelWidth,
   loadPanelLayout,
@@ -133,6 +138,23 @@ function persistRunResult(result: PipelineResult | null): void {
   } catch {
     sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
   }
+}
+
+/** 백엔드 응답에 프론트가 모르는 카테고리가 있으면 개발 중에 알린다.
+ *  손으로 옮긴 상수 사본(node-categories.test.ts)과 달리 **실제 응답**을 보므로
+ *  진짜 드리프트를 잡는다. 렌더는 catch-all이 이미 처리하므로 경고만. */
+function warnOnUnknownCategories(meta: NodeMeta[]): void {
+  if (!import.meta.env.DEV) return;
+  const known = new Set<string>(NODE_CATEGORIES);
+  const unknown = [...new Set(meta.map((m) => m.category))].filter(
+    (c) => !known.has(c),
+  );
+  if (unknown.length === 0) return;
+  console.warn(
+    `[node-categories] 백엔드에 프론트가 모르는 카테고리가 있습니다: ${unknown.join(
+      ", ",
+    )} — frontend/src/node-categories.ts에 라벨·색·순서를 추가하세요.`,
+  );
 }
 
 /** 텍스트 입력 중이면 전역 단축키를 양보한다. */
@@ -308,7 +330,10 @@ export default function App() {
 
   useEffect(() => {
     getNodes()
-      .then(setLibrary)
+      .then((meta) => {
+        setLibrary(meta);
+        warnOnUnknownCategories(meta);
+      })
       .catch((e: Error) => setLibraryError(e.message));
   }, []);
 
@@ -692,11 +717,43 @@ export default function App() {
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        // 드래그 중 텍스트 선택 방지 해제
+        document.body.style.userSelect = "";
       };
+      document.body.style.userSelect = "none";
+      event.currentTarget.setPointerCapture?.(event.pointerId);
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     },
     [chatOpen, panelLayout.chatWidth],
+  );
+
+  // 키보드 폭 조절 (WAI-ARIA separator 패턴) — 화살표 16px, Home/End는 최소/최대.
+  const resizeByKey = useCallback(
+    (panel: "library" | "sidebar") =>
+      (event: ReactKeyboardEvent<HTMLElement>) => {
+        const step = event.shiftKey ? 64 : 16;
+        let delta: number | null = null;
+        if (event.key === "ArrowLeft") delta = panel === "library" ? -step : step;
+        else if (event.key === "ArrowRight")
+          delta = panel === "library" ? step : -step;
+        if (delta === null && event.key !== "Home" && event.key !== "End") return;
+        event.preventDefault();
+        setPanelLayout((prev) => {
+          const current =
+            panel === "library" ? prev.libraryWidth : prev.sidebarWidth;
+          const next =
+            event.key === "Home"
+              ? PANEL_MIN_WIDTH
+              : event.key === "End"
+                ? PANEL_MAX_WIDTH
+                : clampPanelWidth(current + (delta ?? 0));
+          return panel === "library"
+            ? { ...prev, libraryWidth: next }
+            : { ...prev, sidebarWidth: next };
+        });
+      },
+    [],
   );
 
   const toggleLibraryCollapsed = useCallback(
@@ -765,35 +822,44 @@ export default function App() {
     baselineSigRef.current = structureSignature(live.nodes, live.edges);
   }, [applyHistory]);
 
-  const flushPendingRecord = useCallback(() => {
+  const cancelPendingRecord = useCallback(() => {
     if (recordTimerRef.current === null) return;
     window.clearTimeout(recordTimerRef.current);
     recordTimerRef.current = null;
+  }, []);
+
+  const flushPendingRecord = useCallback(() => {
+    if (recordTimerRef.current === null) return;
+    cancelPendingRecord();
     commitRecord();
-  }, [commitRecord]);
+  }, [cancelPendingRecord, commitRecord]);
 
   // 구조 변경(추가·삭제·이동·연결)만 400ms 디바운스로 1건 병합해 기록.
   // 파라미터 값 변경은 지문이 같아 baseline만 따라간다(스펙: 파라미터 undo는 범위 밖).
+  // 전이 판정은 순수 함수 advanceHistory (canvas-history.test.ts로 고정).
   useEffect(() => {
     const sig = structureSignature(nodes, edges);
-    if (skipRecordRef.current) {
+    const action = advanceHistory(sig, baselineSigRef.current, skipRecordRef.current);
+    if (action === "skip") {
       skipRecordRef.current = false;
+      cancelPendingRecord();
       baselineRef.current = { nodes, edges };
       baselineSigRef.current = sig;
       return;
     }
-    if (sig === baselineSigRef.current) {
+    if (action === "rebase") {
+      // 디바운스 창 안에서 구조가 baseline으로 되돌아왔다 — 기록할 편집이 없다.
+      // (예약을 남기면 갓 로드한 앱에서 undo가 활성화되는 실버그)
+      cancelPendingRecord();
       baselineRef.current = { nodes, edges };
       return;
     }
-    if (recordTimerRef.current !== null) {
-      window.clearTimeout(recordTimerRef.current);
-    }
+    cancelPendingRecord();
     recordTimerRef.current = window.setTimeout(() => {
       recordTimerRef.current = null;
       commitRecord();
     }, 400);
-  }, [nodes, edges, commitRecord]);
+  }, [nodes, edges, commitRecord, cancelPendingRecord]);
 
   useEffect(() => {
     return () => {
@@ -855,8 +921,10 @@ export default function App() {
     insertClone(cloneSubgraph(live, selectedIds, DUPLICATE_OFFSET));
   }, [canvasEditable, insertClone]);
 
+  // 복사는 read-only·실행 중에도 허용 — 캔버스를 바꾸지 않는 읽기 조작이고,
+  // claude/* 참조 캔버스의 조각을 내 캔버스로 옮기는 워크플로가 자연스럽다.
+  // 막는 것은 붙여넣기(canvasEditable)뿐.
   const onCopySelection = useCallback(() => {
-    if (isReadOnly) return;
     const live = liveRef.current;
     const selectedIds = live.nodes.filter((n) => n.selected).map((n) => n.id);
     if (selectedIds.length === 0) return;
@@ -868,7 +936,7 @@ export default function App() {
       ),
     };
     pasteCountRef.current = 0;
-  }, [isReadOnly]);
+  }, []);
 
   const onPaste = useCallback(() => {
     if (!canvasEditable) return;
@@ -936,13 +1004,10 @@ export default function App() {
   // 캔버스 통째 교체(워크스페이스 로드·draft 반영·삭제) — 히스토리를 버린다.
   // 남겨두면 '다른 캔버스의 상태'로 되돌아가는 위험한 undo가 된다.
   const resetHistory = useCallback(() => {
-    if (recordTimerRef.current !== null) {
-      window.clearTimeout(recordTimerRef.current);
-      recordTimerRef.current = null;
-    }
+    cancelPendingRecord();
     skipRecordRef.current = true;
     applyHistory(EMPTY_HISTORY);
-  }, [applyHistory]);
+  }, [applyHistory, cancelPendingRecord]);
 
   // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
   const handleLoadWorkspace = useCallback(
@@ -1469,9 +1534,14 @@ export default function App() {
           className={`${styles.resizer} ${styles.resizerLibrary}`}
           style={{ left: panelLayout.libraryWidth }}
           onPointerDown={startResize("library")}
+          onKeyDown={resizeByKey("library")}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
-          aria-label="라이브러리 폭 조절"
+          aria-label="라이브러리 폭 조절 (←/→, Home/End)"
+          aria-valuenow={panelLayout.libraryWidth}
+          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuemax={PANEL_MAX_WIDTH}
         />
       )}
       {!panelLayout.sidebarCollapsed && (
@@ -1482,9 +1552,14 @@ export default function App() {
               panelLayout.sidebarWidth + (chatOpen ? panelLayout.chatWidth : 0),
           }}
           onPointerDown={startResize("sidebar")}
+          onKeyDown={resizeByKey("sidebar")}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
-          aria-label="사이드바 폭 조절"
+          aria-label="사이드바 폭 조절 (←/→, Home/End)"
+          aria-valuenow={panelLayout.sidebarWidth}
+          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuemax={PANEL_MAX_WIDTH}
         />
       )}
 

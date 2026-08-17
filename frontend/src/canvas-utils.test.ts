@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
 
-import { cloneSubgraph, nextNodeId } from "./canvas-utils";
+import { cloneSubgraph, edgeId, nextNodeId } from "./canvas-utils";
 import type { CanvasNodeData } from "./CanvasNode";
 
 describe("nextNodeId", () => {
@@ -28,6 +28,27 @@ describe("nextNodeId", () => {
   it("does not confuse types sharing a prefix", () => {
     // "box_breakout-5"는 "box" 타입의 suffix가 아니다
     expect(nextNodeId("box", ["box_breakout-5"])).toBe("box-1");
+  });
+});
+
+describe("edgeId", () => {
+  // 연결 생성(PipelineCanvas)과 복제(cloneSubgraph)가 같은 규칙을 쓴다.
+  it("같은 연결이면 같은 ID — 타임스탬프에 흔들리지 않는다", () => {
+    expect(edgeId("a", "b")).toBe("e-a-b");
+    expect(edgeId("a", "b")).toBe(edgeId("a", "b"));
+  });
+
+  it("방향이 다르면 다른 ID", () => {
+    expect(edgeId("a", "b")).not.toBe(edgeId("b", "a"));
+  });
+
+  it("핸들이 있으면 ID에 반영한다 (같은 노드쌍 다중 연결 구분)", () => {
+    expect(edgeId("a", "b", "out1", "in2")).toBe("e-a:out1-b:in2");
+    expect(edgeId("a", "b", "out1")).not.toBe(edgeId("a", "b", "out2"));
+  });
+
+  it("핸들 null/undefined는 없는 것과 같다", () => {
+    expect(edgeId("a", "b", null, undefined)).toBe("e-a-b");
   });
 });
 

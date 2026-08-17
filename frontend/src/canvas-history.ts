@@ -49,6 +49,28 @@ export function structureSignature(nodes: Node[], edges: Edge[]): string {
   return `${nodePart}#${edgePart}`;
 }
 
+/** 캔버스 커밋 하나를 어떻게 처리할지 — 디바운스 기록 루프의 상태 전이.
+ *
+ *  - ``skip``   undo/redo·캔버스 교체 적용분. 기록하지 않고 baseline만 옮긴다.
+ *  - ``rebase`` 구조가 baseline과 같다(파라미터만 바뀌었거나 원상복귀).
+ *               **대기 중인 기록 예약을 취소**하고 baseline만 갱신한다.
+ *  - ``record`` 구조가 바뀌었다 — 디바운스 후 기록을 예약한다.
+ *
+ *  ``rebase``에서 예약을 취소하지 않으면, 드래프트 엣지 복원처럼 "지문이 한 번
+ *  어긋났다가 되돌아오는" 커밋 순서에서 아무 편집도 없는 항목이 히스토리에
+ *  쌓인다(갓 로드한 앱에서 undo 버튼이 활성화되는 실버그).
+ */
+export type HistoryAdvance = "skip" | "rebase" | "record";
+
+export function advanceHistory(
+  signature: string,
+  baselineSignature: string,
+  skipRecord: boolean,
+): HistoryAdvance {
+  if (skipRecord) return "skip";
+  return signature === baselineSignature ? "rebase" : "record";
+}
+
 export function canUndo(history: CanvasHistory): boolean {
   return history.past.length > 0;
 }
