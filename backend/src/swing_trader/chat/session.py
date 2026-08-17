@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import shutil
 from collections.abc import AsyncIterator
 from contextlib import aclosing
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from .clock import monotonic_now, stamp
 from .events import ChatEvent
 from .wskey import DRAFT, NAME_PATTERN, dir_key, validate_workspace
 
@@ -117,7 +119,17 @@ class ChatSessionManager:
 
     @staticmethod
     def _new_conversation_id() -> str:
-        return "c" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        """``c{단조 타임스탬프}-{랜덤 6자리}`` — 대화 디렉토리명 = 정체성.
+
+        타임스탬프만으로는 Windows 시계 해상도에서 같은 틱의 두 대화가 같은 id를
+        가져 히스토리가 섞였다(.scratch/product-benchmark/issues/10). 접두는
+        MonotonicClock이라 프로세스 안에서 이미 고유하고, 랜덤 접미는 프로세스 간
+        (재시작·다중 워커) 충돌까지 막는다. 고정폭 접두 유지 =
+        **사전식 정렬이 곧 시간순**(목록 정렬이 의존하는 성질).
+
+        옛 형식(``c{ts}``, 접미 없음)도 NAME_PATTERN을 통과하므로 그대로 읽힌다.
+        """
+        return f"c{stamp()}-{secrets.token_hex(3)}"
 
     # ── 대화 CRUD ────────────────────────────────────────────────────────────
 
@@ -339,6 +351,8 @@ class ChatSessionManager:
     def _append(self, workspace: str, conversation_id: str, entry: dict) -> None:
         d = self._conv_dir(workspace, conversation_id)
         d.mkdir(parents=True, exist_ok=True)
-        entry = {"at": datetime.now(timezone.utc).isoformat(), **entry}
+        # 단조 시각 — ``at``은 목록 정렬 키(updated_at desc)라 동률이면 어느 대화가
+        # 더 최근인지 판정 불가 = 순서가 뒤집힌다 (id 충돌과 같은 뿌리, 이슈 10).
+        entry = {"at": monotonic_now().isoformat(), **entry}
         with self._log_path(workspace, conversation_id).open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
