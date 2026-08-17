@@ -2,21 +2,11 @@ import { useEffect, useState, type DragEvent } from "react";
 
 import styles from "./LibraryPanel.module.css";
 import { getNodes } from "./api";
+import { CATEGORY_LABEL, CATEGORY_ORDER } from "./node-categories";
 import { NodeInfoModal } from "./NodeInfoModal";
 import type { NodeMeta } from "./types";
 
 export const NODE_MIME = "application/x-swing-trader-node-type";
-
-const CATEGORY_LABEL: Record<string, string> = {
-  source: "Source",
-  filter: "Filter",
-  score: "Score",
-  combine: "Combine",
-  output: "Output",
-  meta: "Meta",
-};
-
-const CATEGORY_ORDER = ["source", "filter", "score", "combine", "output", "meta"];
 
 export function LibraryPanel() {
   const [nodes, setNodes] = useState<NodeMeta[]>([]);

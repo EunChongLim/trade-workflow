@@ -53,6 +53,9 @@
 .category-meta {
   border-top: 4px solid #5856d6;
 }
+.category-liquidation {
+  border-top: 4px solid #00c7be;
+}
 
 /* 실행 상태 — 테두리 색 (카테고리 색을 덮음). status가 우선 */
 .status-pending {

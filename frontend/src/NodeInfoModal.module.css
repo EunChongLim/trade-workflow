@@ -76,6 +76,9 @@
 .cat-meta {
   background: #5856d6;
 }
+.cat-liquidation {
+  background: #00c7be;
+}
 
 .close {
   flex-shrink: 0;

@@ -90,6 +90,9 @@
 .category-meta {
   border-left: 3px solid #5856d6;
 }
+.category-liquidation {
+  border-left: 3px solid #00c7be;
+}
 
 .error {
   color: #ff3b30;

@@ -1,12 +1,9 @@
 // 백엔드 API 타입 — backend/swing_trader/{nodes,api}와 1:1 매핑.
 
-export type NodeCategory =
-  | "source"
-  | "filter"
-  | "score"
-  | "combine"
-  | "output"
-  | "meta";
+import type { NodeCategoryName } from "./node-categories";
+
+/** 카테고리 목록의 단일 출처는 node-categories.ts (팔레트 순서·라벨·색과 공유). */
+export type NodeCategory = NodeCategoryName;
 
 export interface NodeMeta {
   type: string;

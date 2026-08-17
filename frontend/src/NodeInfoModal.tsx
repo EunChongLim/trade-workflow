@@ -1,17 +1,9 @@
 import { useEffect } from "react";
 
 import styles from "./NodeInfoModal.module.css";
+import { CATEGORY_LABEL } from "./node-categories";
 import { classifyField, type FieldShape } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
-
-const CATEGORY_LABEL: Record<string, string> = {
-  source: "Source",
-  filter: "Filter",
-  score: "Score",
-  combine: "Combine",
-  output: "Output",
-  meta: "Meta",
-};
 
 // CONTEXT.md의 카테고리별 입출력 invariant 요약.
 const CATEGORY_CONTRACT: Record<string, string> = {
@@ -21,6 +13,7 @@ const CATEGORY_CONTRACT: Record<string, string> = {
   combine: "입력 2개+ · 여러 흐름을 하나로 결합",
   output: "입력 1개 · 파이프라인 종착점 (입력 passthrough)",
   meta: "입력 1개+ · 시점 재실행기 (백테스트)",
+  liquidation: "입력 1개+ · 보유 종목 청산 신호 산출",
 };
 
 const KIND_LABEL: Record<FieldShape["kind"], string> = {
