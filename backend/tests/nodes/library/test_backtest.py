@@ -2022,7 +2022,7 @@ def test_no_initial_capital_means_zero_capital_fields():
         "total_return", "max_drawdown", "cagr", "sharpe_ratio",
         "sortino_ratio", "calmar_ratio", "win_rate", "trade_count",
         "avg_return", "avg_hold_days", "profit_factor", "exposure",
-        "equity_basis", "metrics_version",
+        "equity_basis", "equity_depleted", "metrics_version",
         "slot_return_approx", "realized_max_drawdown", "trade_edge_ratio",
     }
 

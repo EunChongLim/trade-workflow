@@ -223,6 +223,16 @@ class _CapitalBook:
 
     None이면(미설정) 호출부에서 자본금 로직 전체를 건너뛰어 % 모델이 오늘과
     바이트 동일하게 동작한다.
+
+    두 basis의 자[尺] 차이(고지): 여기 ``_equity``는 보유분을 ``주수 × 종가``로
+    평가한다 — 아직 팔지 않았으므로 매도 수수료·세금을 미리 빼지 않는 *실제
+    계좌 평가액*이다. 반면 ``_SlotBook``은 미실현분에도 ``_net_return``(왕복
+    비용 반영)을 쓴다. 그래서 같은 시나리오라도 두 basis의 MDD·샤프가 왕복비용
+    (≈0.2%p) 만큼 체계적으로 어긋난다. **통일하지 않는다**: ``_equity``는
+    ``decide_qty``(복리 사이징)와 계좌 차단기 임계의 입력이라 여기를 건드리면
+    거래 자체가 바뀐다(절대 제약 위반). 슬롯 basis는 확정분과 미실현분을 같은
+    자로 재는 게 우선이고, 자본 basis는 계좌 진실이 우선 — 둘은 서로 다른
+    질문에 답하며 ``equity_basis``로 구분해 노출된다.
     """
 
     initial: float
@@ -1280,7 +1290,8 @@ def _compute_realized_curve(
 def _daily_returns(equities: list[float]) -> list[float]:
     """자산 시퀀스 → 일별 수익률 ``r_t = e_t/e_{t-1} − 1``.
 
-    직전 값이 0 이하면(자산 소진) 그 구간은 정의 불가라 건너뛴다.
+    직전 값이 0 이하면(자산 소진) 비율이 정의되지 않아 그 구간을 건너뛴다 —
+    표본이 잘리므로 호출부는 ``equity_depleted`` 플래그로 그 사실을 표면화한다.
     """
     out: list[float] = []
     for prev, cur in zip(equities, equities[1:]):
@@ -1290,12 +1301,25 @@ def _daily_returns(equities: list[float]) -> list[float]:
     return out
 
 
+def _downside_deviation(rets: list[float]) -> float:
+    """하방편차 ``sqrt(Σ min(r − MAR, 0)² / N)``, MAR=0 (소르티노 관례 정의).
+
+    '손실들끼리의 산포'(pstdev(음수 표본))가 아니다 — 그 자로 재면 하락일이
+    1일이거나 매일 균일하게 빠지는 최악 곡선에서 0이 되어 *하방 없음*과
+    구별되지 않는다. 분모 N은 하락일이 아니라 전체 표본 수.
+    """
+    if not rets:
+        return 0.0
+    return math.sqrt(sum(min(r, 0.0) ** 2 for r in rets) / len(rets))
+
+
 def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
     """일별 자산곡선 → 시간축 성과 지표 (연 252영업일, 무위험수익률 0 가정).
 
     산포는 모집단 표준편차(``pstdev``) — 표본을 추정하는 게 아니라 그 기간
     자체를 기술하는 값이고, 옛 ``sharpe_ratio``와 같은 자를 쓴다.
-    정의할 수 없는 값은 0/∞로 꾸미지 않고 ``None``으로 비운다.
+    정의할 수 없는 값은 0/∞로 꾸미지 않고 ``None``으로 비운다 — 특히 자산이
+    0 이하로 소진된 런의 CAGR은 0.0(성장 없음)이 아니라 **미정의**다.
     """
     if not curve:
         return {}
@@ -1303,13 +1327,16 @@ def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
     first, last = equities[0], equities[-1]
     total_return = last / first - 1.0 if first > 0 else 0.0
     mdd = min((float(p["drawdown"]) for p in curve), default=0.0)
+    # 슬롯 산술 누적은 손실이 쌓이면 0 이하로 내려갈 수 있다 — 그 구간의
+    # 비율 지표(성장률·일별 수익률)는 전부 의미를 잃는다.
+    depleted = any(e <= 0 for e in equities)
 
     n_days = len(equities)
     growth = last / first if first > 0 else 0.0
     cagr = (
         growth ** (_TRADING_DAYS_PER_YEAR / n_days) - 1.0
         if growth > 0 and n_days > 0
-        else 0.0
+        else None
     )
 
     rets = _daily_returns(equities)
@@ -1318,9 +1345,8 @@ def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
         mean_r = statistics.mean(rets)
         std_r = statistics.pstdev(rets)
         sharpe = mean_r / std_r * ann if std_r > 0 else 0.0
-        downside = [r for r in rets if r < 0]
-        down_std = statistics.pstdev(downside) if downside else 0.0
-        sortino = mean_r / down_std * ann if down_std > 0 else None
+        down_dev = _downside_deviation(rets)
+        sortino = mean_r / down_dev * ann if down_dev > 0 else None
     else:
         sharpe, sortino = 0.0, None
 
@@ -1330,7 +1356,12 @@ def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
         "cagr": cagr,
         "sharpe_ratio": sharpe,
         "sortino_ratio": sortino,
-        "calmar_ratio": cagr / abs(mdd) if mdd != 0 else None,
+        "calmar_ratio": (
+            cagr / abs(mdd) if cagr is not None and mdd != 0 else None
+        ),
+        # True면 그 런의 비율 지표(CAGR·샤프·소르티노)는 표본이 잘렸거나
+        # 정의되지 않는다 — UI가 그대로 고지한다.
+        "equity_depleted": depleted,
     }
 
 
@@ -1386,7 +1417,7 @@ def _compute_metrics(
         ),
         "trade_edge_ratio": mean_r / trade_std if trade_std > 0 else 0.0,
     }
-    metrics.update(_benchmark_metrics(equity_curve, metrics.get("cagr", 0.0)))
+    metrics.update(_benchmark_metrics(equity_curve, metrics.get("cagr")))
     return metrics
 
 
@@ -1440,7 +1471,7 @@ def _attach_benchmark(
 
 
 def _benchmark_metrics(
-    curve: list[dict[str, Any]], strategy_cagr: float
+    curve: list[dict[str, Any]], strategy_cagr: float | None
 ) -> dict[str, Any]:
     """벤치마크 병기 지표 — 없으면 빈 dict(키 자체를 만들지 않는다).
 
@@ -1457,7 +1488,12 @@ def _benchmark_metrics(
         "benchmark_return": bench["total_return"],
         "benchmark_cagr": bench["cagr"],
         "benchmark_max_drawdown": bench["max_drawdown"],
-        "excess_cagr": strategy_cagr - bench["cagr"],
+        # 어느 한쪽 CAGR이 미정의(자산 소진)면 초과분도 미정의
+        "excess_cagr": (
+            strategy_cagr - bench["cagr"]
+            if strategy_cagr is not None and bench["cagr"] is not None
+            else None
+        ),
     }
     r_s = _daily_returns([float(p["equity"]) for p in curve])
     r_b = _daily_returns(values)

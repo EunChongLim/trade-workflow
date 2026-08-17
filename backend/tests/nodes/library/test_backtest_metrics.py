@@ -256,14 +256,23 @@ def test_sharpe_is_zero_when_returns_have_no_dispersion():
     assert _compute_curve_metrics(_curve([1.0, 1.0, 1.0]))["sharpe_ratio"] == 0.0
 
 
-def test_sortino_uses_only_downside_dispersion():
+def test_sortino_uses_downside_deviation():
+    """하방편차 = sqrt(Σ min(r,0)² / N) — 전체 표본 N으로 나눈다(MAR=0 관례)."""
     curve = _curve([1.0, 1.02, 0.99, 1.05, 1.01])
     rets = _daily_returns([p["equity"] for p in curve])
-    downside = [r for r in rets if r < 0]
-    expected = (
-        statistics.mean(rets) / statistics.pstdev(downside) * math.sqrt(252)
-    )
+    dd = math.sqrt(sum(min(r, 0.0) ** 2 for r in rets) / len(rets))
+    expected = statistics.mean(rets) / dd * math.sqrt(252)
     assert _compute_curve_metrics(curve)["sortino_ratio"] == pytest.approx(expected)
+
+
+def test_sortino_is_defined_for_uniformly_declining_curve():
+    """매일 균일하게 빠지는 최악 곡선도 하방편차는 0이 아니다 — 값이 나와야 한다.
+
+    '손실들의 산포'로 재면 0이 되어 하방 없음(None)과 구별할 수 없다.
+    """
+    curve = _curve([1.0, 0.995, 0.995**2, 0.995**3])
+    sortino = _compute_curve_metrics(curve)["sortino_ratio"]
+    assert sortino is not None and sortino < 0
 
 
 def test_sortino_is_none_without_downside():
@@ -277,6 +286,48 @@ def test_calmar_is_cagr_over_abs_mdd_and_none_when_no_drawdown():
     assert m["calmar_ratio"] == pytest.approx(m["cagr"] / abs(m["max_drawdown"]))
     up_only = _compute_curve_metrics(_curve([1.0, 1.01, 1.02]))
     assert up_only["calmar_ratio"] is None  # MDD 0 → 나눗셈 불가
+
+
+def test_cagr_is_none_when_equity_is_depleted():
+    """자산이 0 이하로 소진되면 성장률이 정의되지 않는다 — 0.0으로 꾸미지 않는다.
+
+    슬롯 산술 누적은 손실이 쌓이면 실제로 0 이하로 내려갈 수 있다
+    (max_positions=5 · −5% 손절 100건). −120% 런이 '연 0.0% 성장'으로
+    보고되면 이 이슈가 죽이려던 병(이름이 거짓말)이 재발한다.
+    """
+    m = _compute_curve_metrics(_curve([1.0, 0.4, -0.2]))
+    assert m["total_return"] == pytest.approx(-1.2)
+    assert m["cagr"] is None
+    assert m["calmar_ratio"] is None  # cagr 미정의 → 전파
+    assert m["equity_depleted"] is True
+
+
+def test_equity_depleted_flag_is_false_on_normal_curve():
+    assert _compute_curve_metrics(_curve([1.0, 0.9, 1.1]))["equity_depleted"] is False
+
+
+def test_zero_trade_run_has_no_metrics_or_curve():
+    """파이프라인 전체가 0거래면 metrics/곡선 컬럼 자체가 없다.
+
+    지표가 '없음'과 '구버전'은 다른 상태다 — 프론트가 0거래 런에 구버전
+    배지를 달지 않는 근거(경계 계약).
+    """
+    bdays = [date(2025, 1, d) for d in (2, 3, 6)]
+    ds = _FakeDataSource(ohlcv=pd.DataFrame(), business_days=bdays)
+    sub_runner = _FakeSubRunner({date(2025, 1, 2): []})
+    params = TradeParams(
+        mode="백테스트",
+        start_date=date(2025, 1, 2),
+        end_date=date(2025, 1, 2),
+        max_positions=2,
+        hold_days=1,
+    )
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+    out = TradeNode(params).run_meta(sub_runner, ctx)
+
+    assert len(out) == 0
+    for col in ("metrics", "equity_curve", "capital_curve", "diagnostics"):
+        assert col not in out.columns
 
 
 def test_curve_metrics_empty_curve_is_empty_dict():
