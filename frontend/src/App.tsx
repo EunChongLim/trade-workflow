@@ -173,13 +173,15 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export default function App() {
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const [nodes, setNodes] = useState<Node[]>(
-    () => loadDraftCanvas()?.nodes ?? [],
-  );
-  // 엣지는 초기 useState로 시드하지 않는다 — React Flow는 콜드 마운트 시
-  // 아직 노드 스토어가 비어 있어 노드를 참조하는 초기 엣지를 버린다(복구 안 함).
-  // 노드가 RF 스토어에 등록된 첫 커밋 이후 effect에서 복원한다.
-  const [edges, setEdges] = useState<Edge[]>([]);
+  // 드래프트 복원은 노드·엣지를 **같은 읽기에서 한 번에** 시드한다.
+  // (예전에는 엣지만 []로 두고 setTimeout(0) effect에서 뒤늦게 복원했는데,
+  //  "RF가 콜드 마운트 시 초기 엣지를 버린다"는 전제가 12.10.2에는 없었다.
+  //  엣지가 안 그려지는 실제 조건은 '노드가 아직 측정되지 않음'이고, 측정은
+  //  ResizeObserver가 한다 — 엣지를 늦게 넣는 것과 무관.
+  //  진단: .scratch/product-benchmark/issues/11)
+  const [initialDraft] = useState(loadDraftCanvas);
+  const [nodes, setNodes] = useState<Node[]>(() => initialDraft?.nodes ?? []);
+  const [edges, setEdges] = useState<Edge[]>(() => initialDraft?.edges ?? []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
@@ -335,15 +337,6 @@ export default function App() {
         warnOnUnknownCategories(meta);
       })
       .catch((e: Error) => setLibraryError(e.message));
-  }, []);
-
-  // 노드는 첫 렌더에 시드돼 React Flow 스토어에 등록된다. 레이아웃 이후
-  // (rAF) 저장된 엣지를 적용하면 RF가 노드/핸들을 찾아 정상 연결한다.
-  useEffect(() => {
-    const draft = loadDraftCanvas();
-    if (!draft || draft.edges.length === 0) return;
-    const t = setTimeout(() => setEdges(draft.edges), 0);
-    return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
@@ -797,12 +790,12 @@ export default function App() {
   });
 
   // 마지막 기록 시점의 상태(= 다음 기록에 쌓일 '직전 상태')와 그 구조 지문.
-  // 초기값은 드래프트 복원분 — 마운트 직후 엣지 복원 커밋이 편집으로 잡히지 않게.
+  // 초기값은 드래프트 복원분 — 갓 로드한 앱에서 undo가 활성화되지 않게
+  // 캔버스 시드와 **같은 스냅샷**을 쓴다.
   const [initialBaseline] = useState(() => {
-    const draft = loadDraftCanvas();
     const snapshot: CanvasSnapshot = {
-      nodes: draft?.nodes ?? [],
-      edges: draft?.edges ?? [],
+      nodes: initialDraft?.nodes ?? [],
+      edges: initialDraft?.edges ?? [],
     };
     return {
       snapshot,
