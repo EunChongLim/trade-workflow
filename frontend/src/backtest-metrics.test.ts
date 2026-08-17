@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  asAssumptions,
   asMetrics,
+  costShareOfTakeProfit,
+  formatBasisAssumption,
+  formatEntryRule,
   formatNumber,
   formatPct,
   formatPoints,
+  formatRatePct,
   formatWon,
   hasBenchmark,
   isLegacyMetrics,
+  roundTripCostPct,
+  type Assumptions,
 } from "./backtest-metrics";
 
 describe("asMetrics — 거래 행에서 metrics 추출", () => {
@@ -60,6 +67,13 @@ describe("포맷터 — 정의 불가(None/undefined)는 꾸미지 않고 —", 
     expect(formatWon(null)).toBe("—");
   });
 
+  it("formatRatePct — 요율은 군더더기 0 없이", () => {
+    expect(formatRatePct(0.00015)).toBe("0.015%");
+    expect(formatRatePct(0.002)).toBe("0.2%");
+    expect(formatRatePct(0)).toBe("0%");
+    expect(formatRatePct(null)).toBe("—");
+  });
+
   it("formatPoints — 코스피 대비는 부호 붙은 %p", () => {
     expect(formatPoints(0.0312)).toBe("+3.1%p");
     expect(formatPoints(-0.0312)).toBe("-3.1%p");
@@ -75,5 +89,93 @@ describe("hasBenchmark — 지수 조회 실패 런은 벤치마크 카드 숨�
   it("없으면 false", () => {
     expect(hasBenchmark({ total_return: 0.1 })).toBe(false);
     expect(hasBenchmark(null)).toBe(false);
+  });
+});
+
+// ── 가정 고지 배너 (.scratch/product-benchmark/issues/03 B) ──
+
+const BASE: Assumptions = {
+  commission_pct: 0.00015,
+  tax_pct: 0.002,
+  slippage_pct: 0,
+  entry_rule: "next_day_open",
+  entry_limit_pct: null,
+  take_profit_pct: 0.05,
+};
+
+describe("asAssumptions — 배너 값의 출처는 결과 데이터뿐", () => {
+  it("metrics.assumptions가 있으면 그대로 반환", () => {
+    expect(asAssumptions({ assumptions: BASE })?.tax_pct).toBe(0.002);
+  });
+
+  it("assumptions가 없는 런(구버전 기록)은 null — 배너를 지어내지 않는다", () => {
+    expect(asAssumptions({ total_return: 0.1 })).toBeNull();
+    expect(asAssumptions(null)).toBeNull();
+  });
+
+  it("숫자여야 할 자리가 숫자가 아니면 null", () => {
+    expect(asAssumptions({ assumptions: { commission_pct: "0.00015" } })).toBeNull();
+  });
+});
+
+describe("roundTripCostPct — 수수료 ×2 · 세금 ×1 · 슬리피지 ×2", () => {
+  it("슬리피지 0이면 왕복 0.23%", () => {
+    expect(roundTripCostPct(BASE)).toBeCloseTo(0.0023, 10);
+  });
+
+  it("편도 슬리피지 0.1%를 더하면 왕복 0.43%", () => {
+    expect(roundTripCostPct({ ...BASE, slippage_pct: 0.001 })).toBeCloseTo(
+      0.0043,
+      10,
+    );
+  });
+});
+
+describe("costShareOfTakeProfit — 익절 목표의 몇 %가 비용인가", () => {
+  it("익절 5% · 왕복 0.23% → 4.6%", () => {
+    expect(costShareOfTakeProfit(BASE)).toBeCloseTo(0.046, 10);
+  });
+
+  it("익절 목표가 없거나 0이면 null (0으로 나누지 않는다)", () => {
+    expect(costShareOfTakeProfit({ ...BASE, take_profit_pct: null })).toBeNull();
+    expect(costShareOfTakeProfit({ ...BASE, take_profit_pct: 0 })).toBeNull();
+  });
+});
+
+describe("formatEntryRule — 규칙 코드를 사람 말로", () => {
+  it("next_day_open / next_day_close", () => {
+    expect(formatEntryRule(BASE)).toBe("익일 시가 체결");
+    expect(formatEntryRule({ ...BASE, entry_rule: "next_day_close" })).toBe(
+      "익일 종가 체결",
+    );
+  });
+
+  it("limit_price는 기준 비율까지 붙인다", () => {
+    expect(
+      formatEntryRule({
+        ...BASE,
+        entry_rule: "limit_price",
+        entry_limit_pct: -0.02,
+      }),
+    ).toBe("익일 지정가 체결 (시가 대비 -2.00%)");
+  });
+
+  it("모르는 규칙은 원문 그대로 — 사람 말인 척하지 않는다", () => {
+    expect(formatEntryRule({ ...BASE, entry_rule: "vwap" })).toBe("vwap");
+  });
+});
+
+describe("formatBasisAssumption — 지표 기준을 사람 말로", () => {
+  it("slot은 균등분할 가정임을 밝힌다", () => {
+    expect(formatBasisAssumption("slot")).toContain("슬롯 균등분할 가정");
+    expect(formatBasisAssumption("slot")).toContain("현금제약 미반영");
+  });
+
+  it("capital은 현금계좌 기준", () => {
+    expect(formatBasisAssumption("capital")).toContain("현금계좌");
+  });
+
+  it("basis가 없으면 null", () => {
+    expect(formatBasisAssumption(undefined)).toBeNull();
   });
 });

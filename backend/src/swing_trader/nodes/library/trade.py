@@ -137,6 +137,15 @@ class TradeParams(ParamsBase):
         description="[백테스트] 증권거래세율(분수). 매도 시에만.",
         json_schema_extra={"group": "백테스트"},
     )
+    slippage_pct: float = Field(
+        default=0.0,
+        ge=0,
+        description=(
+            "[백테스트] 슬리피지율(분수). 체결가를 매수 ×(1+s)·매도 ×(1−s)로 "
+            "악화(편도, 왕복 2회). 기본 0.0=미반영."
+        ),
+        json_schema_extra={"group": "백테스트"},
+    )
     block_readd_same_day: bool = Field(
         default=False,
         description=(

@@ -161,6 +161,15 @@ class BacktestParams(ParamsBase):
             "기본 0.0020 = 0.20% (2026 코스피·코스닥 기준)."
         ),
     )
+    slippage_pct: float = Field(
+        default=0.0,
+        ge=0,
+        description=(
+            "슬리피지율(분수). 체결가를 매수 ×(1+s)·매도 ×(1−s)로 악화시킨다 "
+            "(편도, 왕복 2회). 기본 0.0 = 미반영(이 저장소의 기존 검증 이력과 "
+            "동일한 가정). 예: 0.001 = 편도 0.1%."
+        ),
+    )
     block_readd_same_day: bool = Field(
         default=False,
         description=(
@@ -573,6 +582,7 @@ class _BacktestEngine:
             equity_curve=equity_curve,
             equity_basis=equity_basis,
             exposure_samples=exposure_samples,
+            assumptions=_build_assumptions(params),
         )
 
     # ------------------------------------------------------------------
@@ -826,7 +836,7 @@ class _BacktestEngine:
         if intent is None:
             return None  # 미체결
         entry_price = _resolve_sim_entry_price(
-            intent, bar, params.entry_limit_pct
+            intent, bar, params.entry_limit_pct, params.slippage_pct
         )
 
         name = _lookup_name(ds, entry.ticker)
@@ -915,6 +925,7 @@ class _BacktestEngine:
             pos.entry_price,
             params.stop_loss_pct,
             params.take_profit_pct,
+            params.slippage_pct,
         )
         return _finalize_trade(
             _trade_dict(
@@ -1085,17 +1096,29 @@ def _resolve_sim_entry_price(
     intent: EntryFillIntent,
     bar: Bar,
     entry_limit_pct: float | None,
+    slippage_pct: float = 0.0,
 ) -> float:
     """백테스트 sim 어댑터: 진입 의도의 price_policy를 그 바에 해석.
 
     open/close/limit 정책이 기존 ``_open_position``이 쓰던 체결가와
-    비트-동일.
+    비트-동일(``slippage_pct=0.0``).
+
+    슬리피지는 *반환값*에만 매수 방향(×(1+s))으로 얹는다. 여기서 처리하면
+    ``_net_return``(퍼센트 모델)과 ``_CapitalBook``(원화 모델) 양쪽이 같은
+    체결가를 물려받아 자동 정합된다.
+
+    **limit 정책의 도달 판정은 이 함수 밖(``decide_entry``)에서 슬리피지 적용
+    *전* 가격으로 끝나 있다** — 지정가에 저가가 닿았는지는 시장 데이터의
+    문제이고, 닿은 뒤 얼마나 나쁘게 체결되는지는 별개 문제다. 그래서 s를
+    키워도 미체결이 체결로 바뀌거나 그 반대가 되지 않는다.
     """
     if intent.price_policy == "open":
-        return bar.open
-    if intent.price_policy == "close":
-        return bar.close
-    return bar.open * (1.0 + (entry_limit_pct or 0.0))  # "limit"
+        base = bar.open
+    elif intent.price_policy == "close":
+        base = bar.close
+    else:  # "limit"
+        base = bar.open * (1.0 + (entry_limit_pct or 0.0))
+    return base * (1.0 + slippage_pct)
 
 
 def _resolve_sim_exit_price(
@@ -1104,23 +1127,32 @@ def _resolve_sim_exit_price(
     entry_price: float,
     stop_loss_pct: float | None,
     take_profit_pct: float | None,
+    slippage_pct: float = 0.0,
 ) -> float:
     """백테스트 sim 어댑터: 엔진 의도의 price_policy를 그 바에 해석.
 
     open/stop/take/close 정책이 기존 ``_check_exit``가 쓰던 체결가와
-    비트-동일 — 갭-체결 의미론(ADR 0001)은 여기 보존된다. stop/take
-    정책은 엔진 불변식상 해당 pct가 not None일 때만 emit된다.
+    비트-동일(``slippage_pct=0.0``) — 갭-체결 의미론(ADR 0001)은 여기
+    보존된다. stop/take 정책은 엔진 불변식상 해당 pct가 not None일 때만
+    emit된다.
+
+    진입과 대칭으로 슬리피지는 *반환값*에만 매도 방향(×(1−s))으로 얹는다.
+    청산 트리거 판정(``decide_exit``)은 진입가에서 파생한 임계가와 그 바를
+    비교해 이미 끝나 있어, s는 "언제 팔렸나"가 아니라 "얼마에 팔렸나"만
+    바꾼다.
     """
     policy = intent.price_policy
     if policy == "open":
-        return bar.open
-    if policy == "close":
-        return bar.close
-    if policy == "stop" and stop_loss_pct is not None:
-        return entry_price * (1.0 - stop_loss_pct)
-    if policy == "take" and take_profit_pct is not None:
-        return entry_price * (1.0 + take_profit_pct)
-    raise AssertionError(f"unreachable exit price policy: {policy}")
+        base = bar.open
+    elif policy == "close":
+        base = bar.close
+    elif policy == "stop" and stop_loss_pct is not None:
+        base = entry_price * (1.0 - stop_loss_pct)
+    elif policy == "take" and take_profit_pct is not None:
+        base = entry_price * (1.0 + take_profit_pct)
+    else:
+        raise AssertionError(f"unreachable exit price policy: {policy}")
+    return base * (1.0 - slippage_pct)
 
 
 def _trade_to_partial(trade: dict[str, Any], action: str) -> dict[str, Any]:
@@ -1183,6 +1215,24 @@ def _trade_dict(
     }
 
 
+def _build_assumptions(params: BacktestParams) -> dict[str, Any]:
+    """이 런이 깔고 있는 비용·체결 가정 (.scratch/product-benchmark/issues/03 B).
+
+    UI 가정 고지 배너가 읽는 값의 단일 출처 — 배너가 숫자를 하드코딩하면
+    파라미터를 바꾼 런에서 곧바로 거짓말이 된다. 파생값(왕복 비용 합)은 여기서
+    만들지 않고 원재료만 싣는다: 합산 규칙(수수료 ×2 · 세금 ×1 · 슬리피지 ×2)은
+    소비자가 함께 보여줘야 하는 *설명*이라 소비자 쪽 순수 함수로 둔다.
+    """
+    return {
+        "commission_pct": params.commission_pct,
+        "tax_pct": params.tax_pct,
+        "slippage_pct": params.slippage_pct,
+        "entry_rule": params.entry_rule,
+        "entry_limit_pct": params.entry_limit_pct,
+        "take_profit_pct": params.take_profit_pct,
+    }
+
+
 def _empty_trades_df() -> pd.DataFrame:
     return pd.DataFrame(columns=_TRADE_BASE_COLUMNS)
 
@@ -1196,6 +1246,7 @@ def _build_trades_df(
     equity_curve: list[dict[str, Any]] | None = None,
     equity_basis: str = "slot",
     exposure_samples: list[float] | None = None,
+    assumptions: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -1229,6 +1280,11 @@ def _build_trades_df(
             "capital_max_drawdown": capital_mdd,
         }
         df["capital_curve"] = [list(book.curve) for _ in range(len(df))]
+
+    if assumptions is not None:
+        # 성과 숫자가 아니라 "그 숫자가 서 있는 가정" — metrics에 얹어 결과·이력
+        # 어디서 열어도 숫자와 가정이 같이 따라오게 한다.
+        metrics = {**metrics, "assumptions": dict(assumptions)}
 
     df["metrics"] = [dict(metrics) for _ in range(len(df))]
     df["equity_curve"] = [list(equity_curve) for _ in range(len(df))]

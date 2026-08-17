@@ -51,6 +51,65 @@
   color: #6b5200;
 }
 
+/* 가정 고지 배너 (이슈 03) — 경고가 아니라 상시 각주라 중립 회색 톤.
+   legacyNotice의 경고 노랑(#f0c36d/#fdf6e3)과 의도적으로 구분한다.
+   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
+   border #e5e5e7 · bg #f8f8fa · text #4a4a4f · muted #6e6e73 · mark #8a8a90 */
+.assumptions {
+  border: 1px solid #e5e5e7;
+  background: #f8f8fa;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #4a4a4f;
+}
+
+.assumptionsSummary {
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: #6e6e73;
+}
+
+/* 기본 삼각형 마커 제거 후 직접 그린다 (접힘/펼침 상태 표시) */
+.assumptionsSummary::-webkit-details-marker {
+  display: none;
+}
+
+.assumptionsSummary::before {
+  content: "▸";
+  display: inline-block;
+  width: 10px;
+  color: #8a8a90;
+}
+
+.assumptions[open] > .assumptionsSummary::before {
+  content: "▾";
+}
+
+.assumptionsMark {
+  color: #8a8a90;
+}
+
+.assumptionsBody {
+  margin: 0;
+  padding: 8px 10px 8px 22px;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  border-top: 1px solid #e5e5e7;
+}
+
+.assumptionsBody dt {
+  font-weight: 600;
+  color: #6e6e73;
+  white-space: nowrap;
+}
+
+.assumptionsBody dd {
+  margin: 0;
+}
+
 .legend {
   display: flex;
   gap: 12px;

@@ -2017,13 +2017,15 @@ def test_no_initial_capital_means_zero_capital_fields():
         "capital_return", "capital_max_drawdown",
     ):
         assert k not in m
-    # % metrics는 그대로 — 자본금 키 없이 성과·품질·레거시 키만 (metrics v2)
+    # % metrics는 그대로 — 자본금 키 없이 성과·품질·레거시 키 + 가정 고지만
+    # (metrics v2. assumptions는 성과 숫자가 아니라 그 숫자가 선 가정, 이슈 03)
     assert set(m.keys()) == {
         "total_return", "max_drawdown", "cagr", "sharpe_ratio",
         "sortino_ratio", "calmar_ratio", "win_rate", "trade_count",
         "avg_return", "avg_hold_days", "profit_factor", "exposure",
         "equity_basis", "equity_depleted", "metrics_version",
         "slot_return_approx", "realized_max_drawdown", "trade_edge_ratio",
+        "assumptions",
     }
 
 

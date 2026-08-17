@@ -16,14 +16,21 @@ import {
 
 import styles from "./BacktestMetricsView.module.css";
 import {
+  asAssumptions,
   asEquityCurve,
   asMetrics,
+  costShareOfTakeProfit,
+  formatBasisAssumption,
+  formatEntryRule,
   formatNumber,
   formatPct,
   formatPoints,
+  formatRatePct,
   formatWon,
   hasBenchmark,
   isLegacyMetrics,
+  roundTripCostPct,
+  type Assumptions,
   type EquityPoint,
 } from "./backtest-metrics";
 
@@ -88,8 +95,11 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
     ? ` · 표본 ${sampleDays}영업일 — 연율화 신뢰 낮음`
     : "";
 
+  const assumptions = asAssumptions(metrics);
+
   return (
     <div className={styles.wrap}>
+      {assumptions && <AssumptionsBanner a={assumptions} basis={basis} />}
       {metrics.equity_depleted && (
         <p className={styles.legacyNotice}>
           ⚠️ 슬롯 산술 누적 소진 — 자산곡선이 0 이하로 내려간 구간이 있어 이
@@ -245,6 +255,75 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         <CapitalCurveChart points={capitalCurve} />
       ) : null}
     </div>
+  );
+}
+
+/** 백테스트가 깔고 있는 가정 고지 (.scratch/product-benchmark/issues/03 B).
+ *
+ *  경고가 아니라 **고지**다 — 이 런이 틀렸다는 신호가 아니라 이 숫자가 어떤
+ *  가정 위에 서 있는지 밝히는 상시 각주라 빨간 에러 톤을 쓰지 않는다. 기본은
+ *  접힘(요약 한 줄), 값은 전부 `metrics.assumptions`에서 읽는다.
+ */
+function AssumptionsBanner({
+  a,
+  basis,
+}: {
+  a: Assumptions;
+  basis?: "capital" | "slot";
+}) {
+  const roundTrip = roundTripCostPct(a);
+  const costShare = costShareOfTakeProfit(a);
+  const basisText = formatBasisAssumption(basis);
+  const rates = `수수료 ${formatRatePct(a.commission_pct)}×2 · 세금 ${formatRatePct(
+    a.tax_pct,
+  )} · 슬리피지 ${formatRatePct(a.slippage_pct)}×2`;
+
+  return (
+    <details className={styles.assumptions}>
+      <summary className={styles.assumptionsSummary}>
+        가정: 왕복 비용 <b>{formatPct(roundTrip)}</b> ({rates}) · 체결{" "}
+        {formatEntryRule(a)} · 생존편향 있음{" "}
+        <span className={styles.assumptionsMark} aria-hidden="true">
+          ⓘ
+        </span>
+      </summary>
+      <dl className={styles.assumptionsBody}>
+        <dt>거래비용</dt>
+        <dd>
+          수수료 {formatRatePct(a.commission_pct)} (매수·매도 각 1회) · 세금{" "}
+          {formatRatePct(a.tax_pct)} (매도 1회) · 슬리피지{" "}
+          {formatRatePct(a.slippage_pct)} (편도, 왕복 2회) → 왕복 합계{" "}
+          <b>{formatPct(roundTrip)}</b>.
+          {costShare !== null && (
+            <>
+              {" "}
+              익절 목표({formatRatePct(a.take_profit_pct)})의{" "}
+              <b>{formatPct(costShare, 1)}</b>가 비용입니다.
+            </>
+          )}
+        </dd>
+
+        <dt>체결 가정</dt>
+        <dd>
+          {formatEntryRule(a)}. 호가단위 반올림·상하한가·VI(변동성완화장치)·거래정지는
+          모델링하지 않습니다 — 실제로는 원하는 가격에 못 사거나 못 팔 수 있습니다.
+        </dd>
+
+        <dt>생존편향</dt>
+        <dd>
+          유니버스 = KIS <code>.mst</code> 종목 마스터의 <b>현재 상장 종목
+          스냅샷</b>입니다. 상장폐지·거래정지 종목이 빠져 있어 과거 구간 수익률이
+          과대 계상될 수 있습니다.
+        </dd>
+
+        {basisText && (
+          <>
+            <dt>지표 기준</dt>
+            <dd>{basisText}</dd>
+          </>
+        )}
+      </dl>
+    </details>
   );
 }
 
