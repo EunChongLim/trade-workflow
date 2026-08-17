@@ -1,3 +1,13 @@
+/* ── 우회(bypass) 시각 표현 색 ────────────────────────────────────────
+   [디자인 토큰 치환 대상, 이슈 05] — 이 기능이 새로 들인 색은 여기 한 블록에
+   모아 둔다. 이슈 05에서 var(--…) 디자인 토큰으로 일괄 치환할 지점.
+   (파일의 나머지 하드코딩 색은 그 이슈가 함께 걷어낸다) */
+.node {
+  --bypass-border: #8e8e93;
+  --bypass-badge-bg: #f2f2f7;
+  --bypass-badge-fg: #6c6c70;
+}
+
 .node {
   padding: 10px 14px;
   border-radius: 8px;
@@ -141,6 +151,32 @@
   border-top-color: transparent;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+/* 우회(bypass) — 지운 게 아니라 "층만 뺀" 상태. 흐리게 + 점선 테두리로
+   캔버스 한눈에 구분된다. 카테고리·상태 색보다 뒤에 와서 테두리를 덮는다. */
+.bypassed {
+  opacity: 0.4;
+  border-style: dashed;
+  border-color: var(--bypass-border);
+}
+
+.bypassBadge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  background: var(--bypass-badge-bg);
+  border: 1.5px dashed var(--bypass-border);
+  color: var(--bypass-badge-fg);
+  line-height: 1;
 }
 
 /* 편집 중 구조 검증 경고 — 조용한 노랑 (실행 실패 빨강 ✗와 구분, 무카메라) */

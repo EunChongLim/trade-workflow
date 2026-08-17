@@ -139,3 +139,53 @@ describe("computeCanvasPositions — 수동 정렬 버튼 재적용", () => {
     expect(pos.get("s1")!.y).not.toBe(pos.get("s2")!.y);
   });
 });
+
+describe("disabled(우회) 왕복 보존", () => {
+  // "정확히 한 비트만 다른 두 스펙"이 저장·재로드에서도 유지돼야 A/B가 성립한다
+  // (.scratch/product-benchmark/issues/07 A·D항).
+  it("역직렬화 시 disabled를 노드 데이터로 옮긴다", () => {
+    const spec: PipelineSpec = {
+      nodes: [
+        { id: "a", type: "custom_tickers_source", params: {} },
+        { id: "b", type: "box_breakout_filter", params: {}, disabled: true },
+      ],
+      edges: [{ source: "a", target: "b" }],
+    };
+    const { nodes } = pipelineSpecToCanvas(spec, [META_SOURCE, META_FILTER]);
+    expect(nodes.find((n) => n.id === "a")!.data).toMatchObject({
+      disabled: false,
+    });
+    expect(nodes.find((n) => n.id === "b")!.data).toMatchObject({
+      disabled: true,
+    });
+  });
+
+  it("직렬화 시 우회 노드에만 disabled를 싣는다", () => {
+    const spec: PipelineSpec = {
+      nodes: [
+        { id: "a", type: "custom_tickers_source", params: {} },
+        { id: "b", type: "box_breakout_filter", params: {}, disabled: true },
+      ],
+      edges: [{ source: "a", target: "b" }],
+    };
+    const { nodes, edges } = pipelineSpecToCanvas(spec, [
+      META_SOURCE,
+      META_FILTER,
+    ]);
+    const rebuilt = buildPipelineSpec(nodes, edges);
+
+    expect(rebuilt.nodes[0].disabled).toBeUndefined(); // 기존 스펙과 동일 형태
+    expect(rebuilt.nodes[1].disabled).toBe(true);
+  });
+
+  it("disabled 없는 옛 스펙은 그대로 로드된다 (하위호환)", () => {
+    const legacy: PipelineSpec = {
+      nodes: [{ id: "a", type: "custom_tickers_source", params: {} }],
+      edges: [],
+    };
+    const { nodes, edges } = pipelineSpecToCanvas(legacy, [META_SOURCE]);
+    expect(buildPipelineSpec(nodes, edges).nodes).toEqual([
+      { id: "a", type: "custom_tickers_source", params: {} },
+    ]);
+  });
+});

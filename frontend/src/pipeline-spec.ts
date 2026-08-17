@@ -7,11 +7,15 @@ export function buildPipelineSpec(nodes: Node[], edges: Edge[]): PipelineSpec {
   return {
     nodes: nodes.map((n) => {
       const data = n.data as CanvasNodeData;
-      return {
+      const spec: PipelineSpec["nodes"][number] = {
         id: n.id,
         type: data.type,
         params: data.params,
       };
+      // 우회일 때만 키를 싣는다 — 우회 없는 스펙은 이 기능 도입 전과
+      // 바이트 단위로 같아야 (드래프트 미러·이력 diff의 잡음 방지).
+      if (data.disabled) spec.disabled = true;
+      return spec;
     }),
     edges: edges.map((e) => ({
       source: e.source,
@@ -111,6 +115,8 @@ export function pipelineSpecToCanvas(
       type: n.type,
       category: meta?.category ?? "source",
       params: n.params ?? {},
+      // 키 없는 옛 스펙 = 활성(false). 캔버스 데이터는 항상 boolean으로 정규화.
+      disabled: n.disabled === true,
     };
     return {
       id: n.id,

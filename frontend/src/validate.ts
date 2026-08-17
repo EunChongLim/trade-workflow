@@ -27,6 +27,29 @@ function expectedMaxInputs(category: NodeCategory): number | null {
   return 1; // filter, score, output
 }
 
+/** 우회(bypass) 금지 사유 — 허용 카테고리면 null.
+ *
+ *  백엔드 ``BYPASS_FORBIDDEN_CATEGORIES``(nodes/pipeline.py)의 미러.
+ *  통과시킬 입력이 무엇인지 정의되지 않는 자리만 금지한다
+ *  (.scratch/product-benchmark/issues/07 B항). UI 토글 비활성 사유
+ *  툴팁과 실행 전 검증이 이 한 함수를 공유한다 — 이중 정의 금지. */
+export function bypassBlockedReason(category: NodeCategory): string | null {
+  switch (category) {
+    case "source":
+      return "입력이 없어 통과시킬 대상이 없습니다";
+    case "combine":
+      return "여러 입력 중 무엇을 통과시킬지 정의되지 않습니다";
+    case "meta":
+      return "하위 파이프라인 전체의 의미가 무너집니다";
+    default:
+      return null;
+  }
+}
+
+export function isBypassAllowed(category: NodeCategory): boolean {
+  return bypassBlockedReason(category) === null;
+}
+
 /** 필수 파라미터 "비어 있음" 판정 — validatePipelineForRun과 ParameterPanel
  *  필수 표식이 공유하는 단일 기준. 0/false/빈 배열은 유효한 값. */
 export function isEmptyParamValue(v: unknown): boolean {
@@ -76,6 +99,19 @@ export function validatePipelineForRun(
     if (!meta) {
       issues.push({ nodeId: node.id, reason: `알 수 없는 노드 타입: ${data.type}` });
       continue;
+    }
+
+    // 우회 금지 카테고리를 우회로 표시한 스펙은 실행 자체를 막는다 —
+    // 백엔드도 422로 거부하므로 여기서 사유를 먼저 보여 준다.
+    if (data.disabled) {
+      const blocked = bypassBlockedReason(data.category);
+      if (blocked) {
+        issues.push({
+          nodeId: node.id,
+          reason: `우회할 수 없는 노드입니다 — ${blocked}`,
+        });
+        continue;
+      }
     }
 
     const inDeg = incomingCount.get(node.id) ?? 0;

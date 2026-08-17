@@ -403,6 +403,19 @@ export default function App() {
     [],
   );
 
+  // 우회(bypass) 토글 — 노드를 지우지 않고 층만 뺀다. 파라미터는 그대로 두어
+  // "정확히 한 비트만 다른 두 스펙"이 되도록 한다 (이슈 07).
+  const onToggleBypass = useCallback((nodeId: string, disabled: boolean) => {
+    setNodes((nds) =>
+      nds.map((n) => {
+        if (n.id !== nodeId) return n;
+        const data = n.data as CanvasNodeData;
+        if (data.disabled === disabled) return n;
+        return { ...n, data: { ...data, disabled } };
+      }),
+    );
+  }, []);
+
   const onDeleteNode = useCallback((nodeId: string) => {
     setNodes((nds) => nds.filter((n) => n.id !== nodeId));
     setEdges((eds) =>
@@ -1654,6 +1667,7 @@ export default function App() {
                 selectedData={selectedData}
                 onParamChange={onParamChange}
                 onDeleteNode={onDeleteNode}
+                onToggleBypass={onToggleBypass}
                 readOnly={isReadOnly}
               />
             </div>
@@ -1709,7 +1723,10 @@ export default function App() {
                   selectedNodeId={selectedId}
                   selectedNodeSkipped={
                     selectedId !== null &&
-                    nodeStatus[selectedId] === "skipped"
+                    nodeStatus[selectedId] === "skipped" &&
+                    // 우회 노드도 skipped로 보고되지만 사유가 다르다 —
+                    // "백테스트 전용 입력" 안내를 잘못 띄우지 않도록 제외.
+                    selectedData?.disabled !== true
                   }
                   workspaceName={currentWorkspace?.name ?? null}
                 />

@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { CanvasNodeData } from "./CanvasNode";
 import type { NodeCategory, NodeMeta } from "./types";
 import {
+  bypassBlockedReason,
+  isBypassAllowed,
   isConnectionAllowed,
   isEmptyParamValue,
   validatePipelineForRun,
@@ -129,5 +131,68 @@ describe("isEmptyParamValue", () => {
     expect(isEmptyParamValue(0)).toBe(false);
     expect(isEmptyParamValue(false)).toBe(false);
     expect(isEmptyParamValue([])).toBe(false);
+  });
+});
+
+describe("validatePipelineForRun — 우회(bypass) 규칙", () => {
+  // 백엔드 BYPASS_FORBIDDEN_CATEGORIES의 미러 — 실행 버튼 단계에서 막고
+  // 이유를 보여준다 (.scratch/product-benchmark/issues/07 D항).
+  function bypassed(id: string, category: NodeCategory): Node {
+    const n = makeNode(id, category);
+    (n.data as CanvasNodeData).disabled = true;
+    return n;
+  }
+
+  it("허용 카테고리(filter/score/output)의 우회는 통과시킨다", () => {
+    const nodes = [makeNode("s", "source"), bypassed("f", "filter")];
+    const edges = [makeEdge("s", "f")];
+    expect(validatePipelineForRun(nodes, edges, LIB)).toEqual([]);
+  });
+
+  it("source 우회는 이유와 함께 막는다", () => {
+    const issues = validatePipelineForRun([bypassed("s", "source")], [], LIB);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].nodeId).toBe("s");
+    expect(issues[0].reason).toMatch(/우회/);
+  });
+
+  it("combine·meta 우회도 막는다", () => {
+    const nodes = [
+      makeNode("s", "source"),
+      makeNode("s2", "source"),
+      bypassed("c", "combine"),
+    ];
+    const edges = [makeEdge("s", "c"), makeEdge("s2", "c")];
+    expect(validatePipelineForRun(nodes, edges, LIB)).toHaveLength(1);
+
+    const metaNodes = [makeNode("s", "source"), bypassed("m", "meta")];
+    expect(
+      validatePipelineForRun(metaNodes, [makeEdge("s", "m")], [
+        ...LIB,
+        makeMeta("meta"),
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it("우회하지 않은 source/combine/meta는 그대로 유효", () => {
+    const nodes = [makeNode("s", "source"), makeNode("f", "filter")];
+    expect(validatePipelineForRun(nodes, [makeEdge("s", "f")], LIB)).toEqual([]);
+  });
+});
+
+describe("isBypassAllowed", () => {
+  it("source/combine/meta만 금지", () => {
+    expect(isBypassAllowed("filter")).toBe(true);
+    expect(isBypassAllowed("score")).toBe(true);
+    expect(isBypassAllowed("output")).toBe(true);
+    expect(isBypassAllowed("liquidation")).toBe(true);
+    expect(isBypassAllowed("source")).toBe(false);
+    expect(isBypassAllowed("combine")).toBe(false);
+    expect(isBypassAllowed("meta")).toBe(false);
+  });
+
+  it("금지 카테고리는 사람이 읽을 이유를 준다", () => {
+    expect(bypassBlockedReason("source")).toBeTruthy();
+    expect(bypassBlockedReason("filter")).toBeNull();
   });
 });

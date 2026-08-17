@@ -15,15 +15,20 @@ from .base import (
 )
 from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
 from .pipeline import (
+    BypassViolation,
     EdgeSpec,
     NodeSpec,
     Pipeline,
     PipelineResult,
     PipelineSpec,
+    bypassed_node_ids,
+    format_bypass_violations,
+    forbidden_bypass_nodes,
 )
 from .registry import clear_registry, get_node_class, list_nodes, register_node
 
 __all__ = [
+    "BypassViolation",
     "CombineNode",
     "EdgeSpec",
     "ExecutionContext",
@@ -43,7 +48,10 @@ __all__ = [
     "RegularNode",
     "ScoreNode",
     "SourceNode",
+    "bypassed_node_ids",
     "clear_registry",
+    "forbidden_bypass_nodes",
+    "format_bypass_violations",
     "get_node_class",
     "list_nodes",
     "register_node",

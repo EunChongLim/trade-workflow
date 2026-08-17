@@ -9,7 +9,7 @@ import logging
 import threading
 from typing import Any
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from ..data_sources import DataSource
@@ -21,7 +21,14 @@ from ..dependencies import (
     get_run_history,
     get_trade_client,
 )
-from ..nodes import ExecutionContext, Pipeline, PipelineResult, PipelineSpec
+from ..nodes import (
+    ExecutionContext,
+    Pipeline,
+    PipelineResult,
+    PipelineSpec,
+    forbidden_bypass_nodes,
+    format_bypass_violations,
+)
 from ..nodes.errors import (
     NodeContractError,
     NodeExecutionError,
@@ -43,6 +50,20 @@ def _json_default(o: Any) -> Any:
     if isinstance(o, datetime.date):
         return o.isoformat()
     raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
+def reject_forbidden_bypass(spec: PipelineSpec) -> None:
+    """우회 금지 카테고리(source/combine/meta)를 우회로 표시한 스펙은 422.
+
+    엔진도 같은 위반을 ``PipelineValidationError``로 막지만(400), 이건
+    "요청 내용이 의미상 잘못됐다"는 검증 실패라 HTTP 경계에선 422로 준다
+    (프론트 validate.ts의 실행 전 차단과 같은 사유 — 이슈 07 B항).
+    """
+    violations = forbidden_bypass_nodes(spec)
+    if violations:
+        raise HTTPException(
+            status_code=422, detail=format_bypass_violations(violations)
+        )
 
 
 def _dump_event(event: dict[str, Any]) -> str:
@@ -67,6 +88,7 @@ def run_pipeline(
     # 표현 (스펙 §1). 형식 검증은 채팅 도구 경로의 몫.
     # `?workspace=`(빈 문자열)가 제3의 유령 값으로 기록되지 않도록 — WS 경로의 or None과 대칭.
     workspace = workspace or None
+    reject_forbidden_bypass(spec)
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,

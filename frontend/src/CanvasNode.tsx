@@ -13,6 +13,9 @@ export interface CanvasNodeData extends Record<string, unknown> {
   rowCount?: number;
   /** 편집 중 구조 검증 위반 사유 — 조용한 노랑 배지 (실행 실패 빨강과 구분). */
   warning?: string;
+  /** 우회(bypass) — 지우지 않고 층만 뺀 상태. 실행 시 입력을 그대로 통과.
+   *  (.scratch/product-benchmark/issues/07) */
+  disabled?: boolean;
 }
 
 export function CanvasNode({ data, selected }: NodeProps) {
@@ -20,12 +23,14 @@ export function CanvasNode({ data, selected }: NodeProps) {
   const showTarget = d.category !== "source";
   const showSource = d.category !== "output" && d.category !== "meta";
   const status = d.status;
+  const bypassed = d.disabled === true;
 
   const statusClass = status ? styles[`status-${status}`] : "";
 
   return (
     <div
-      className={`${styles.node} ${styles[`category-${d.category}`]} ${statusClass} ${selected ? styles.selected : ""}`}
+      className={`${styles.node} ${styles[`category-${d.category}`]} ${statusClass} ${selected ? styles.selected : ""}${bypassed ? ` ${styles.bypassed}` : ""}`}
+      title={bypassed ? "우회 중 — 실행 시 입력을 그대로 통과시킵니다" : undefined}
     >
       {showTarget && (
         <Handle type="target" position={Position.Left} className={styles.handle} />
@@ -35,7 +40,18 @@ export function CanvasNode({ data, selected }: NodeProps) {
       {showSource && (
         <Handle type="source" position={Position.Right} className={styles.handle} />
       )}
-      {status && status !== "pending" && (
+      {/* 우회 배지가 상태 배지 자리를 차지한다 — 우회 노드의 실행 상태
+          (skipped)는 우회 사실 자체로 이미 설명되므로 겹쳐 달지 않는다. */}
+      {bypassed && (
+        <span
+          className={styles.bypassBadge}
+          title="우회 중 — 실행 시 입력을 그대로 통과시킵니다"
+          aria-label="우회 중"
+        >
+          ⤳
+        </span>
+      )}
+      {!bypassed && status && status !== "pending" && (
         <span className={`${styles.statusBadge} ${styles[`status-${status}`]}`}>
           <StatusGlyph status={status} />
         </span>

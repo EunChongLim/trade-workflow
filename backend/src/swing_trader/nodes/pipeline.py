@@ -5,14 +5,14 @@ import threading
 from collections import defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Literal
 
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import ExecutionContext, MetaNode
+from .base import ExecutionContext, MetaNode, NodeCategory
 from .errors import (
     NodeContractError,
     NodeExecutionError,
@@ -48,6 +48,14 @@ class NodeSpec(BaseModel):
     id: str = Field(min_length=1)
     type: str = Field(min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
+    disabled: bool = False
+    """우회(bypass) — 노드를 지우지 않고 층만 뺀다 (.scratch/product-benchmark/issues/07).
+
+    True면 실행기가 이 노드를 실행하지 않고 **상류 DataFrame을 그대로 하류로
+    통과**시킨다(데이터 소스 무호출). 기본 False라 ``disabled`` 키가 없는 기존
+    저장 워크스페이스·런 스냅샷과 완전 하위호환. source/combine/meta는 통과
+    의미가 정의되지 않아 금지 (``forbidden_bypass_nodes``).
+    """
 
 
 RoleName = Literal["발굴", "퇴출", "타점", "청산"]
@@ -72,6 +80,59 @@ class PipelineSpec(BaseModel):
 class PipelineResult(BaseModel):
     node_results: dict[str, list[dict[str, Any]]]
     terminal_node_ids: list[str]
+
+
+# 우회(bypass) 금지 카테고리 — "무엇을 통과시킬지"가 정의되지 않는 자리들.
+#   source  : 입력이 없어 통과 의미 자체가 없음
+#   combine : 여러 입력 중 무엇을 통과시킬지가 임의적
+#   meta    : 하위 파이프라인 전체(시점 순회)의 의미가 무너짐
+BYPASS_FORBIDDEN_CATEGORIES = frozenset(
+    {NodeCategory.SOURCE, NodeCategory.COMBINE, NodeCategory.META}
+)
+
+
+@dataclass(frozen=True)
+class BypassViolation:
+    """우회 금지 카테고리인데 ``disabled=True``로 표시된 노드."""
+
+    node_id: str
+    node_type: str
+    category: str
+
+
+def forbidden_bypass_nodes(spec: PipelineSpec) -> list[BypassViolation]:
+    """스펙에서 우회가 금지된 노드 목록. 미등록 타입은 기존 "Unknown node
+    type" 검증에 맡기고 여기선 건너뛴다(에러 사유가 뒤바뀌지 않도록)."""
+    out: list[BypassViolation] = []
+    for n in spec.nodes:
+        if not n.disabled:
+            continue
+        try:
+            cls = get_node_class(n.type)
+        except KeyError:
+            continue
+        if cls.category in BYPASS_FORBIDDEN_CATEGORIES:
+            out.append(
+                BypassViolation(
+                    node_id=n.id, node_type=n.type, category=cls.category.value
+                )
+            )
+    return out
+
+
+def format_bypass_violations(violations: list[BypassViolation]) -> str:
+    listed = ", ".join(
+        f"{v.node_id}({v.node_type}, {v.category})" for v in violations
+    )
+    return (
+        f"우회(bypass)할 수 없는 노드가 우회로 표시됐습니다: {listed}. "
+        "source/combine/meta는 통과시킬 입력이 정의되지 않습니다."
+    )
+
+
+def bypassed_node_ids(spec: PipelineSpec) -> list[str]:
+    """우회 상태인 노드 id — 자동매매 활성 스펙 가드 등 경계에서 사용."""
+    return [n.id for n in spec.nodes if n.disabled]
 
 
 class Pipeline:
@@ -123,6 +184,11 @@ class Pipeline:
                     f"{cls.max_inputs} inputs, got {incoming_count}"
                 )
             self._instances[node_spec.id] = cls(params)
+
+        violations = forbidden_bypass_nodes(self.spec)
+        if violations:
+            raise PipelineValidationError(format_bypass_violations(violations))
+        self._bypassed = {n.id for n in self.spec.nodes if n.disabled}
 
         self._topological_order = self._topological_sort(node_ids)
         self._levels = self._topological_levels(node_ids)
@@ -239,8 +305,16 @@ class Pipeline:
             # 이벤트 발행(started/finished 패턴과 동형 단일 노드 이벤트).
             for n in level:
                 if n in self._skip_at_toplevel:
-                    emit({"type": "skipped", "node_id": n})
+                    emit({"type": "skipped", "node_id": n, "reason": "meta_only"})
             level = [n for n in level if n not in self._skip_at_toplevel]
+            # 우회 노드 — 실행 없이 상류를 그대로 하류로 넘긴다. 노드 인스턴스를
+            # 아예 호출하지 않으므로 데이터 소스도 건드리지 않는다(이슈 07 계약).
+            # 같은 레벨의 나머지 노드보다 먼저 처리해야 하류가 결과를 읽는다
+            # (레벨 내부는 상호 비의존이라 순서 자체는 무관하지만 명시적으로).
+            for n in level:
+                if n in self._bypassed:
+                    self._bypass_node(n, results, emit)
+            level = [n for n in level if n not in self._bypassed]
             if not level:
                 continue
             if len(level) == 1:
@@ -276,6 +350,23 @@ class Pipeline:
             },
             terminal_node_ids=terminal_ids,
         )
+
+    def _bypass_node(
+        self,
+        nid: str,
+        results: dict[str, pd.DataFrame],
+        emit: ProgressCallback,
+    ) -> None:
+        """우회 노드 pass-through — 단일 상류 결과를 그대로 이 노드의 결과로.
+
+        상태는 기존 ``skipped`` 이벤트를 재사용하되 ``reason``으로 메타-전용
+        상류 skip("meta_only")과 구분한다. 상류가 top-level에서 skip된 경우는
+        여기 오지 않는다(그 하류도 함께 skip 집합에 든다).
+        """
+        incoming = self._reverse_adjacency[nid]
+        if incoming and incoming[0] in results:
+            results[nid] = results[incoming[0]]
+        emit({"type": "skipped", "node_id": nid, "reason": "bypassed"})
 
     def _execute_node(
         self,

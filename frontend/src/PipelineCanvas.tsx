@@ -232,6 +232,22 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     [nodes, nodeStatus, nodeRows, nodeWarnings],
   );
 
+  // 우회 노드에 닿는 엣지는 점선 — 흐름이 그 층을 "지나쳐 간다"는 표시
+  // (.scratch/product-benchmark/issues/07 D항).
+  const edgesWithBypass = useMemo(() => {
+    const bypassedIds = new Set(
+      nodes
+        .filter((n) => (n.data as CanvasNodeData).disabled === true)
+        .map((n) => n.id),
+    );
+    if (bypassedIds.size === 0) return edges;
+    return edges.map((e) =>
+      bypassedIds.has(e.source) || bypassedIds.has(e.target)
+        ? { ...e, style: { ...e.style, strokeDasharray: "6 4", opacity: 0.5 } }
+        : e,
+    );
+  }, [nodes, edges]);
+
   return (
     <div
       ref={wrapperRef}
@@ -246,7 +262,7 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     >
       <ReactFlow
         nodes={nodesWithStatus}
-        edges={edges}
+        edges={edgesWithBypass}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={(c) =>

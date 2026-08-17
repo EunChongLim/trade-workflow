@@ -1,5 +1,64 @@
+/* ── 우회(bypass) UI 색 ───────────────────────────────────────────────
+   [디자인 토큰 치환 대상, 이슈 05] — 이 기능이 새로 들인 색은 여기 한 블록에
+   모아 둔다. 이슈 05에서 var(--…) 디자인 토큰으로 일괄 치환할 지점. */
+.panel {
+  --bypass-banner-bg: #f2f2f7;
+  --bypass-banner-border: #d1d1d6;
+  --bypass-banner-fg: #4a4a4f;
+  --bypass-toggle-fg: #6c6c70;
+  --bypass-release-bg: #ffffff;
+}
+
 .panel {
   padding: 12px;
+}
+
+/* 우회 토글 — 노드 이름 옆(패널 최상단). 삭제 버튼 왼쪽에 둔다. */
+.bypassToggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--bypass-toggle-fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bypassToggle input:disabled {
+  cursor: not-allowed;
+}
+
+.bypassBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px dashed var(--bypass-banner-border);
+  border-radius: 4px;
+  background: var(--bypass-banner-bg);
+  color: var(--bypass-banner-fg);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.bypassRelease {
+  flex: none;
+  font-size: 11px;
+  padding: 3px 10px;
+  border: 1px solid var(--bypass-banner-border);
+  border-radius: 4px;
+  background: var(--bypass-release-bg);
+  color: var(--bypass-banner-fg);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.bypassRelease:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .header {

@@ -10,7 +10,7 @@ import {
   type FieldShape,
 } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
-import { isEmptyParamValue } from "./validate";
+import { bypassBlockedReason, isEmptyParamValue } from "./validate";
 
 export interface ParameterPanelProps {
   library: NodeMeta[];
@@ -18,6 +18,9 @@ export interface ParameterPanelProps {
   selectedData: CanvasNodeData | null;
   onParamChange: (nodeId: string, key: string, value: unknown) => void;
   onDeleteNode: (nodeId: string) => void;
+  /** 우회(bypass) 토글 — 지우지 않고 층만 뺀다. "정확히 한 비트만 다른 두
+   *  스펙"을 만드는 통제 변인 장치 (.scratch/product-benchmark/issues/07). */
+  onToggleBypass: (nodeId: string, disabled: boolean) => void;
   /** ``claude/*`` 워크스페이스 로드 시 true — 삭제 버튼 숨김 + 모든 입력 disabled
    *  (ADR 0007 결정 4번, .scratch/claude-canvas-sync/issues/02 그릴 3). */
   readOnly?: boolean;
@@ -29,6 +32,7 @@ export function ParameterPanel({
   selectedData,
   onParamChange,
   onDeleteNode,
+  onToggleBypass,
   readOnly = false,
 }: ParameterPanelProps) {
   if (!selectedNodeId || !selectedData) {
@@ -43,12 +47,30 @@ export function ParameterPanel({
   const schema = meta.params_schema;
   const properties = schema.properties ?? {};
   const propEntries = Object.entries(properties);
+  const bypassed = selectedData.disabled === true;
+  // 금지 카테고리(source/combine/meta)는 토글 자체를 잠근다 — 백엔드도 422로
+  // 거부하므로, 만들 수 없는 상태를 UI에서 먼저 못 만들게 한다.
+  const bypassBlocked = bypassBlockedReason(selectedData.category);
 
   return (
     <div className={styles.panel}>
       <div className={styles.header}>
         <div className={styles.headerRow}>
           <div className={styles.nodeName}>{selectedData.label}</div>
+          <label className={styles.bypassToggle}>
+            <input
+              type="checkbox"
+              checked={bypassed}
+              disabled={readOnly || bypassBlocked !== null}
+              aria-label="우회"
+              title={
+                bypassBlocked ??
+                "우회 — 실행 시 이 노드를 건너뛰고 입력을 그대로 통과시킵니다"
+              }
+              onChange={(e) => onToggleBypass(selectedNodeId, e.target.checked)}
+            />
+            <span>우회</span>
+          </label>
           {!readOnly && (
             <button
               type="button"
@@ -65,6 +87,21 @@ export function ParameterPanel({
         </div>
         {meta.description && (
           <p className={styles.nodeDescription}>{meta.description}</p>
+        )}
+        {bypassed && (
+          <div className={styles.bypassBanner}>
+            <span>
+              이 노드는 우회 상태입니다 — 실행 시 입력을 그대로 통과시킵니다
+            </span>
+            <button
+              type="button"
+              className={styles.bypassRelease}
+              onClick={() => onToggleBypass(selectedNodeId, false)}
+              disabled={readOnly}
+            >
+              해제
+            </button>
+          </div>
         )}
       </div>
 

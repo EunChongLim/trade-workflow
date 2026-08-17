@@ -18,6 +18,11 @@ export interface NodeSpec {
   id: string;
   type: string;
   params?: Record<string, unknown>;
+  /** 우회(bypass) — 실행 시 상류 입력을 그대로 통과시킨다(노드 미실행).
+   *  백엔드 ``NodeSpec.disabled``(기본 false)와 1:1. 우회가 아닌 노드는
+   *  키 자체를 싣지 않아 기존 스펙과 형태가 같다
+   *  (.scratch/product-benchmark/issues/07). */
+  disabled?: boolean;
 }
 
 export interface EdgeSpec {
@@ -137,8 +142,10 @@ export type PipelineRunEvent =
       daily_node_counts?: DailyNodeCountsEntry[];
     }
   | { type: "error"; node_id: string; message: string }
-  /** 메타-전용 상류 — top-level 실행 생략 (ADR 0001 2026-05-17 추가). */
-  | { type: "skipped"; node_id: string }
+  /** 노드 미실행 보고. ``reason``으로 사유를 구분한다 —
+   *  ``meta_only``=메타-전용 상류(ADR 0001 2026-05-17),
+   *  ``bypassed``=사용자가 우회로 끈 노드(이슈 07). 옛 백엔드는 reason 없음. */
+  | { type: "skipped"; node_id: string; reason?: "meta_only" | "bypassed" }
   | { type: "cancelled"; node_id?: string; message?: string }
   | { type: "done"; result: PipelineResult }
   | { type: "fatal"; message: string; node_id?: string; node_type?: string };
