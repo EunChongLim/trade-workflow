@@ -185,6 +185,47 @@ describe("RunCompareView — 자본곡선 오버레이", () => {
     expect(screen.getByText(/자산곡선이 기록되지 않은 런/)).toBeInTheDocument();
   });
 
+  it("v1 + v2 혼합이면 레거시 곡선을 빼고 그 이유를 적는다", () => {
+    // v1 런에도 같은 스키마의 equity_curve가 있다 — 키가 같아 그냥 겹쳐지지만
+    // 이벤트축 실현 곡선과 일별 MTM 곡선은 다른 자로 잰 그림이다.
+    const legacyCurve = [
+      { date: "2024-01-05", equity: 100, cumulative_return: 0, drawdown: 0 },
+      { date: "2024-02-20", equity: 108, cumulative_return: 0.08, drawdown: 0 },
+    ];
+    const v2Curve = [
+      { date: "2024-01-02", equity: 100, cumulative_return: 0, drawdown: 0 },
+      { date: "2024-03-02", equity: 120, cumulative_return: 0.2, drawdown: 0 },
+    ];
+    const legacy = detail({}, {
+      metrics: { total_return: 0.08, win_rate: 0.5, trade_count: 20 },
+      equity_curve: legacyCurve,
+    });
+    const modern = detail({}, { equity_curve: v2Curve });
+    const { container } = render(
+      <RunCompareView a={legacy} b={modern} library={LIBRARY} />,
+    );
+    expect(
+      screen.getByText(/다른 자로 잰 곡선이라 겹쳐 그리지 않습니다/),
+    ).toBeInTheDocument();
+    // A(레거시) 선은 아예 그리지 않는다 — 회색으로 눌러도 모양은 비교된다.
+    expect(container.querySelector("[class*=lineA]")).toBeNull();
+    expect(container.querySelector("[class*=lineB]")).not.toBeNull();
+  });
+
+  it("둘 다 v1이면 같은 자라 그대로 겹쳐 그린다", () => {
+    const curve = [
+      { date: "2024-01-02", equity: 100, cumulative_return: 0, drawdown: 0 },
+      { date: "2024-03-02", equity: 110, cumulative_return: 0.1, drawdown: 0 },
+    ];
+    const legacyMetrics = { total_return: 0.1, win_rate: 0.5, trade_count: 20 };
+    const a = detail({}, { metrics: legacyMetrics, equity_curve: curve });
+    const b = detail({}, { metrics: legacyMetrics, equity_curve: curve });
+    const { container } = render(<RunCompareView a={a} b={b} library={LIBRARY} />);
+    expect(screen.queryByText(/겹쳐 그리지 않습니다/)).toBeNull();
+    expect(container.querySelector("[class*=lineA]")).not.toBeNull();
+    expect(container.querySelector("[class*=lineB]")).not.toBeNull();
+  });
+
   it("곡선이 있으면 A·B·벤치마크 범례를 그린다", () => {
     const curve = [
       { date: "2024-01-02", equity: 100, cumulative_return: 0, drawdown: 0, benchmark_equity: 100 },

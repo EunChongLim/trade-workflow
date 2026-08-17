@@ -254,6 +254,14 @@ export interface EquityOverlay {
   maxY: number;
   startDate: string;
   endDate: string;
+  /** 신·구 혼재라 **그리지 않은** 쪽. null이면 둘 다 같은 자로 잰 곡선. */
+  excluded: "A" | "B" | null;
+}
+
+/** 각 런이 구버전(metrics v1) 기록인지 — 호출부가 `isLegacyMetrics`로 판정해 넘긴다. */
+export interface EquityOverlayOptions {
+  aLegacy?: boolean;
+  bLegacy?: boolean;
 }
 
 function pointTime(p: EquityPoint): number {
@@ -274,11 +282,27 @@ function benchmarkSeries(curve: EquityPoint[]): EquityPoint[] {
  *
  *  기간이 다른 두 런도 **날짜 축을 공유**해야 "언제 갈라졌나"를 볼 수 있다.
  *  둘 다 곡선이 없으면 null — 빈 차트 틀을 그려 데이터가 있는 척하지 않는다.
+ *
+ *  **신·구 혼재(v1 하나 + v2 하나)는 겹쳐 그리지 않는다.** v1 런에도 같은
+ *  스키마의 `equity_curve`가 있어서(이벤트축 실현 곡선 — 청산 거래마다 1점)
+ *  그냥 겹쳐지지만, 일별 복리 MTM 곡선과는 **다른 자로 잰 그림**이다. 지표
+ *  표가 뺄셈을 거부하는 바로 그 두 런을 차트가 나란히 겹쳐 놓으면, 눈이
+ *  먼저 비교해 버려 정직하게 만든 지표를 그림으로 되돌리게 된다. 회색·점선
+ *  으로 눌러도 곡선의 **모양**은 그대로 비교되므로, 아예 빼고 그 사실을
+ *  `excluded`로 알린다(둘 다 v1이면 같은 자라 그대로 겹쳐 그린다).
  */
 export function buildEquityOverlay(
   aCurve: EquityPoint[],
   bCurve: EquityPoint[],
+  options: EquityOverlayOptions = {},
 ): EquityOverlay | null {
+  const aLegacy = options.aLegacy === true;
+  const bLegacy = options.bLegacy === true;
+  const excluded: "A" | "B" | null =
+    aLegacy === bLegacy ? null : aLegacy ? "A" : "B";
+  if (excluded === "A") aCurve = [];
+  if (excluded === "B") bCurve = [];
+
   const all = [...aCurve, ...bCurve].filter((p) => !Number.isNaN(pointTime(p)));
   if (all.length === 0) return null;
   const times = all.map(pointTime);
@@ -319,5 +343,6 @@ export function buildEquityOverlay(
     maxY: Math.max(...ys),
     startDate: sorted[0].date,
     endDate: sorted[sorted.length - 1].date,
+    excluded,
   };
 }

@@ -233,3 +233,60 @@ describe("buildEquityOverlay — 자본곡선 오버레이", () => {
     expect(o.b).toEqual([]);
   });
 });
+
+describe("buildEquityOverlay — 신·구 곡선 혼재 차단", () => {
+  // v1 런에도 같은 스키마의 equity_curve가 있다(이벤트축 실현 곡선, 청산마다 1점).
+  // 키가 같아 그냥 겹쳐지지만, 일별 복리 MTM 곡선과는 **다른 자로 잰 그림**이다.
+  it("v1 + v2 혼합이면 레거시 쪽 곡선을 빼고 그 사실을 남긴다", () => {
+    const o = buildEquityOverlay(CURVE_A, CURVE_B, {
+      aLegacy: true,
+      bLegacy: false,
+    })!;
+    expect(o.excluded).toBe("A");
+    expect(o.a).toEqual([]);
+    expect(o.b).toHaveLength(2);
+  });
+
+  it("빠진 곡선은 y 범위·벤치마크 출처에도 영향을 주지 않는다", () => {
+    const o = buildEquityOverlay(CURVE_A, CURVE_B, {
+      aLegacy: true,
+      bLegacy: false,
+    })!;
+    expect(o.minY).toBeCloseTo(-0.1, 10);
+    expect(o.maxY).toBe(0); // B(0 ~ −0.1)만 반영 — A의 +0.1은 빠진다
+    expect(o.benchmarkFrom).toBeNull(); // 벤치마크는 A 곡선에만 있었다
+  });
+
+  it("B가 레거시면 B가 빠진다", () => {
+    const o = buildEquityOverlay(CURVE_A, CURVE_B, {
+      aLegacy: false,
+      bLegacy: true,
+    })!;
+    expect(o.excluded).toBe("B");
+    expect(o.b).toEqual([]);
+    expect(o.a).toHaveLength(2);
+  });
+
+  it("둘 다 v1이면 같은 자라 그대로 겹쳐 그린다", () => {
+    const o = buildEquityOverlay(CURVE_A, CURVE_B, {
+      aLegacy: true,
+      bLegacy: true,
+    })!;
+    expect(o.excluded).toBeNull();
+    expect(o.a).toHaveLength(2);
+    expect(o.b).toHaveLength(2);
+  });
+
+  it("둘 다 v2면 당연히 그대로 겹쳐 그린다", () => {
+    const o = buildEquityOverlay(CURVE_A, CURVE_B)!;
+    expect(o.excluded).toBeNull();
+    expect(o.a).toHaveLength(2);
+    expect(o.b).toHaveLength(2);
+  });
+
+  it("혼합인데 v2 쪽에 곡선이 없으면 그릴 게 없다 — null", () => {
+    expect(
+      buildEquityOverlay(CURVE_A, [], { aLegacy: true, bLegacy: false }),
+    ).toBeNull();
+  });
+});

@@ -119,6 +119,17 @@
   margin: 0;
 }
 
+/* 신·구 혼재로 그리지 않은 것을 알리는 자리 — 지표 표의 "비교 불가"와 같은 뜻 */
+.blockedNote {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--cmp-warn);
+  background: var(--cmp-warn-bg);
+  border: 1px solid var(--cmp-warn-border);
+  border-radius: 6px;
+}
+
 /* ── 지표 3열 표 ── */
 .table {
   width: 100%;

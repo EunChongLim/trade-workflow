@@ -141,9 +141,14 @@ export function RunCompareView({ a, b, library }: RunCompareViewProps) {
     () => buildMetricComparison(metricsOf(a), metricsOf(b)),
     [a, b],
   );
+  // 곡선도 지표와 같은 자를 쓴다 — v1은 이벤트축 실현 곡선, v2는 일별 MTM.
+  // 표가 뺄셈을 거부하는 조합을 차트가 겹쳐 그리면 정직성이 그림에서 새어나간다.
+  const aLegacy = useMemo(() => isLegacyMetrics(metricsOf(a)), [a]);
+  const bLegacy = useMemo(() => isLegacyMetrics(metricsOf(b)), [b]);
+  const mixedLegacy = aLegacy !== bLegacy;
   const overlay = useMemo(
-    () => buildEquityOverlay(curveOf(a), curveOf(b)),
-    [a, b],
+    () => buildEquityOverlay(curveOf(a), curveOf(b), { aLegacy, bLegacy }),
+    [a, b, aLegacy, bLegacy],
   );
   const tickerRows = useMemo(
     () => diffTradeTickers(tradesOf(a), tradesOf(b)),
@@ -166,6 +171,15 @@ export function RunCompareView({ a, b, library }: RunCompareViewProps) {
       </Block>
 
       <Block title="자본곡선 오버레이" note="누적수익률(%) · 공통 날짜 축">
+        {mixedLegacy && (
+          <p className={styles.blockedNote}>
+            ⚠ 다른 자로 잰 곡선이라 겹쳐 그리지 않습니다 —{" "}
+            <strong>{aLegacy ? "A" : "B"}는 구버전 지표(이벤트축 실현 곡선)</strong>,{" "}
+            <strong>{aLegacy ? "B" : "A"}는 일별 MTM 곡선</strong>입니다. 아래
+            차트에는 <strong>{aLegacy ? "B" : "A"}만</strong> 그렸습니다. 두 곡선을
+            나란히 보려면 구버전 런을 다시 실행하세요.
+          </p>
+        )}
         {overlay ? (
           <EquityOverlayChart
             a={overlay.a}
@@ -176,6 +190,7 @@ export function RunCompareView({ a, b, library }: RunCompareViewProps) {
             maxY={overlay.maxY}
             startDate={overlay.startDate}
             endDate={overlay.endDate}
+            excluded={overlay.excluded}
           />
         ) : (
           <p className={styles.empty}>
@@ -341,6 +356,7 @@ function EquityOverlayChart({
   maxY,
   startDate,
   endDate,
+  excluded,
 }: {
   a: OverlayPoint[];
   b: OverlayPoint[];
@@ -350,6 +366,8 @@ function EquityOverlayChart({
   maxY: number;
   startDate: string;
   endDate: string;
+  /** 신·구 혼재로 빠진 쪽 — 범례가 없는 선을 있다고 말하지 않게. */
+  excluded: "A" | "B" | null;
 }) {
   const span = maxY - minY;
   const zeroY =
@@ -359,12 +377,16 @@ function EquityOverlayChart({
   return (
     <>
       <div className={styles.legend}>
-        <span className={styles.legendItem}>
-          <span className={`${styles.swatch} ${styles.swatchA}`} /> A 자산곡선
-        </span>
-        <span className={styles.legendItem}>
-          <span className={`${styles.swatch} ${styles.swatchB}`} /> B 자산곡선
-        </span>
+        {excluded !== "A" && (
+          <span className={styles.legendItem}>
+            <span className={`${styles.swatch} ${styles.swatchA}`} /> A 자산곡선
+          </span>
+        )}
+        {excluded !== "B" && (
+          <span className={styles.legendItem}>
+            <span className={`${styles.swatch} ${styles.swatchB}`} /> B 자산곡선
+          </span>
+        )}
         {benchmark.length > 0 && (
           <span className={styles.legendItem}>
             <span className={`${styles.swatch} ${styles.swatchBenchmark}`} /> 코스피
@@ -385,8 +407,8 @@ function EquityOverlayChart({
         {benchmark.length > 0 && (
           <path className={styles.lineBenchmark} d={pathOf(benchmark, minY, maxY)} />
         )}
-        <path className={styles.lineA} d={pathOf(a, minY, maxY)} />
-        <path className={styles.lineB} d={pathOf(b, minY, maxY)} />
+        {a.length > 0 && <path className={styles.lineA} d={pathOf(a, minY, maxY)} />}
+        {b.length > 0 && <path className={styles.lineB} d={pathOf(b, minY, maxY)} />}
       </svg>
       <div className={styles.axisLabels}>
         <span>{startDate}</span>
