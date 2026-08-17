@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { Edge, Node } from "@xyflow/react";
 
-import { nextNodeId } from "./canvas-utils";
+import { cloneSubgraph, nextNodeId } from "./canvas-utils";
+import type { CanvasNodeData } from "./CanvasNode";
 
 describe("nextNodeId", () => {
   // ID 충돌 실결함 수리 (.scratch/streamsets-ux/issues/02):
@@ -26,5 +28,80 @@ describe("nextNodeId", () => {
   it("does not confuse types sharing a prefix", () => {
     // "box_breakout-5"는 "box" 타입의 suffix가 아니다
     expect(nextNodeId("box", ["box_breakout-5"])).toBe("box-1");
+  });
+});
+
+function n(
+  id: string,
+  type: string,
+  x: number,
+  y: number,
+  params: Record<string, unknown> = {},
+): Node {
+  return {
+    id,
+    type: "swingNode",
+    position: { x, y },
+    data: { label: type, type, category: "filter", params } as CanvasNodeData,
+  } as Node;
+}
+
+function e(source: string, target: string): Edge {
+  return { id: `e-${source}-${target}-1`, source, target };
+}
+
+describe("cloneSubgraph", () => {
+  const graph = {
+    nodes: [
+      n("box-1", "box", 0, 0, { period: 20, tags: ["a"] }),
+      n("box-2", "box", 100, 0),
+      n("trend-1", "trend", 200, 0),
+    ],
+    edges: [e("box-1", "box-2"), e("box-2", "trend-1")],
+  };
+
+  it("선택 노드를 +40px 오프셋으로 복제하고 ID를 기존 채번 로직으로 재발급한다", () => {
+    const out = cloneSubgraph(graph, ["box-1"], { x: 40, y: 40 });
+    expect(out.nodes).toHaveLength(1);
+    expect(out.nodes[0].id).toBe("box-3"); // box-1/box-2 다음 번호
+    expect(out.nodes[0].position).toEqual({ x: 40, y: 40 });
+  });
+
+  it("파라미터 값을 승계하되 원본과 객체를 공유하지 않는다", () => {
+    const out = cloneSubgraph(graph, ["box-1"], { x: 40, y: 40 });
+    const copied = out.nodes[0].data as CanvasNodeData;
+    expect(copied.params).toEqual({ period: 20, tags: ["a"] });
+    (copied.params.tags as string[]).push("b");
+    const original = graph.nodes[0].data as CanvasNodeData;
+    expect(original.params.tags).toEqual(["a"]); // 원본 불변
+  });
+
+  it("선택 노드 '사이의' 엣지만 복제한다", () => {
+    const out = cloneSubgraph(graph, ["box-1", "box-2"], { x: 40, y: 40 });
+    expect(out.nodes.map((x) => x.id)).toEqual(["box-3", "box-4"]);
+    expect(out.edges).toHaveLength(1);
+    expect(out.edges[0].source).toBe("box-3");
+    expect(out.edges[0].target).toBe("box-4");
+  });
+
+  it("선택 밖으로 나가는 엣지는 복제하지 않는다", () => {
+    const out = cloneSubgraph(graph, ["box-2"], { x: 40, y: 40 });
+    expect(out.edges).toEqual([]);
+  });
+
+  it("복제된 노드끼리 ID가 충돌하지 않는다 (같은 타입 다중 선택)", () => {
+    const out = cloneSubgraph(graph, ["box-1", "box-2"], { x: 40, y: 40 });
+    const ids = out.nodes.map((x) => x.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("존재하지 않는 선택 ID는 무시한다", () => {
+    const out = cloneSubgraph(graph, ["ghost-1"], { x: 40, y: 40 });
+    expect(out).toEqual({ nodes: [], edges: [] });
+  });
+
+  it("복제본은 선택 상태로, 원본 선택 플래그는 승계하지 않는다", () => {
+    const out = cloneSubgraph(graph, ["box-1"], { x: 40, y: 40 });
+    expect(out.nodes[0].selected).toBe(true);
   });
 });

@@ -29,6 +29,7 @@ import {
   type CanvasHistory,
   type CanvasSnapshot,
 } from "./canvas-history";
+import { cloneSubgraph, type Subgraph } from "./canvas-utils";
 import type { CanvasNodeData } from "./CanvasNode";
 import { ChatPanel } from "./ChatPanel";
 import { LibraryPanel } from "./LibraryPanel";
@@ -67,6 +68,9 @@ import {
 } from "./workspaces";
 
 const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
+
+/** 복제·붙여넣기 오프셋 — 원본 위에 정확히 겹쳐 안 보이는 일을 막는다. */
+const DUPLICATE_OFFSET = { x: 40, y: 40 };
 
 // 캔들 차트 등 nested 시계열 컬럼은 sessionStorage 크기 폭증 + 직렬화 비용 ↑.
 // 캐시 대상에서 제외 — 새로고침 후 캔들 차트는 재실행 필요.
@@ -741,6 +745,68 @@ export default function App() {
     applySnapshot(step.snapshot);
   }, [canvasEditable, flushPendingRecord, applyHistory, applySnapshot]);
 
+  // ── 복제 / 복사·붙여넣기 (이슈 02 D항) ──────────────────────────────────
+  // 앱 내 메모리 클립보드 — 시스템 클립보드 연동은 범위 밖.
+  const clipboardRef = useRef<Subgraph | null>(null);
+  // 같은 클립보드를 연속으로 붙여넣을 때 겹치지 않게 오프셋을 누적한다.
+  const pasteCountRef = useRef(0);
+
+  /** 복제본을 캔버스에 추가하고 그것만 선택 상태로 만든다. */
+  const insertClone = useCallback((clone: Subgraph) => {
+    if (clone.nodes.length === 0) return;
+    setNodes((nds) =>
+      nds.map((n) => (n.selected ? { ...n, selected: false } : n)).concat(clone.nodes),
+    );
+    if (clone.edges.length > 0) setEdges((eds) => eds.concat(clone.edges));
+    setSelectedId(clone.nodes[0].id);
+  }, []);
+
+  const onDuplicateSelection = useCallback(() => {
+    if (!canvasEditable) return;
+    const live = liveRef.current;
+    const selectedIds = live.nodes.filter((n) => n.selected).map((n) => n.id);
+    if (selectedIds.length === 0) return;
+    insertClone(cloneSubgraph(live, selectedIds, DUPLICATE_OFFSET));
+  }, [canvasEditable, insertClone]);
+
+  const onCopySelection = useCallback(() => {
+    if (isReadOnly) return;
+    const live = liveRef.current;
+    const selectedIds = live.nodes.filter((n) => n.selected).map((n) => n.id);
+    if (selectedIds.length === 0) return;
+    // 복사 시점의 그래프 조각을 그대로 보관 — 이후 원본이 바뀌어도 영향 없다.
+    clipboardRef.current = {
+      nodes: live.nodes.filter((n) => n.selected),
+      edges: live.edges.filter(
+        (e) => selectedIds.includes(e.source) && selectedIds.includes(e.target),
+      ),
+    };
+    pasteCountRef.current = 0;
+  }, [isReadOnly]);
+
+  const onPaste = useCallback(() => {
+    if (!canvasEditable) return;
+    const clip = clipboardRef.current;
+    if (!clip || clip.nodes.length === 0) return;
+    pasteCountRef.current += 1;
+    const step = pasteCountRef.current;
+    // 채번은 현재 캔버스 + 클립보드 ID 합집합 기준. 복사 후 원본을 지웠어도
+    // 옛 ID가 되살아나지 않는다. 클립보드 노드가 캔버스에 그대로 있는 경우
+    // 중복 선택되지 않도록 캔버스 쪽에서 같은 ID를 제외한다.
+    const live = liveRef.current;
+    const clipIds = clip.nodes.map((n) => n.id);
+    const clipIdSet = new Set(clipIds);
+    const clone = cloneSubgraph(
+      {
+        nodes: [...live.nodes.filter((n) => !clipIdSet.has(n.id)), ...clip.nodes],
+        edges: clip.edges,
+      },
+      clipIds,
+      { x: DUPLICATE_OFFSET.x * step, y: DUPLICATE_OFFSET.y * step },
+    );
+    insertClone(clone);
+  }, [canvasEditable, insertClone]);
+
   // 전역 단축키 — 입력 포커스·모달 열림 중에는 동작하지 않는다.
   const modalOpen = settingsOpen || autotradeOpen || tradeMonitorOpen;
   useEffect(() => {
@@ -754,11 +820,25 @@ export default function App() {
       } else if ((key === "z" && e.shiftKey) || key === "y") {
         e.preventDefault();
         onRedo();
+      } else if (key === "d") {
+        e.preventDefault();
+        onDuplicateSelection();
+      } else if (key === "c") {
+        onCopySelection();
+      } else if (key === "v") {
+        onPaste();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [modalOpen, onUndo, onRedo]);
+  }, [
+    modalOpen,
+    onUndo,
+    onRedo,
+    onDuplicateSelection,
+    onCopySelection,
+    onPaste,
+  ]);
 
   // 캔버스 통째 교체(워크스페이스 로드·draft 반영·삭제) — 히스토리를 버린다.
   // 남겨두면 '다른 캔버스의 상태'로 되돌아가는 위험한 undo가 된다.
