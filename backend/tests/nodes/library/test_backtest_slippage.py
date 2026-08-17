@@ -198,6 +198,186 @@ def test_limit_miss_stays_unfilled_regardless_of_slippage():
     assert len(_limit_run(entry_low=limit + 0.5)) == 0
 
 
+# ── 매도 슬리피지는 *모든* 청산 경로에 붙는다 ──
+#
+# 배너가 "왕복 = 수수료×2 + 세금 + 슬리피지×2"라고 말하는 이상, 일부 청산
+# 경로만 슬리피지가 빠지면 고지가 스스로를 배신한다. 특히 청산 역할을 배선한
+# 6층 파이프라인이 이 저장소의 주력 워크플로다.
+
+
+def test_end_of_data_exit_gets_sell_slippage():
+    """데이터 끝 강제청산(마지막 종가)도 ×(1−s)."""
+    s = 0.002
+    row = _time_exit_run(hold_days=99, slippage_pct=s).iloc[0]
+    assert row["exit_reason"] == "end_of_data"
+    assert row["exit_price"] == pytest.approx(112.0 * (1.0 - s))
+    assert row["return_pct"] == pytest.approx(
+        _net_return(100.0 * (1.0 + s), 112.0 * (1.0 - s), 0.00015, 0.0020)
+    )
+
+
+def test_end_of_data_exit_unchanged_at_zero_slippage():
+    assert _time_exit_run(hold_days=99).iloc[0]["exit_price"] == pytest.approx(
+        112.0
+    )
+
+
+class _LiquidationSubRunner(_FakeSubRunner):
+    """청산 역할이 배선된 sub-runner — 지정한 날 지정 체결가로 청산 행을 낸다.
+
+    노드가 결정(대상·사유·체결가)을 내고 엔진이 체결·자본 반영을 하는 ADR 0008
+    경계를 그대로 시늉한다.
+    """
+
+    def __init__(self, per_time_rows, exits: dict[date, list[dict]]):
+        super().__init__(per_time_rows, roles=("발굴", "청산"))
+        self._exits = exits
+
+    def run_role_at(self, role, reference_time, *, watchlist=None, positions=None):
+        from swing_trader.nodes import PipelineResult
+
+        if role == "청산":
+            rows = self._exits.get(reference_time, [])
+            return PipelineResult(
+                node_results={self._terminal_id: rows},
+                terminal_node_ids=[self._terminal_id],
+            )
+        return super().run_role_at(
+            role, reference_time, watchlist=watchlist, positions=positions
+        )
+
+
+def _liquidation_run(**overrides):
+    """청산 역할 배선 — 1/6에 노드가 종가 108로 청산 결정."""
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=_TIME_BDAYS[1:],
+        opens=[100.0, 105.0, 110.0],
+        highs=[106.0, 109.0, 113.0],
+        lows=[99.0, 104.0, 109.0],
+        closes=[104.0, 108.0, 112.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=_TIME_BDAYS, names={"A": "에이"}
+    )
+    sub_runner = _LiquidationSubRunner(
+        {date(2025, 1, 2): [{"ticker": "A"}]},
+        exits={
+            date(2025, 1, 6): [
+                {"ticker": "A", "exit_price": 108.0, "exit_reason": "ma_break"}
+            ]
+        },
+    )
+    kwargs: dict = {
+        "mode": "백테스트",
+        "start_date": date(2025, 1, 2),
+        "end_date": date(2025, 1, 2),
+        "max_positions": 1,
+        "hold_days": 99,
+        "benchmark_ticker": None,
+    }
+    kwargs.update(overrides)
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+    return TradeNode(TradeParams(**kwargs)).run_meta(sub_runner, ctx)
+
+
+def test_liquidation_role_exit_gets_sell_slippage():
+    """청산 노드가 낸 체결가에도 엔진이 ×(1−s)를 얹는다.
+
+    결정(얼마에 팔기로 했나)은 노드, 체결 악화(실제로 얼마에 팔렸나)는 엔진
+    — ADR 0008 경계를 지키면서 슬리피지는 엔진 쪽에 남는다.
+    """
+    s = 0.002
+    row = _liquidation_run(slippage_pct=s).iloc[0]
+    assert row["exit_reason"] == "ma_break"
+    assert row["exit_date"] == date(2025, 1, 6)
+    assert row["exit_price"] == pytest.approx(108.0 * (1.0 - s))
+
+
+def test_liquidation_role_exit_unchanged_at_zero_slippage():
+    row = _liquidation_run().iloc[0]
+    assert row["exit_price"] == pytest.approx(108.0)
+    assert row["exit_reason"] == "ma_break"
+
+
+_BREAKER_BDAYS = [date(2025, 1, d) for d in (2, 3, 6, 7)]
+
+
+def _breaker_run(**overrides):
+    """계좌 차단기 시나리오 — 1/3 시가 100 진입 후 1/7 종가 88에서 차단.
+
+    차단선: 손실 ≥ 계좌 10% ⇔ 종가 ≲ 진입가/1.1. 1/6 종가 93은 통과,
+    1/7 종가 88은 차단 — 양쪽 다 여유 있는 마진이라 s가 커져도 날짜가
+    흔들리는지 바로 드러난다.
+    """
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=_BREAKER_BDAYS[1:],
+        opens=[100.0, 95.0, 92.0],
+        highs=[101.0, 96.0, 93.0],
+        lows=[99.0, 92.0, 87.0],
+        closes=[100.0, 93.0, 88.0],
+    )
+    ds = _FakeDataSource(
+        ohlcv=ohlcv, business_days=_BREAKER_BDAYS, names={"A": "에이"}
+    )
+    sub_runner = _FakeSubRunner({date(2025, 1, 2): [{"ticker": "A"}]})
+    kwargs: dict = {
+        "mode": "백테스트",
+        "start_date": date(2025, 1, 2),
+        "end_date": date(2025, 1, 2),
+        "max_positions": 1,
+        "hold_days": 99,  # 시간 청산은 안 닿게 — 차단기만
+        "initial_capital": 1_000_000,
+        "account_stop_pct": 0.10,
+        "benchmark_ticker": None,
+    }
+    kwargs.update(overrides)
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+    return TradeNode(TradeParams(**kwargs)).run_meta(sub_runner, ctx)
+
+
+def test_account_breaker_exit_gets_sell_slippage():
+    """차단기 종가 청산도 ×(1−s)."""
+    s = 0.001
+    row = _breaker_run(slippage_pct=s).iloc[0]
+    assert row["exit_reason"] == "account_block"
+    assert row["exit_price"] == pytest.approx(88.0 * (1.0 - s))
+
+
+def test_account_breaker_judgement_uses_raw_close_not_fill_price():
+    """차단 *판정*은 시장 종가·계좌 평가로 하고, 슬리피지는 *체결*만 악화시킨다.
+
+    판정 입력(계좌 equity·당일 종가)에 s를 미리 먹이면 실제보다 이른 날에
+    차단이 걸린다 — 여기선 1/6(종가 93, 차단선 밖)에 걸려버린다. 같은 날
+    (1/7)에 같은 사유로 걸리고 체결가만 깎이는지 고정한다.
+
+    (진입가는 매수 슬리피지가 이미 반영된 실제 취득원가라 판정에 그대로
+    쓰인다 — 그 진입은 정말로 더 비쌌기 때문이다. 즉 s가 판정에 미치는
+    유일한 경로는 취득원가이고, 종가·평가액 쪽으로는 새지 않는다.)
+    """
+    base = _breaker_run().iloc[0]
+    slipped = _breaker_run(slippage_pct=0.001).iloc[0]
+    assert base["exit_date"] == date(2025, 1, 7)
+    assert slipped["exit_date"] == base["exit_date"]
+    assert slipped["exit_reason"] == base["exit_reason"] == "account_block"
+    assert base["exit_price"] == pytest.approx(88.0)
+    assert slipped["exit_price"] < base["exit_price"]
+
+
+def test_account_breaker_pnl_uses_slipped_fill_price():
+    """₩ 손익도 깎인 체결가 기준 — 퍼센트/원화 두 모델이 같은 체결가를 본다."""
+    s = 0.001
+    row = _breaker_run(slippage_pct=s).iloc[0]
+    shares = int(row["shares"])
+    c, t = 0.00015, 0.0020
+    entry = 100.0 * (1.0 + s)
+    expected = shares * 88.0 * (1.0 - s) * (1.0 - c - t) - shares * entry * (
+        1.0 + c
+    )
+    assert float(row["pnl"]) == pytest.approx(expected)
+
+
 def test_slippage_must_not_be_negative():
     with pytest.raises(ValueError):
         TradeParams(

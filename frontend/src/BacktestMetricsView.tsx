@@ -96,15 +96,24 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
     : "";
 
   const assumptions = asAssumptions(metrics);
+  // 자산이 0 이하로 내려간 런의 일별 수익률 표본은 잘려 있다(_daily_returns가
+  // 그 구간을 건너뛴다). 그 표본으로 계산한 샤프·소르티노를 소수점까지 보여주면
+  // 위 배너("정의되지 않거나 표본이 잘렸다")와 카드가 서로 다른 말을 한다 —
+  // CAGR(백엔드 None)과 같이 카드를 비우고, 원값은 툴팁에만 남긴다. 백엔드는
+  // 그대로 둔다: 원값은 진단에 쓸 수 있어야 한다(이슈 01 리뷰 N-1).
+  const truncated = metrics.equity_depleted === true;
+  const truncatedHint = (raw: string) =>
+    `표본 절단 — 자산이 0 이하로 내려간 구간이 있어 일별 수익률 표본이 잘렸습니다. 이 표본에서 계산된 원값 ${raw}는 진단용이며 지표로 읽으면 안 됩니다.`;
 
   return (
     <div className={styles.wrap}>
       {assumptions && <AssumptionsBanner a={assumptions} basis={basis} />}
-      {metrics.equity_depleted && (
+      {truncated && (
         <p className={styles.legacyNotice}>
           ⚠️ 슬롯 산술 누적 소진 — 자산곡선이 0 이하로 내려간 구간이 있어 이
-          런의 비율 지표(CAGR·샤프·소르티노)는 정의되지 않거나 표본이
-          잘렸습니다. 누적 수익률·MDD만 읽으세요.
+          런의 비율 지표(CAGR·샤프·소르티노·칼마)는 정의되지 않거나 표본이
+          잘렸습니다. 해당 카드는 비워 두었습니다(원값은 카드에 마우스를
+          올리면 보입니다). 누적 수익률·MDD만 읽으세요.
         </p>
       )}
       {legacy && (
@@ -129,9 +138,13 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         />
         <MetricCard
           label="CAGR"
-          value={formatPct(metrics.cagr)}
-          valueClass={signClass(metrics.cagr)}
-          hint={`연평균 성장률 — 연 252영업일 가정으로 연율화${sampleNote}${slotCaveat}`}
+          value={truncated ? "—" : formatPct(metrics.cagr)}
+          valueClass={truncated ? undefined : signClass(metrics.cagr)}
+          hint={
+            truncated
+              ? truncatedHint(formatPct(metrics.cagr))
+              : `연평균 성장률 — 연 252영업일 가정으로 연율화${sampleNote}${slotCaveat}`
+          }
         />
         <MetricCard
           label="코스피 대비"
@@ -166,22 +179,32 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         />
         <MetricCard
           label="샤프"
-          value={formatNumber(metrics.sharpe_ratio)}
+          value={truncated ? "—" : formatNumber(metrics.sharpe_ratio)}
           hint={
-            legacy
-              ? "구버전 — 거래별 평균/표준편차(기간 정규화·연율화 없음)"
-              : "연율화 샤프 — 일별 수익률 기준, 무위험수익률 0 가정"
+            truncated
+              ? truncatedHint(formatNumber(metrics.sharpe_ratio))
+              : legacy
+                ? "구버전 — 거래별 평균/표준편차(기간 정규화·연율화 없음)"
+                : "연율화 샤프 — 일별 수익률 기준, 무위험수익률 0 가정"
           }
         />
         <MetricCard
           label="소르티노"
-          value={formatNumber(metrics.sortino_ratio)}
-          hint="연율화 소르티노 — 하방편차 √(Σ min(r,0)²/N)로 나눈 값 (목표수익률 0)"
+          value={truncated ? "—" : formatNumber(metrics.sortino_ratio)}
+          hint={
+            truncated
+              ? truncatedHint(formatNumber(metrics.sortino_ratio))
+              : "연율화 소르티노 — 하방편차 √(Σ min(r,0)²/N)로 나눈 값 (목표수익률 0)"
+          }
         />
         <MetricCard
           label="칼마"
-          value={formatNumber(metrics.calmar_ratio)}
-          hint={`칼마 — CAGR ÷ |MDD|. 낙폭 한 단위당 수익${sampleNote}${slotCaveat}`}
+          value={truncated ? "—" : formatNumber(metrics.calmar_ratio)}
+          hint={
+            truncated
+              ? truncatedHint(formatNumber(metrics.calmar_ratio))
+              : `칼마 — CAGR ÷ |MDD|. 낙폭 한 단위당 수익${sampleNote}${slotCaveat}`
+          }
         />
         <MetricCard
           label="손익비(PF)"

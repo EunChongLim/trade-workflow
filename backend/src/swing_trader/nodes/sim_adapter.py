@@ -634,6 +634,10 @@ class _BacktestEngine:
         (exit_reason/exit_price), 엔진이 체결·자본 반영(_finalize_trade)한다. 진입일
         이후 영업일만 청산 대상(당일 진입은 보유). 노드가 stop/take 체결가를 내므로
         엔진은 자본 반영만 — ADR 0008 경계(결정=노드, 자본=엔진).
+
+        슬리피지도 이 경계를 따른다: 노드가 낸 값은 "얼마에 팔기로 했나"(결정)
+        이고, 거기서 얼마나 나쁘게 체결되는지는 엔진 몫이라 ``_sell_fill_price``를
+        여기서 얹는다. 노드가 s를 알 필요가 없다.
         """
         eligible = [p for p in positions if d > p.entry_date]
         survivors = [p for p in positions if d <= p.entry_date]
@@ -661,7 +665,9 @@ class _BacktestEngine:
             if ex is None:
                 survivors.append(p)
                 continue
-            exit_price = float(ex["exit_price"])
+            exit_price = _sell_fill_price(
+                float(ex["exit_price"]), params.slippage_pct
+            )
             trade = _finalize_trade(
                 _trade_dict(
                     p, d, exit_price, ex["exit_reason"], bday_index,
@@ -958,7 +964,11 @@ class _BacktestEngine:
         ohlcv = ohlcv.sort_values("date")
         last_row = ohlcv.iloc[-1]
         exit_date = pd.Timestamp(last_row["date"]).date()
-        exit_price = float(last_row["close"])
+        # 강제청산도 실제 매도라 슬리피지를 면제하지 않는다 — 청산 경로 넷 중
+        # 하나라도 새면 가정 고지 배너가 낙관 쪽으로 거짓말한다.
+        exit_price = _sell_fill_price(
+            float(last_row["close"]), params.slippage_pct
+        )
         return _finalize_trade(
             _trade_dict(
                 pos,
@@ -990,6 +1000,13 @@ class _BacktestEngine:
         차단 판정 전 전체(현 보유 종가 MTM)로 한 번 고정 — 한 종목 청산이 다른
         종목의 판정 기준을 흔들지 않는다. 진입 당일은 보유(d > entry_date).
         exit_reason=account_block, 종가 체결 (ADR 0008 슬라이스 4).
+
+        슬리피지 해석: **판정은 시장 종가, 악화는 체결에만**. equity·손실 계산은
+        원 종가(``_day_close``)로 하고 s는 ``_sell_fill_price``로 체결가에만
+        붙인다 — 판정 입력에 s를 미리 먹이면 실제보다 이른 날 차단이 걸린다.
+        (진입가에는 매수 슬리피지가 이미 들어 있고 이건 그대로 판정에 쓴다.
+        그 진입이 정말 더 비쌌으므로 평가손실도 정말 더 크다 — s가 판정에
+        닿는 경로는 취득원가뿐이고, 종가·계좌 평가 쪽으론 새지 않는다.)
         """
         eligible = [p for p in positions if d > p.entry_date]
         if not eligible:
@@ -1005,14 +1022,15 @@ class _BacktestEngine:
             if close is None:
                 survivors.append(p)
                 continue
-            loss = (p.entry_price - close) * p.shares
+            loss = (p.entry_price - close) * p.shares  # 판정 = 원 종가
             if loss >= threshold:
+                fill = _sell_fill_price(close, params.slippage_pct)
                 trade = _finalize_trade(
                     _trade_dict(
-                        p, d, close, "account_block", bday_index,
+                        p, d, fill, "account_block", bday_index,
                         params.commission_pct, params.tax_pct,
                     ),
-                    p, close, book,
+                    p, fill, book,
                 )
                 trades.append(trade)
                 report_partial_trades([_trade_to_partial(trade, "청산")])
@@ -1092,6 +1110,21 @@ def _net_return(
     return (sell - buy) / buy
 
 
+def _sell_fill_price(price: float, slippage_pct: float) -> float:
+    """매도 체결가에 슬리피지 적용 — 모든 청산 경로의 단일 정의.
+
+    청산 경로는 넷이고(스칼라 규칙·청산 노드·계좌 차단기·데이터끝 강제청산)
+    체결가 출처가 제각각이라, 여기를 안 거치는 경로가 하나만 있어도 가정 고지
+    배너의 "왕복 = 수수료×2 + 세금 + 슬리피지×2"가 낙관 쪽으로 거짓말한다.
+    복사본을 만들지 말고 전부 이 함수를 지나가게 한다.
+
+    **판정과 체결의 분리**: s는 "얼마에 팔렸나"만 바꾼다. 청산 트리거(임계가
+    터치·계좌 손실률)는 시장 데이터와 취득원가로 이미 결정돼 있고, 이 함수는
+    그 뒤에 붙는다.
+    """
+    return price * (1.0 - slippage_pct)
+
+
 def _resolve_sim_entry_price(
     intent: EntryFillIntent,
     bar: Bar,
@@ -1136,9 +1169,9 @@ def _resolve_sim_exit_price(
     보존된다. stop/take 정책은 엔진 불변식상 해당 pct가 not None일 때만
     emit된다.
 
-    진입과 대칭으로 슬리피지는 *반환값*에만 매도 방향(×(1−s))으로 얹는다.
-    청산 트리거 판정(``decide_exit``)은 진입가에서 파생한 임계가와 그 바를
-    비교해 이미 끝나 있어, s는 "언제 팔렸나"가 아니라 "얼마에 팔렸나"만
+    진입과 대칭으로 슬리피지는 *반환값*에만 매도 방향(``_sell_fill_price``)으로
+    얹는다. 청산 트리거 판정(``decide_exit``)은 진입가에서 파생한 임계가와 그
+    바를 비교해 이미 끝나 있어, s는 "언제 팔렸나"가 아니라 "얼마에 팔렸나"만
     바꾼다.
     """
     policy = intent.price_policy
@@ -1152,7 +1185,7 @@ def _resolve_sim_exit_price(
         base = entry_price * (1.0 + take_profit_pct)
     else:
         raise AssertionError(f"unreachable exit price policy: {policy}")
-    return base * (1.0 - slippage_pct)
+    return _sell_fill_price(base, slippage_pct)
 
 
 def _trade_to_partial(trade: dict[str, Any], action: str) -> dict[str, Any]:
