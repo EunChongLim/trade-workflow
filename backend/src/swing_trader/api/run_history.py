@@ -17,7 +17,19 @@ from ..run_history import RunRecord
 router = APIRouter()
 
 # 목록 요약에 노출할 메트릭 키 — 목록은 가볍게, 전량은 상세에서.
-_SUMMARY_METRIC_KEYS = ("total_return", "max_drawdown", "win_rate", "trade_count")
+# metrics v2(일별 MTM 곡선 기반) 기준. ``metrics_version``이 없으면 v1 기록이라
+# 프론트가 "구버전 지표" 배지를 달아 신·구 숫자를 섞어 비교하지 못하게 한다
+# (.scratch/product-benchmark/issues/01 C).
+_SUMMARY_METRIC_KEYS = (
+    "total_return",
+    "cagr",
+    "excess_cagr",
+    "max_drawdown",
+    "sharpe_ratio",
+    "win_rate",
+    "trade_count",
+    "metrics_version",
+)
 
 
 def _summary_item(rec: RunRecord) -> dict[str, Any]:

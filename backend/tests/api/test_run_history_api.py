@@ -29,6 +29,10 @@ def _result(total_return: float = 0.11) -> PipelineResult:
             "max_drawdown": -0.09,
             "win_rate": 0.51,
             "trade_count": 12,
+            "cagr": 0.21,
+            "sharpe_ratio": 1.3,
+            "excess_cagr": 0.07,
+            "metrics_version": 2,
         },
         "diagnostics": {"payoff": 1.2},
         "equity_curve": [{"date": "2024-01-02", "equity": 1.0, "drawdown": 0.0}],
@@ -66,6 +70,41 @@ def test_list_returns_summaries_newest_first():
         assert it["reference_time"] == "2024-03-31"
         # 목록은 요약만 — 무거운 페이로드 없음
         assert "trade_summaries" not in it
+
+
+def test_list_summary_exposes_v2_metric_keys():
+    """목록 요약은 신규(정직) 지표 기준 — 구버전 판별용 metrics_version 포함."""
+    app = _app()
+    h: RunHistory = app.state.run_history
+    h.record(_spec(), _result(), workspace="user/a")
+    c = TestClient(app)
+
+    s = c.get("/run-history", params={"workspace": "user/a"}).json()[0]["summary"]
+
+    assert s["cagr"] == 0.21
+    assert s["sharpe_ratio"] == 1.3
+    assert s["excess_cagr"] == 0.07
+    assert s["metrics_version"] == 2
+
+
+def test_list_summary_marks_legacy_runs_with_missing_version():
+    """v1 기록엔 metrics_version이 없다 — 프론트가 '구버전 지표' 배지를 다는 근거."""
+    app = _app()
+    h: RunHistory = app.state.run_history
+    legacy = PipelineResult(
+        node_results={
+            "bt": [{"ticker": "005930", "metrics": {"total_return": 0.3}}]
+        },
+        terminal_node_ids=["bt"],
+    )
+    h.record(_spec(), legacy, workspace="user/a")
+    c = TestClient(app)
+
+    s = c.get("/run-history", params={"workspace": "user/a"}).json()[0]["summary"]
+
+    assert s["total_return"] == 0.3
+    assert s["metrics_version"] is None
+    assert s["cagr"] is None
 
 
 def test_list_empty_workspace_returns_empty_list():
