@@ -555,9 +555,7 @@ class _BacktestEngine:
         # 어느 쪽이든 같은 키·스키마라 소비자가 분기하지 않는다.
         equity_curve = book.curve if book is not None else slot_book.curve  # type: ignore[union-attr]
         equity_basis = "capital" if book is not None else "slot"
-        _attach_benchmark(
-            equity_curve, ds, getattr(params, "benchmark_ticker", None)
-        )
+        _attach_benchmark(equity_curve, ds, params.benchmark_ticker)
 
         return _build_trades_df(
             trades, params.max_positions, book, self._funnel,
