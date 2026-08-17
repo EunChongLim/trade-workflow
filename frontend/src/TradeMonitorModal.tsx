@@ -5,22 +5,50 @@
  *  담당하고, 라이브 상태 영속(trade-monitor-state.ts)은 무변경.
  */
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { Node, Edge } from "@xyflow/react";
 
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import styles from "./TradeMonitorModal.module.css";
+import { useTableSort, type TableSort } from "./table-sort";
 import type {
   DailyNodeCountsEntry,
   NodeMeta,
   TradeRow,
 } from "./types";
 
+/** 정렬 가능한 헤더 셀 — 라벨 + ▲/▼ + aria-sort (table-sort.ts).
+ *  RunHistoryModal의 표들도 같은 헤더를 쓰므로 export 한다. */
+export function SortableTh<T extends object>({
+  sort,
+  column,
+  className,
+  children,
+}: {
+  sort: TableSort<T>;
+  column: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <th
+      className={className ? `${className} ${styles.sortable}` : styles.sortable}
+      {...sort.headerProps(column)}
+    >
+      {children}
+      <span className={styles.sortArrow}>{sort.indicator(column)}</span>
+    </th>
+  );
+}
+
 export function TradesTable({
   flattened,
 }: {
   flattened: { nodeId: string; row: TradeRow }[];
 }) {
+  // 훅은 조기 반환보다 위 — 0건 안내는 그 아래에서.
+  const rows = useMemo(() => flattened.map((f) => f.row), [flattened]);
+  const sort = useTableSort(rows);
   if (flattened.length === 0) {
     return (
       <p className={styles.empty}>
@@ -34,16 +62,28 @@ export function TradesTable({
       <thead>
         <tr>
           <th>#</th>
-          <th>날짜</th>
-          <th>액션</th>
-          <th>종목</th>
-          <th className={styles.numCol}>가격</th>
-          <th className={styles.numCol}>수량</th>
-          <th>사유</th>
+          <SortableTh sort={sort} column="date">
+            날짜
+          </SortableTh>
+          <SortableTh sort={sort} column="action">
+            액션
+          </SortableTh>
+          <SortableTh sort={sort} column="ticker">
+            종목
+          </SortableTh>
+          <SortableTh sort={sort} column="price" className={styles.numCol}>
+            가격
+          </SortableTh>
+          <SortableTh sort={sort} column="qty" className={styles.numCol}>
+            수량
+          </SortableTh>
+          <SortableTh sort={sort} column="reason">
+            사유
+          </SortableTh>
         </tr>
       </thead>
       <tbody>
-        {flattened.map(({ row }, i) => (
+        {sort.rows.map((row, i) => (
           <tr key={i} className={actionRowClass(row.action)}>
             <td className={styles.muted}>{i + 1}</td>
             <td>{row.date}</td>
@@ -96,6 +136,17 @@ export function CountsTable({
     () => levels.flatMap((lg) => lg.nodeIds),
     [levels],
   );
+  // 정렬용 flat 행: {date, <node_id>: count, ...}. 렌더도 이 행에서 읽는다.
+  const flatRows = useMemo(
+    () =>
+      entries.map((entry) => {
+        const row: Record<string, unknown> = { date: entry.date };
+        for (const it of entry.items) row[it.node_id] = it.count;
+        return row;
+      }),
+    [entries],
+  );
+  const sort = useTableSort(flatRows);
 
   if (entries.length === 0) {
     return (
@@ -141,23 +192,31 @@ export function CountsTable({
     <table className={styles.countsTable}>
       <thead>
         <tr>
-          <th>영업일</th>
-          {levels.map((lg) => (
-            <th key={lg.level}>
-              {lg.nodeIds.length === 1
-                ? displayNameOf(lg.nodeIds[0])
-                : `L${lg.level} · ${lg.nodeIds.length} 병렬`}
-            </th>
-          ))}
+          <SortableTh sort={sort} column="date">
+            영업일
+          </SortableTh>
+          {levels.map((lg) =>
+            // 병렬 level은 셀 하나에 여러 노드라 정렬 기준이 없다 → 헤더 그대로.
+            lg.nodeIds.length === 1 ? (
+              <SortableTh key={lg.level} sort={sort} column={lg.nodeIds[0]}>
+                {displayNameOf(lg.nodeIds[0])}
+              </SortableTh>
+            ) : (
+              <th key={lg.level}>{`L${lg.level} · ${lg.nodeIds.length} 병렬`}</th>
+            ),
+          )}
         </tr>
       </thead>
       <tbody>
-        {entries.map((entry) => {
+        {sort.rows.map((row) => {
           const countsById = new Map<string, number>();
-          for (const it of entry.items) countsById.set(it.node_id, it.count);
+          for (const nid of flatNodeIds) {
+            const v = row[nid];
+            if (typeof v === "number") countsById.set(nid, v);
+          }
           return (
-            <tr key={entry.date}>
-              <td className={styles.dateCol}>{entry.date}</td>
+            <tr key={String(row.date)}>
+              <td className={styles.dateCol}>{String(row.date)}</td>
               {levels.map((lg) => (
                 <td key={lg.level}>
                   {lg.nodeIds.length === 1 ? (

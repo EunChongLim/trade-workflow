@@ -1,6 +1,8 @@
 import { BacktestMetricsView } from "./BacktestMetricsView";
 import { hasBacktestMetrics } from "./backtest-metrics";
 import { CandleChartView } from "./CandleChartView";
+import { DiagnosticsView } from "./DiagnosticsView";
+import { hasDiagnostics } from "./diagnostics";
 import { StockDetailCardView } from "./StockDetailCardView";
 import {
   buildResultFilename,
@@ -8,14 +10,18 @@ import {
   triggerJsonDownload,
 } from "./download-result";
 import styles from "./ResultPanel.module.css";
+import { useTableSort } from "./table-sort";
 import type { PipelineResult } from "./types";
 
+// 중첩 구조(dict/list) 컬럼 — 표 셀에 원시 JSON으로 새면 안 되고 전용 뷰가 맡는다.
 const HIDDEN_TABLE_COLUMNS = new Set([
   "metrics",
   "equity_curve",
   "capital_curve",
   "ohlcv",
   "card",
+  "diagnostics",
+  "daily_node_counts",
 ]);
 
 function hasOhlcvSeries(rows: Record<string, unknown>[]): boolean {
@@ -148,18 +154,28 @@ function ResultBody({ rows }: { rows: Record<string, unknown>[] }) {
   // ohlcv > card > metrics > 일반 표 우선순위 — Output 노드 의도가 명확하므로 전용 뷰 우선.
   if (hasOhlcvSeries(rows)) return <CandleChartView rows={rows} />;
   if (hasStockDetailCard(rows)) return <StockDetailCardView rows={rows} />;
+  // 진단은 성과 지표 아래 · 표 위 (실행 후 첫 화면에서 바로 보이는 자리).
+  const diagnostics = hasDiagnostics(rows) ? <DiagnosticsView rows={rows} /> : null;
   if (hasBacktestMetrics(rows)) {
     return (
       <>
         <BacktestMetricsView rows={rows} />
+        {diagnostics}
         <ResultTable rows={rows} />
       </>
     );
   }
-  return <ResultTable rows={rows} />;
+  return (
+    <>
+      {diagnostics}
+      <ResultTable rows={rows} />
+    </>
+  );
 }
 
 function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
+  // 훅은 조기 반환보다 위 — 0건 안내는 그 아래에서.
+  const { rows: sortedRows, headerProps, indicator } = useTableSort(rows);
   if (rows.length === 0) {
     return (
       <p className={styles.message}>
@@ -169,6 +185,7 @@ function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
       </p>
     );
   }
+  // 컬럼 순서는 정렬과 무관하게 원본 첫 행 기준 (정렬로 열이 흔들리면 안 된다).
   const columns = Object.keys(rows[0]).filter(
     (c) => !HIDDEN_TABLE_COLUMNS.has(c),
   );
@@ -178,12 +195,15 @@ function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c}>{c}</th>
+              <th key={c} className={styles.sortable} {...headerProps(c)}>
+                {c}
+                <span className={styles.sortArrow}>{indicator(c)}</span>
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, i) => (
+          {sortedRows.map((row, i) => (
             <tr key={i}>
               {columns.map((c) => (
                 <td key={c}>{formatCell(row[c])}</td>

@@ -24,7 +24,8 @@ import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
 import { flattenPartialTrades, tradeTableColumns } from "./run-detail";
 import styles from "./RunHistoryModal.module.css";
-import { CountsTable, TradesTable } from "./TradeMonitorModal";
+import { useTableSort } from "./table-sort";
+import { CountsTable, SortableTh, TradesTable } from "./TradeMonitorModal";
 import type {
   DailyNodeCountsEntry,
   NodeMeta,
@@ -438,6 +439,8 @@ function HistoricalTradesTable({
   runId: string;
 }) {
   const columns = useMemo(() => tradeTableColumns(trades), [trades]);
+  // 훅은 조기 반환보다 위. CSV는 원본(시간) 순서를 유지한다.
+  const sort = useTableSort(trades);
   if (trades.length === 0) {
     return (
       <p className={styles.empty}>이 런에는 체결된 거래가 없습니다.</p>
@@ -469,12 +472,14 @@ function HistoricalTradesTable({
             <tr>
               <th>#</th>
               {columns.map((c) => (
-                <th key={c}>{c}</th>
+                <SortableTh key={c} sort={sort} column={c}>
+                  {c}
+                </SortableTh>
               ))}
             </tr>
           </thead>
           <tbody>
-            {trades.map((t, i) => (
+            {sort.rows.map((t, i) => (
               <tr key={i}>
                 <td>{i + 1}</td>
                 {columns.map((c) => (
