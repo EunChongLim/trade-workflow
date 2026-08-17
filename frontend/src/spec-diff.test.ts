@@ -5,7 +5,11 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { diffPipelineSpecs, type SpecSnapshot } from "./spec-diff";
+import {
+  diffPipelineSpecs,
+  type SpecNodeSnapshot,
+  type SpecSnapshot,
+} from "./spec-diff";
 
 /** 3층 파이프라인 — 이 테스트들의 A 기준선. */
 function baseline(): SpecSnapshot {
@@ -170,6 +174,38 @@ describe("diffPipelineSpecs", () => {
       kind: "edge-added",
       source: "src",
       target: "trade",
+    });
+  });
+
+  it("구분자를 품은 id도 엣지가 묻히지 않는다 (키 충돌 회귀)", () => {
+    // `a->b`+`c` 와 `a`+`b->c` — 문자열 연결 키였다면 둘 다 "a->b->c"라
+    // 서로 다른 두 엣지가 하나로 묻힌다.
+    const nodes: SpecNodeSnapshot[] = [
+      { id: "a->b", type: "all_market_source" },
+      { id: "c", type: "trade" },
+      { id: "a", type: "moving_average_aligned_filter" },
+      { id: "b->c", type: "result_list" },
+    ];
+    const a: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "a->b", target: "c" }],
+    };
+    const b: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "a", target: "b->c" }],
+    };
+
+    const diff = diffPipelineSpecs(a, b);
+    expect(diff.identical).toBe(false);
+    expect(diff.entries).toContainEqual({
+      kind: "edge-removed",
+      source: "a->b",
+      target: "c",
+    });
+    expect(diff.entries).toContainEqual({
+      kind: "edge-added",
+      source: "a",
+      target: "b->c",
     });
   });
 

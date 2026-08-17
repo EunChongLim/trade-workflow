@@ -96,19 +96,15 @@ def test_zero_slippage_keeps_capital_layer_records():
 _TIME_BDAYS = [date(2025, 1, d) for d in (2, 3, 6, 7)]
 
 
-def _time_exit_run(**overrides):
-    """시간 청산만 있는 1종목 시나리오 — 체결가가 순수 시가/종가.
-
-    손절·익절 임계는 진입가에서 파생되므로 슬리피지가 트리거 *시점*까지
-    흔든다. 여기선 시간 청산만 두어 "체결가만" 악화되는 축을 분리한다.
-    """
+def _bars_run(*, opens, highs, lows, closes, **overrides):
+    """_TIME_BDAYS 위 1종목 시간청산 시나리오 — 바(bar)만 갈아끼운다."""
     ohlcv = _make_ohlcv(
         "A",
         dates=_TIME_BDAYS[1:],
-        opens=[100.0, 105.0, 110.0],
-        highs=[106.0, 109.0, 113.0],
-        lows=[99.0, 104.0, 109.0],
-        closes=[104.0, 108.0, 112.0],
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
     )
     ds = _FakeDataSource(
         ohlcv=ohlcv, business_days=_TIME_BDAYS, names={"A": "에이"}
@@ -125,6 +121,36 @@ def _time_exit_run(**overrides):
     kwargs.update(overrides)
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
     return TradeNode(TradeParams(**kwargs)).run_meta(sub_runner, ctx)
+
+
+def _time_exit_run(**overrides):
+    """시간 청산만 있는 1종목 시나리오 — 체결가가 순수 시가/종가.
+
+    손절·익절 임계는 진입가에서 파생되므로 슬리피지가 트리거 *시점*까지
+    흔든다. 여기선 시간 청산만 두어 "체결가만" 악화되는 축을 분리한다.
+    """
+    return _bars_run(
+        opens=[100.0, 105.0, 110.0],
+        highs=[106.0, 109.0, 113.0],
+        lows=[99.0, 104.0, 109.0],
+        closes=[104.0, 108.0, 112.0],
+        **overrides,
+    )
+
+
+def _flat_exit_close_run(**overrides):
+    """청산일(01-07) 종가를 직전일(01-06)과 **같은 108**로 맞춘 시나리오.
+
+    같은 가격을 하루는 *미실현* 경로(보유 종가 MTM)로, 다음 날은 *확정* 경로
+    (청산 체결가)로 재게 만드는 자다 — 두 경로가 같은 계산이면 곡선에 점프가 0.
+    """
+    return _bars_run(
+        opens=[100.0, 105.0, 108.0],
+        highs=[106.0, 109.0, 109.0],
+        lows=[99.0, 104.0, 107.0],
+        closes=[104.0, 108.0, 108.0],
+        **overrides,
+    )
 
 
 def test_slippage_raises_entry_price_and_lowers_exit_price():
@@ -456,17 +482,21 @@ def test_slot_curve_unrealized_includes_sell_slippage():
 
 
 def test_slot_curve_has_no_slippage_jump_on_exit_day():
-    """청산일 곡선 = 그날 종가로 잰 미실현 값과 동일 (불연속 0).
+    """청산일에 곡선이 점프하지 않는다 — 미실현↔확정 경계의 불연속 0.
 
+    청산일 종가를 직전일과 **같은 108**로 맞춘 시나리오라, 01-06은 *미실현*
+    경로(보유 종가 MTM)로 108을 재고 01-07은 *확정* 경로(청산 체결가)로 같은
+    108을 잰다. 두 경로가 같은 자(매도 슬리피지·수수료·세금)를 쓰면 두 날의
+    equity가 정확히 같아야 한다. 미실현에서 s만 빠지면 01-06만 위로 뜨고
+    청산 순간 딱 그만큼 아래로 떨어진다 — 그 점프를 여기서 잰다.
     s를 크게 잡아 구멍이 있으면 바로 드러나게 한다.
     """
     s = 0.01
-    curve = _time_exit_run(slippage_pct=s).iloc[0]["equity_curve"]
-    by_date = {p["date"]: p["equity"] for p in curve}
-    mtm_at_exit_close = _net_return(
-        100.0 * (1.0 + s), 112.0 * (1.0 - s), 0.00015, 0.0020
-    )
-    assert by_date["2025-01-07"] == pytest.approx(1.0 + mtm_at_exit_close)
+    row = _flat_exit_close_run(slippage_pct=s).iloc[0]
+    assert row["exit_reason"] == "time"  # 시나리오 전제(시간 청산) 고정
+    assert row["exit_price"] == pytest.approx(108.0 * (1.0 - s))
+    by_date = {p["date"]: p["equity"] for p in row["equity_curve"]}
+    assert by_date["2025-01-07"] == pytest.approx(by_date["2025-01-06"])
 
 
 def test_slot_curve_unchanged_at_zero_slippage():

@@ -166,7 +166,11 @@ export function diffPipelineSpecs(a: SpecSnapshot, b: SpecSnapshot): SpecDiff {
   // 짝짓기로 id가 다른 노드는 A쪽 id로 정규화해야 "같은 연결"이 어긋나지 않는다.
   const bIdToA = new Map<string, string>();
   for (const [an, bn] of pairs) bIdToA.set(bn.id, an.id);
-  const key = (e: SpecEdgeSnapshot) => `${e.source}->${e.target}`;
+  // 키 구분자는 **id에 절대 나올 수 없어야** 한다. `a->b`+`c`와 `a`+`b->c`가
+  // 같은 문자열이 되면 서로 다른 두 엣지가 하나로 묻힌다 — 워크스페이스 JSON·
+  // 수기 편집 스펙의 id는 임의 문자열이라 이론상 가능하다. JSON.stringify는
+  // 텍스트 안전(NUL 같은 제어문자 없음)하면서 충돌이 불가능하다.
+  const key = (e: SpecEdgeSnapshot) => JSON.stringify([e.source, e.target]);
   const aEdges = new Map(a.edges.map((e) => [key(e), e]));
   const bEdges = new Map(
     b.edges.map((e) => {

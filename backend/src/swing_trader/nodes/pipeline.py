@@ -86,6 +86,12 @@ class PipelineResult(BaseModel):
 #   source  : 입력이 없어 통과 의미 자체가 없음
 #   combine : 여러 입력 중 무엇을 통과시킬지가 임의적
 #   meta    : 하위 파이프라인 전체(시점 순회)의 의미가 무너짐
+#
+# ⚠️ 계약: **여기서 빠진(=우회 허용) 카테고리는 전부 ``max_inputs == 1``이어야
+# 한다.** ``Pipeline._bypass_node``가 상류를 하나만 통과시키는 근거가 바로 이것
+# ("무엇을" 고를 필요가 없다 = 상류가 유일하다). 다입력 카테고리를 이 집합에서
+# 빼면 조용히 첫 상류만 흘러간다. 테스트가 지킨다:
+# ``tests/nodes/library/test_register.py::test_bypass_allowed_categories_are_single_input``
 BYPASS_FORBIDDEN_CATEGORIES = frozenset(
     {NodeCategory.SOURCE, NodeCategory.COMBINE, NodeCategory.META}
 )
@@ -362,8 +368,18 @@ class Pipeline:
         상태는 기존 ``skipped`` 이벤트를 재사용하되 ``reason``으로 메타-전용
         상류 skip("meta_only")과 구분한다. 상류가 top-level에서 skip된 경우는
         여기 오지 않는다(그 하류도 함께 skip 집합에 든다).
+
+        **상류가 유일하다는 전제**로 ``incoming[0]``만 쓴다 — 우회 허용
+        카테고리는 전부 ``max_inputs == 1``이고(``BYPASS_FORBIDDEN_CATEGORIES``
+        주석 참조), arity 검증이 bypass 검증보다 먼저 돌아 다입력은 여기 닿기
+        전에 걸린다. 그 전제가 깨지면 조용히 첫 상류만 흘리는 대신 터뜨린다.
         """
         incoming = self._reverse_adjacency[nid]
+        if len(incoming) > 1:
+            raise PipelineValidationError(
+                f"우회 노드 {nid}에 상류가 {len(incoming)}개입니다 — 무엇을 "
+                "통과시킬지 정의되지 않습니다(우회 허용 카테고리는 단일 입력)."
+            )
         if incoming and incoming[0] in results:
             results[nid] = results[incoming[0]]
         emit({"type": "skipped", "node_id": nid, "reason": "bypassed"})
