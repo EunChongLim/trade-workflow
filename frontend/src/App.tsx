@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   ReactFlowProvider,
   addEdge,
@@ -47,6 +55,13 @@ import {
   pipelineSpecToCanvas,
 } from "./pipeline-spec";
 import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
+import {
+  clampPanelWidth,
+  effectivePanelWidth,
+  loadPanelLayout,
+  persistPanelLayout,
+  type PanelLayout,
+} from "./panel-layout";
 import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import type {
@@ -632,6 +647,75 @@ export default function App() {
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
+
+  // ── 패널 접기 / 리사이즈 (이슈 02 F항) ──────────────────────────────────
+  const [panelLayout, setPanelLayout] = useState<PanelLayout>(loadPanelLayout);
+  useEffect(() => {
+    // 드래그 중 매 프레임 write를 막는 짧은 디바운스.
+    const t = setTimeout(() => persistPanelLayout(panelLayout), 200);
+    return () => clearTimeout(t);
+  }, [panelLayout]);
+
+  const layoutStyle = useMemo(
+    () =>
+      ({
+        "--w-library": `${effectivePanelWidth(
+          panelLayout.libraryWidth,
+          panelLayout.libraryCollapsed,
+        )}px`,
+        "--w-sidebar": `${effectivePanelWidth(
+          panelLayout.sidebarWidth,
+          panelLayout.sidebarCollapsed,
+        )}px`,
+        "--w-chat": `${panelLayout.chatWidth}px`,
+      }) as CSSProperties,
+    [panelLayout],
+  );
+
+  // 경계 드래그 — 좌측은 커서 X, 우측은 화면 오른쪽 끝(채팅 패널 폭 제외) 기준.
+  const startResize = useCallback(
+    (panel: "library" | "sidebar") => (event: ReactPointerEvent<HTMLElement>) => {
+      event.preventDefault();
+      const chatOffset = chatOpen ? panelLayout.chatWidth : 0;
+      const onMove = (e: PointerEvent) => {
+        const raw =
+          panel === "library"
+            ? e.clientX
+            : window.innerWidth - chatOffset - e.clientX;
+        const width = clampPanelWidth(raw);
+        setPanelLayout((prev) =>
+          panel === "library"
+            ? { ...prev, libraryWidth: width }
+            : { ...prev, sidebarWidth: width },
+        );
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [chatOpen, panelLayout.chatWidth],
+  );
+
+  const toggleLibraryCollapsed = useCallback(
+    () =>
+      setPanelLayout((prev) => ({
+        ...prev,
+        libraryCollapsed: !prev.libraryCollapsed,
+      })),
+    [],
+  );
+  const toggleSidebarCollapsed = useCallback(
+    () =>
+      setPanelLayout((prev) => ({
+        ...prev,
+        sidebarCollapsed: !prev.sidebarCollapsed,
+      })),
+    [],
+  );
+
   const isReadOnly = currentWorkspace?.namespace === "claude";
   // 신규 편집 조작(undo/redo/복제/붙여넣기/더블클릭 추가)의 공통 게이트.
   const canvasEditable = !isReadOnly && !running;
@@ -1145,6 +1229,7 @@ export default function App() {
   return (
     <div
       className={`${styles.layout}${chatOpen ? ` ${styles.layoutWithChat}` : ""}`}
+      style={layoutStyle}
     >
       <SettingsModal
         open={settingsOpen}
@@ -1346,10 +1431,62 @@ export default function App() {
         </div>
       </header>
 
-      <aside className={styles.library}>
-        <h2 className={styles.sectionTitle}>노드 라이브러리</h2>
-        <LibraryPanel />
+      <aside
+        className={`${styles.library}${
+          panelLayout.libraryCollapsed ? ` ${styles.collapsedPanel}` : ""
+        }`}
+      >
+        {panelLayout.libraryCollapsed ? (
+          <button
+            type="button"
+            className={styles.expandStrip}
+            onClick={toggleLibraryCollapsed}
+            title="노드 라이브러리 펼치기"
+            aria-label="노드 라이브러리 펼치기"
+          >
+            »
+          </button>
+        ) : (
+          <>
+            <div className={styles.panelHeader}>
+              <h2 className={styles.sectionTitle}>노드 라이브러리</h2>
+              <button
+                type="button"
+                className={styles.collapseButton}
+                onClick={toggleLibraryCollapsed}
+                title="라이브러리 접기"
+                aria-label="라이브러리 접기"
+              >
+                «
+              </button>
+            </div>
+            <LibraryPanel />
+          </>
+        )}
       </aside>
+      {!panelLayout.libraryCollapsed && (
+        <div
+          className={`${styles.resizer} ${styles.resizerLibrary}`}
+          style={{ left: panelLayout.libraryWidth }}
+          onPointerDown={startResize("library")}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="라이브러리 폭 조절"
+        />
+      )}
+      {!panelLayout.sidebarCollapsed && (
+        <div
+          className={`${styles.resizer} ${styles.resizerSidebar}`}
+          style={{
+            right:
+              panelLayout.sidebarWidth + (chatOpen ? panelLayout.chatWidth : 0),
+          }}
+          onPointerDown={startResize("sidebar")}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="사이드바 폭 조절"
+        />
+      )}
 
       <main className={styles.canvas}>
         {isReadOnly && (
@@ -1413,76 +1550,105 @@ export default function App() {
         />
       )}
 
-      <aside className={styles.sidebar}>
-        <div className={styles.sidebarSection}>
-          <h2 className={styles.sidebarHeading}>파라미터</h2>
-          <ParameterPanel
-            library={library}
-            selectedNodeId={selectedId}
-            selectedData={selectedData}
-            onParamChange={onParamChange}
-            onDeleteNode={onDeleteNode}
-            readOnly={isReadOnly}
-          />
-        </div>
-        <div className={styles.sidebarSection}>
-          <h2 className={styles.sidebarHeading}>결과</h2>
-          {running && nodeProgress && nodeProgress.total > 0 ? (
-            // 노드별 상세 진행 (전체 요약은 상단 헤더). 단위는 백엔드 unit
-            // (종목/일 등) — 백테스트는 "일", per-ticker 루프는 "종목".
-            <div className={styles.progress}>
-              <div className={styles.progressLabel}>
-                {(() => {
-                  const n = nodes.find((x) => x.id === nodeProgress.node_id);
-                  const name =
-                    (n?.data as CanvasNodeData | undefined)?.label ??
-                    nodeProgress.node_id;
-                  const what = nodeProgress.label ? ` ${nodeProgress.label}` : "";
-                  return `${name}:${what} ${nodeProgress.done}/${nodeProgress.total} ${nodeProgress.unit ?? "종목"}`;
-                })()}
-              </div>
-              <div className={styles.progressTrack}>
-                <div
-                  className={styles.progressBar}
-                  style={{
-                    width: `${
-                      (nodeProgress.done / nodeProgress.total) * 100
-                    }%`,
-                  }}
-                />
-              </div>
-            </div>
-          ) : null}
-          {runError && (
-            <div className={styles.errorBanner} role="alert">
-              <pre className={styles.errorBannerText}>{runError}</pre>
-              <button
-                type="button"
-                className={styles.errorBannerClose}
-                onClick={() => setRunError(null)}
-                title="에러 닫기"
-                aria-label="에러 닫기"
-              >
-                ✕
-              </button>
-            </div>
-          )}
-          <ResultErrorBoundary
-            resetKeys={[runResult, selectedId]}
-            onError={onResultError}
+      <aside
+        className={`${styles.sidebar}${
+          panelLayout.sidebarCollapsed ? ` ${styles.collapsedPanel}` : ""
+        }`}
+      >
+        {panelLayout.sidebarCollapsed ? (
+          <button
+            type="button"
+            className={styles.expandStrip}
+            onClick={toggleSidebarCollapsed}
+            title="파라미터·결과 패널 펼치기"
+            aria-label="파라미터·결과 패널 펼치기"
           >
-            <ResultPanel
-              result={runResult}
-              running={running}
-              selectedNodeId={selectedId}
-              selectedNodeSkipped={
-                selectedId !== null &&
-                nodeStatus[selectedId] === "skipped"
-              }
-              workspaceName={currentWorkspace?.name ?? null}
-            />
-          </ResultErrorBoundary>
-        </div>
+            «
+          </button>
+        ) : (
+          <>
+            <div className={styles.sidebarSection}>
+              <h2 className={`${styles.sidebarHeading} ${styles.panelHeader}`}>
+                파라미터
+                <button
+                  type="button"
+                  className={styles.collapseButton}
+                  onClick={toggleSidebarCollapsed}
+                  title="패널 접기"
+                  aria-label="파라미터·결과 패널 접기"
+                >
+                  »
+                </button>
+              </h2>
+              <ParameterPanel
+                library={library}
+                selectedNodeId={selectedId}
+                selectedData={selectedData}
+                onParamChange={onParamChange}
+                onDeleteNode={onDeleteNode}
+                readOnly={isReadOnly}
+              />
+            </div>
+            <div className={styles.sidebarSection}>
+              <h2 className={styles.sidebarHeading}>결과</h2>
+              {running && nodeProgress && nodeProgress.total > 0 ? (
+                // 노드별 상세 진행 (전체 요약은 상단 헤더). 단위는 백엔드 unit
+                // (종목/일 등) — 백테스트는 "일", per-ticker 루프는 "종목".
+                <div className={styles.progress}>
+                  <div className={styles.progressLabel}>
+                    {(() => {
+                      const n = nodes.find((x) => x.id === nodeProgress.node_id);
+                      const name =
+                        (n?.data as CanvasNodeData | undefined)?.label ??
+                        nodeProgress.node_id;
+                      const what = nodeProgress.label ? ` ${nodeProgress.label}` : "";
+                      return `${name}:${what} ${nodeProgress.done}/${nodeProgress.total} ${nodeProgress.unit ?? "종목"}`;
+                    })()}
+                  </div>
+                  <div className={styles.progressTrack}>
+                    <div
+                      className={styles.progressBar}
+                      style={{
+                        width: `${
+                          (nodeProgress.done / nodeProgress.total) * 100
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {runError && (
+                <div className={styles.errorBanner} role="alert">
+                  <pre className={styles.errorBannerText}>{runError}</pre>
+                  <button
+                    type="button"
+                    className={styles.errorBannerClose}
+                    onClick={() => setRunError(null)}
+                    title="에러 닫기"
+                    aria-label="에러 닫기"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+              <ResultErrorBoundary
+                resetKeys={[runResult, selectedId]}
+                onError={onResultError}
+              >
+                <ResultPanel
+                  result={runResult}
+                  running={running}
+                  selectedNodeId={selectedId}
+                  selectedNodeSkipped={
+                    selectedId !== null &&
+                    nodeStatus[selectedId] === "skipped"
+                  }
+                  workspaceName={currentWorkspace?.name ?? null}
+                />
+              </ResultErrorBoundary>
+            </div>
+          </>
+        )}
       </aside>
 
       {chatOpen && (
