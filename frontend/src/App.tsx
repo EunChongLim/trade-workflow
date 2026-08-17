@@ -18,6 +18,17 @@ import {
   runPipelineStream,
   type PipelineRunHandle,
 } from "./api";
+import {
+  EMPTY_HISTORY,
+  canRedo,
+  canUndo,
+  recordSnapshot,
+  redo,
+  structureSignature,
+  undo,
+  type CanvasHistory,
+  type CanvasSnapshot,
+} from "./canvas-history";
 import type { CanvasNodeData } from "./CanvasNode";
 import { ChatPanel } from "./ChatPanel";
 import { LibraryPanel } from "./LibraryPanel";
@@ -102,6 +113,19 @@ function persistRunResult(result: PipelineResult | null): void {
   } catch {
     sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
   }
+}
+
+/** 텍스트 입력 중이면 전역 단축키를 양보한다. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  const tag = el.tagName.toLowerCase();
+  return (
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    el.isContentEditable === true
+  );
 }
 
 export default function App() {
@@ -603,6 +627,149 @@ export default function App() {
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
   const isReadOnly = currentWorkspace?.namespace === "claude";
+  // 신규 편집 조작(undo/redo/복제/붙여넣기/더블클릭 추가)의 공통 게이트.
+  const canvasEditable = !isReadOnly && !running;
+
+  // ── undo / redo (이슈 02 C항) ────────────────────────────────────────────
+  // 히스토리는 ref가 진실, state는 버튼 활성화용 플래그만 — undo 직전
+  // '대기 중 기록 flush'를 동기적으로 처리해야 해서 ref 미러가 필요하다.
+  const historyRef = useRef<CanvasHistory>(EMPTY_HISTORY);
+  const [historyFlags, setHistoryFlags] = useState({
+    undo: false,
+    redo: false,
+  });
+  const applyHistory = useCallback((next: CanvasHistory) => {
+    historyRef.current = next;
+    setHistoryFlags({ undo: canUndo(next), redo: canRedo(next) });
+  }, []);
+
+  // 현재 캔버스 미러 — 이벤트 핸들러가 최신 상태를 동기적으로 읽는다.
+  const liveRef = useRef<CanvasSnapshot>({ nodes, edges });
+  useEffect(() => {
+    liveRef.current = { nodes, edges };
+  });
+
+  // 마지막 기록 시점의 상태(= 다음 기록에 쌓일 '직전 상태')와 그 구조 지문.
+  // 초기값은 드래프트 복원분 — 마운트 직후 엣지 복원 커밋이 편집으로 잡히지 않게.
+  const [initialBaseline] = useState(() => {
+    const draft = loadDraftCanvas();
+    const snapshot: CanvasSnapshot = {
+      nodes: draft?.nodes ?? [],
+      edges: draft?.edges ?? [],
+    };
+    return {
+      snapshot,
+      signature: structureSignature(snapshot.nodes, snapshot.edges),
+    };
+  });
+  const baselineRef = useRef<CanvasSnapshot>(initialBaseline.snapshot);
+  const baselineSigRef = useRef<string>(initialBaseline.signature);
+  // undo/redo 적용분·캔버스 교체분은 기록하지 않는다.
+  const skipRecordRef = useRef(false);
+  const recordTimerRef = useRef<number | null>(null);
+
+  const commitRecord = useCallback(() => {
+    const live = liveRef.current;
+    applyHistory(recordSnapshot(historyRef.current, baselineRef.current));
+    baselineRef.current = live;
+    baselineSigRef.current = structureSignature(live.nodes, live.edges);
+  }, [applyHistory]);
+
+  const flushPendingRecord = useCallback(() => {
+    if (recordTimerRef.current === null) return;
+    window.clearTimeout(recordTimerRef.current);
+    recordTimerRef.current = null;
+    commitRecord();
+  }, [commitRecord]);
+
+  // 구조 변경(추가·삭제·이동·연결)만 400ms 디바운스로 1건 병합해 기록.
+  // 파라미터 값 변경은 지문이 같아 baseline만 따라간다(스펙: 파라미터 undo는 범위 밖).
+  useEffect(() => {
+    const sig = structureSignature(nodes, edges);
+    if (skipRecordRef.current) {
+      skipRecordRef.current = false;
+      baselineRef.current = { nodes, edges };
+      baselineSigRef.current = sig;
+      return;
+    }
+    if (sig === baselineSigRef.current) {
+      baselineRef.current = { nodes, edges };
+      return;
+    }
+    if (recordTimerRef.current !== null) {
+      window.clearTimeout(recordTimerRef.current);
+    }
+    recordTimerRef.current = window.setTimeout(() => {
+      recordTimerRef.current = null;
+      commitRecord();
+    }, 400);
+  }, [nodes, edges, commitRecord]);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current !== null) {
+        window.clearTimeout(recordTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 스냅샷 적용 — 사라진 노드를 선택 중이었으면 선택 해제.
+  const applySnapshot = useCallback((snapshot: CanvasSnapshot) => {
+    skipRecordRef.current = true;
+    setNodes(snapshot.nodes);
+    setEdges(snapshot.edges);
+    setSelectedId((cur) =>
+      cur !== null && snapshot.nodes.some((n) => n.id === cur) ? cur : null,
+    );
+  }, []);
+
+  const onUndo = useCallback(() => {
+    if (!canvasEditable) return;
+    flushPendingRecord();
+    const step = undo(historyRef.current, liveRef.current);
+    if (!step) return;
+    applyHistory(step.history);
+    applySnapshot(step.snapshot);
+  }, [canvasEditable, flushPendingRecord, applyHistory, applySnapshot]);
+
+  const onRedo = useCallback(() => {
+    if (!canvasEditable) return;
+    flushPendingRecord();
+    const step = redo(historyRef.current, liveRef.current);
+    if (!step) return;
+    applyHistory(step.history);
+    applySnapshot(step.snapshot);
+  }, [canvasEditable, flushPendingRecord, applyHistory, applySnapshot]);
+
+  // 전역 단축키 — 입력 포커스·모달 열림 중에는 동작하지 않는다.
+  const modalOpen = settingsOpen || autotradeOpen || tradeMonitorOpen;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (modalOpen || isTypingTarget(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        onUndo();
+      } else if ((key === "z" && e.shiftKey) || key === "y") {
+        e.preventDefault();
+        onRedo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalOpen, onUndo, onRedo]);
+
+  // 캔버스 통째 교체(워크스페이스 로드·draft 반영·삭제) — 히스토리를 버린다.
+  // 남겨두면 '다른 캔버스의 상태'로 되돌아가는 위험한 undo가 된다.
+  const resetHistory = useCallback(() => {
+    if (recordTimerRef.current !== null) {
+      window.clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    skipRecordRef.current = true;
+    applyHistory(EMPTY_HISTORY);
+  }, [applyHistory]);
 
   // 워크스페이스 불러오기 — dirty modal confirm → API GET → 캔버스 갱신 → 결과 캐시 clear.
   const handleLoadWorkspace = useCallback(
@@ -627,6 +794,7 @@ export default function App() {
           ws.spec,
           library,
         );
+        resetHistory(); // 다른 캔버스로 교체 — 이전 캔버스로 되돌아가는 undo 방지
         setNodes(newNodes);
         setEdges(newEdges);
         setSelectedId(null);
@@ -639,7 +807,7 @@ export default function App() {
         setRunError(`워크스페이스 불러오기 실패: ${(e as Error).message}`);
       }
     },
-    [running, nodes.length, library],
+    [running, nodes.length, library, resetHistory],
   );
 
   // 현재 드래프트 → user/<name> 워크스페이스로 저장 (이름 prompt).
@@ -680,6 +848,7 @@ export default function App() {
           ws.spec,
           library,
         );
+        resetHistory();
         setNodes(newNodes);
         setEdges(newEdges);
         setRunResult(null);
@@ -690,7 +859,7 @@ export default function App() {
         setRunError(`외부 갱신 재로드 실패: ${(e as Error).message}`);
       }
     },
-    [library],
+    [library, resetHistory],
   );
 
   // 이벤트 핸들러 — 현재 보고 있는 워크스페이스인지에 따라 분기 (그릴 5).
@@ -706,6 +875,7 @@ export default function App() {
         // 실행 중 외부 삭제로 wsKey가 바뀌는 엣지는 미가드 — ADR 0007상 외부
         // 세션이 user/* 삭제 불가라 실질 발생 불가, ownedKeyRef가 부분 방어.
         if (isCurrent) {
+          resetHistory();
           setNodes([]);
           setEdges([]);
           setRunResult(null);
@@ -731,7 +901,7 @@ export default function App() {
         setToast({ event, variant: "open" });
       }
     },
-    [currentWorkspace, reloadCurrentWorkspaceSilently],
+    [currentWorkspace, reloadCurrentWorkspaceSilently, resetHistory],
   );
 
   // 두 namespace 모두 구독 — 어느 ns의 어느 워크스페이스가 갱신됐는지 즉시 인지.
@@ -780,6 +950,7 @@ export default function App() {
         mirror.spec,
         library,
       );
+      resetHistory();
       setNodes(newNodes);
       setEdges(newEdges);
       setSelectedId(null);
@@ -790,7 +961,7 @@ export default function App() {
     } catch (e) {
       setRunError(`draft 반영 실패: ${(e as Error).message}`);
     }
-  }, [library]);
+  }, [library, resetHistory]);
 
   // ChatPanel [열기] 행동 카드 → 워크스페이스 캔버스 로드.
   // dirty confirm 포함 (handleLoadWorkspace 재사용). draft 카드는 draft 캔버스로
@@ -1022,6 +1193,26 @@ export default function App() {
             aria-label="노드 정렬"
           >
             ⇥
+          </button>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={onUndo}
+            disabled={!canvasEditable || !historyFlags.undo}
+            title={historyFlags.undo ? "되돌리기 (Ctrl+Z)" : "되돌릴 편집 없음"}
+            aria-label="되돌리기"
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            className={styles.settingsButton}
+            onClick={onRedo}
+            disabled={!canvasEditable || !historyFlags.redo}
+            title={historyFlags.redo ? "다시 실행 (Ctrl+Shift+Z)" : "다시 실행할 편집 없음"}
+            aria-label="다시 실행"
+          >
+            ↷
           </button>
           <label className={styles.refTime}>
             <span className={styles.refTimeLabel}>기준일</span>
