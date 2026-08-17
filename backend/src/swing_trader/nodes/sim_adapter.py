@@ -15,6 +15,8 @@ ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 �
 
 from __future__ import annotations
 
+import logging
+import math
 import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -40,6 +42,16 @@ from .rule_engine import (
     decide_exit,
     select_entries,
 )
+
+logger = logging.getLogger(__name__)
+
+# 연율화 기준 영업일 수 (KRX 기준 관행값).
+_TRADING_DAYS_PER_YEAR = 252
+# metrics 스키마 버전 — 2 = 일별 MTM 곡선 기반 정직 지표. 이 필드가 없는
+# 기록은 v1(이벤트축 산술합·실현 기준 MDD)이라 신·구를 섞어 비교하면 안 된다.
+_METRICS_VERSION = 2
+# 기본 벤치마크 = 코스피 지수 (KIS 업종 코드). MarketTrendFilterNode와 동일 체계.
+DEFAULT_BENCHMARK_TICKER = "0001"
 
 _TRADE_BASE_COLUMNS = [
     "ticker",
@@ -156,6 +168,14 @@ class BacktestParams(ParamsBase):
             "(처리순서 버그 수정 20-A). 기본 False=기존 동작 보존."
         ),
     )
+    benchmark_ticker: str | None = Field(
+        default=DEFAULT_BENCHMARK_TICKER,
+        description=(
+            "자산곡선에 병기할 벤치마크 지수 코드(KIS 업종 코드, 코스피=0001·"
+            "코스닥=1001). None이면 벤치마크를 계산하지 않는다. 계측 전용 — "
+            "매매 결정에 쓰이지 않는다."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate(self) -> "BacktestParams":
@@ -269,7 +289,72 @@ class _CapitalBook:
         self.peak = max(self.peak, equity)
         drawdown = (equity - self.peak) / self.peak if self.peak > 0 else 0.0
         self.curve.append(
-            {"date": d.isoformat(), "equity": equity, "drawdown": drawdown}
+            {
+                "date": d.isoformat(),
+                "equity": equity,
+                # 슬롯 곡선과 같은 키·스키마 — 프론트가 basis로 분기하지 않게
+                "cumulative_return": (
+                    equity / self.initial - 1.0 if self.initial > 0 else 0.0
+                ),
+                "drawdown": drawdown,
+            }
+        )
+
+
+@dataclass
+class _SlotBook:
+    """자본 레이어(``initial_capital``) 미설정 시의 일별 MTM 자산곡선.
+
+    슬롯 균등 분할(``max_positions``) 가정: 슬롯 하나가 포트폴리오의
+    ``1/max_positions``, 포지션 없는 슬롯은 현금(기여 0). equity는 1.0에서
+    출발한다(퍼센트 모델).
+
+    - 청산된 포지션의 기여 = ``_net_return``(수수료·세금 반영) 확정값
+    - 보유 포지션의 기여 = 그날 종가(``_day_close``) MTM. 확정분과 같은 자로
+      재려고 여기에도 ``_net_return``을 쓴다 — 청산 순간 곡선이 비용만큼
+      점프하지 않고(연속), 미실현 평가가 낙관 쪽으로 기울지 않는다.
+      종가 결손(거래정지 등)은 ``_CapitalBook``과 같이 진입가로 폴백.
+
+    자본 레이어가 켜지면 현금계좌 MTM(``_CapitalBook.curve``)이 진실원본이라
+    이 곡선은 만들지 않는다.
+
+    한계(고지): 슬롯 몫이 항상 초기 자산의 ``1/max_positions``라 손익이 다음
+    베팅 규모로 재투자되지 않는다 — 이 곡선의 ``total_return``은 슬롯 단위
+    합산이지 복리가 아니다. 진짜 복리는 ``initial_capital``을 설정해 자본
+    레이어(현금·주수·차단기)를 켜야 나온다. 여기서 얻는 것은 *시간축*과
+    *미실현 포함 평가*(MDD·일별 수익률 기반 지표)다.
+    """
+
+    max_positions: int
+    commission: float
+    tax: float
+    realized: float = 0.0  # 청산 확정 기여 누적 (슬롯 분할 적용 전)
+    peak: float = 1.0
+    curve: list[dict[str, Any]] = field(default_factory=list)
+
+    def add_realized(self, return_pct: float) -> None:
+        self.realized += float(return_pct)
+
+    def record_day(
+        self, d: date, open_positions: list[_Position], ds
+    ) -> None:
+        unrealized = 0.0
+        for p in open_positions:
+            close = _day_close(ds, p.ticker, d)
+            price = close if close is not None else p.entry_price
+            unrealized += _net_return(
+                p.entry_price, price, self.commission, self.tax
+            )
+        equity = 1.0 + (self.realized + unrealized) / self.max_positions
+        self.peak = max(self.peak, equity)
+        drawdown = (equity - self.peak) / self.peak if self.peak > 0 else 0.0
+        self.curve.append(
+            {
+                "date": d.isoformat(),
+                "equity": equity,
+                "cumulative_return": equity - 1.0,
+                "drawdown": drawdown,
+            }
         )
 
 
@@ -335,6 +420,26 @@ class _BacktestEngine:
                 cash=params.initial_capital,
                 peak=params.initial_capital,
             )
+        # 자본 레이어가 꺼져 있어도 일별 MTM 곡선은 만든다 — 곡선의 진실성은
+        # 자본금 설정 여부와 무관 (.scratch/product-benchmark/issues/01 A).
+        slot_book: _SlotBook | None = (
+            None
+            if book is not None
+            else _SlotBook(
+                max_positions=params.max_positions,
+                commission=params.commission_pct,
+                tax=params.tax_pct,
+            )
+        )
+        # 일별 보유 슬롯 비율 — exposure(가동률) 지표의 표본.
+        exposure_samples: list[float] = []
+
+        def _realize(closed: list[dict[str, Any]]) -> None:
+            """청산 확정분을 슬롯 곡선에 반영 (자본 레이어 활성 시 no-op)."""
+            if slot_book is None:
+                return
+            for t in closed:
+                slot_book.add_realized(t["return_pct"])
 
         total_days = len(business_days)
         for d in business_days:
@@ -369,6 +474,7 @@ class _BacktestEngine:
                     d, sub_runner, positions, ds, bday_index, params, book
                 )
                 trades.extend(liq_trades)
+                _realize(liq_trades)
             else:
                 survivors: list[_Position] = []
                 for pos in positions:
@@ -380,6 +486,7 @@ class _BacktestEngine:
                         survivors.append(pos)
                     else:
                         trades.append(trade)
+                        _realize([trade])
                         report_partial_trades([_trade_to_partial(trade, "청산")])
                 positions = survivors
 
@@ -390,10 +497,16 @@ class _BacktestEngine:
                     d, positions, ds, bday_index, params, book
                 )
                 trades.extend(breaker_trades)
+                _realize(breaker_trades)
 
-            # 일별 MTM — 자본금 레이어 활성 시 그날 자산 평가 기록
+            # 일별 MTM — 자본금 레이어면 현금계좌 평가, 아니면 슬롯 평가.
+            # 청산 처리 직후 시점이라 확정분은 realized, 잔여분은 종가 MTM.
             if book is not None:
                 book.record_day(d, positions, ds)
+            else:
+                assert slot_book is not None
+                slot_book.record_day(d, positions, ds)
+            exposure_samples.append(len(positions) / params.max_positions)
 
             # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op).
             # 20-A: 당일 실제 제거분(evicted_today)을 같은 날 발굴 재등록·타점에서
@@ -438,9 +551,20 @@ class _BacktestEngine:
                     trades.append(trade)
                     report_partial_trades([_trade_to_partial(trade, "청산")])
 
+        # 곡선 진실원본 — 자본 레이어가 켜져 있으면 현금계좌 MTM, 아니면 슬롯.
+        # 어느 쪽이든 같은 키·스키마라 소비자가 분기하지 않는다.
+        equity_curve = book.curve if book is not None else slot_book.curve  # type: ignore[union-attr]
+        equity_basis = "capital" if book is not None else "slot"
+        _attach_benchmark(
+            equity_curve, ds, getattr(params, "benchmark_ticker", None)
+        )
+
         return _build_trades_df(
             trades, params.max_positions, book, self._funnel,
             daily_counts=self._daily_counts_log,
+            equity_curve=equity_curve,
+            equity_basis=equity_basis,
+            exposure_samples=exposure_samples,
         )
 
     # ------------------------------------------------------------------
@@ -1061,6 +1185,9 @@ def _build_trades_df(
     book: _CapitalBook | None = None,
     funnel: dict[str, Any] | None = None,
     daily_counts: list[dict[str, Any]] | None = None,
+    equity_curve: list[dict[str, Any]] | None = None,
+    equity_basis: str = "slot",
+    exposure_samples: list[float] | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -1069,8 +1196,14 @@ def _build_trades_df(
     extra = [c for c in df.columns if c not in _TRADE_BASE_COLUMNS]
     df = df[base + extra]
 
-    equity_curve = _compute_equity_curve(trades, max_positions)
-    metrics = _compute_metrics(trades, max_positions, equity_curve)
+    equity_curve = equity_curve if equity_curve is not None else []
+    metrics = _compute_metrics(
+        trades,
+        max_positions,
+        equity_curve,
+        equity_basis=equity_basis,
+        exposure_samples=exposure_samples or [],
+    )
 
     if book is not None:
         final_capital = book.cash
@@ -1101,10 +1234,16 @@ def _build_trades_df(
     return df
 
 
-def _compute_equity_curve(
+def _compute_realized_curve(
     trades: list[dict[str, Any]], max_positions: int
 ) -> list[dict[str, Any]]:
-    """청산일 오름차순 누적 수익률 + drawdown. 균등 분할(`max_positions`) 가정."""
+    """[레거시] 청산일 오름차순 *산술합* 누적 수익률 + 실현 기준 drawdown.
+
+    복리도 시간축도 아니라 headline 지표에서 물러났지만, 과거 런 30여 개와의
+    연속성을 위해 ``slot_return_approx``·``realized_max_drawdown``의 산출원으로
+    남는다 (.scratch/product-benchmark/issues/01 C). 노출되는 곡선은 일별
+    MTM(``_SlotBook``/``_CapitalBook``)이다.
+    """
     if not trades:
         return []
     sorted_t = sorted(trades, key=lambda t: t["exit_date"])
@@ -1140,34 +1279,222 @@ def _compute_equity_curve(
     return curve
 
 
+def _daily_returns(equities: list[float]) -> list[float]:
+    """자산 시퀀스 → 일별 수익률 ``r_t = e_t/e_{t-1} − 1``.
+
+    직전 값이 0 이하면(자산 소진) 그 구간은 정의 불가라 건너뛴다.
+    """
+    out: list[float] = []
+    for prev, cur in zip(equities, equities[1:]):
+        if prev <= 0:
+            continue
+        out.append(cur / prev - 1.0)
+    return out
+
+
+def _compute_curve_metrics(curve: list[dict[str, Any]]) -> dict[str, Any]:
+    """일별 자산곡선 → 시간축 성과 지표 (연 252영업일, 무위험수익률 0 가정).
+
+    산포는 모집단 표준편차(``pstdev``) — 표본을 추정하는 게 아니라 그 기간
+    자체를 기술하는 값이고, 옛 ``sharpe_ratio``와 같은 자를 쓴다.
+    정의할 수 없는 값은 0/∞로 꾸미지 않고 ``None``으로 비운다.
+    """
+    if not curve:
+        return {}
+    equities = [float(p["equity"]) for p in curve]
+    first, last = equities[0], equities[-1]
+    total_return = last / first - 1.0 if first > 0 else 0.0
+    mdd = min((float(p["drawdown"]) for p in curve), default=0.0)
+
+    n_days = len(equities)
+    growth = last / first if first > 0 else 0.0
+    cagr = (
+        growth ** (_TRADING_DAYS_PER_YEAR / n_days) - 1.0
+        if growth > 0 and n_days > 0
+        else 0.0
+    )
+
+    rets = _daily_returns(equities)
+    ann = math.sqrt(_TRADING_DAYS_PER_YEAR)
+    if rets:
+        mean_r = statistics.mean(rets)
+        std_r = statistics.pstdev(rets)
+        sharpe = mean_r / std_r * ann if std_r > 0 else 0.0
+        downside = [r for r in rets if r < 0]
+        down_std = statistics.pstdev(downside) if downside else 0.0
+        sortino = mean_r / down_std * ann if down_std > 0 else None
+    else:
+        sharpe, sortino = 0.0, None
+
+    return {
+        "total_return": total_return,
+        "max_drawdown": mdd,
+        "cagr": cagr,
+        "sharpe_ratio": sharpe,
+        "sortino_ratio": sortino,
+        "calmar_ratio": cagr / abs(mdd) if mdd != 0 else None,
+    }
+
+
+def _profit_factor(trades: list[dict[str, Any]]) -> float | None:
+    """Σ(이익 거래 순손익) ÷ |Σ(손실 거래 순손익)|. 손실 0건이면 None.
+
+    순손익은 비용 반영 ``return_pct``로 잰다 — 자본 레이어 on/off와 무관하게
+    같은 자를 써야 두 런을 비교할 수 있다(균등 비중 가정).
+    """
+    profit = sum(float(t["return_pct"]) for t in trades if float(t["return_pct"]) > 0)
+    loss = sum(float(t["return_pct"]) for t in trades if float(t["return_pct"]) < 0)
+    if loss == 0:
+        return None
+    return profit / abs(loss)
+
+
 def _compute_metrics(
     trades: list[dict[str, Any]],
     max_positions: int,
     equity_curve: list[dict[str, Any]],
+    equity_basis: str = "slot",
+    exposure_samples: list[float] | None = None,
 ) -> dict[str, Any]:
+    """headline 지표 = 일별 MTM 곡선 기반(정직) + 거래 집계 + 옛 값 개명 보존."""
     n = len(trades)
     if n == 0:
         return {}
     returns = [float(t["return_pct"]) for t in trades]
     wins = sum(1 for r in returns if r > 0)
-
     mean_r = statistics.mean(returns)
-    std_r = statistics.pstdev(returns) if n > 1 else 0.0
-    sharpe = mean_r / std_r if std_r > 0 else 0.0
-
-    total_return = equity_curve[-1]["cumulative_return"] if equity_curve else 0.0
-    mdd = min((e["drawdown"] for e in equity_curve), default=0.0)
     avg_hold = sum(int(t["hold_days"]) for t in trades) / n
+    samples = exposure_samples or []
 
-    return {
-        "total_return": total_return,
-        "max_drawdown": mdd,
+    # 레거시 — 옛 headline(이벤트축 산술합·실현 기준·거래별 비율)을 개명 보존
+    realized_curve = _compute_realized_curve(trades, max_positions)
+    trade_std = statistics.pstdev(returns) if n > 1 else 0.0
+
+    metrics: dict[str, Any] = {
+        **_compute_curve_metrics(equity_curve),
         "win_rate": wins / n,
-        "sharpe_ratio": sharpe,
         "trade_count": n,
         "avg_return": mean_r,
         "avg_hold_days": avg_hold,
+        "profit_factor": _profit_factor(trades),
+        "exposure": statistics.mean(samples) if samples else 0.0,
+        "equity_basis": equity_basis,
+        "metrics_version": _METRICS_VERSION,
+        "slot_return_approx": (
+            realized_curve[-1]["cumulative_return"] if realized_curve else 0.0
+        ),
+        "realized_max_drawdown": min(
+            (e["drawdown"] for e in realized_curve), default=0.0
+        ),
+        "trade_edge_ratio": mean_r / trade_std if trade_std > 0 else 0.0,
     }
+    metrics.update(_benchmark_metrics(equity_curve, metrics.get("cagr", 0.0)))
+    return metrics
+
+
+def _attach_benchmark(
+    curve: list[dict[str, Any]], ds, benchmark_ticker: str | None
+) -> None:
+    """자산곡선 각 포인트에 ``benchmark_equity``(지수 buy&hold) 병기 — in-place.
+
+    ``benchmark_ticker``가 None이면 전체 skip. 지수 조회는 기존 cutoff 경로
+    (``DataSource.get_index_ohlcv``)를 그대로 타며, 곡선 기간 안에서만 조회한다
+    (look-ahead 위협면 신설 0). 조회 실패·데이터 없음은 **경고 후 벤치마크 없이
+    진행** — 발굴 결과를 계측 사정으로 버리지 않는다(텔레그램 노드 패턴과 일관).
+    """
+    if not benchmark_ticker or not curve:
+        return
+    start = date.fromisoformat(curve[0]["date"])
+    end = date.fromisoformat(curve[-1]["date"])
+    try:
+        idx = ds.get_index_ohlcv(benchmark_ticker, start, end)
+    except Exception:
+        logger.warning(
+            "벤치마크 지수 조회 실패 — 벤치마크 없이 진행 (index=%s)",
+            benchmark_ticker,
+            exc_info=True,
+        )
+        return
+    if idx is None or len(idx) == 0:
+        logger.warning(
+            "벤치마크 지수 데이터 없음 — 벤치마크 없이 진행 (index=%s)",
+            benchmark_ticker,
+        )
+        return
+
+    idx = idx.sort_values("date")
+    closes: list[tuple[date, float]] = [
+        (pd.Timestamp(r["date"]).date(), float(r["close"]))
+        for _, r in idx.iterrows()
+    ]
+    base_close = closes[0][1]
+    if base_close <= 0:
+        return
+    base_equity = float(curve[0]["equity"])
+    # 지수 휴장/결손일은 직전 종가로 이월(forward fill) — 곡선 포인트마다 값 1개.
+    pos, last_close = 0, base_close
+    for point in curve:
+        d = date.fromisoformat(point["date"])
+        while pos < len(closes) and closes[pos][0] <= d:
+            last_close = closes[pos][1]
+            pos += 1
+        point["benchmark_equity"] = base_equity * (last_close / base_close)
+
+
+def _benchmark_metrics(
+    curve: list[dict[str, Any]], strategy_cagr: float
+) -> dict[str, Any]:
+    """벤치마크 병기 지표 — 없으면 빈 dict(키 자체를 만들지 않는다).
+
+    ``beta``는 분산 0(지수 무변동)이면, ``alpha``는 beta가 없으면 None.
+    """
+    values = [
+        float(p["benchmark_equity"]) for p in curve if "benchmark_equity" in p
+    ]
+    if len(values) != len(curve) or len(values) < 2:
+        return {}
+    bench_curve = _as_curve_points(values)
+    bench = _compute_curve_metrics(bench_curve)
+    out: dict[str, Any] = {
+        "benchmark_return": bench["total_return"],
+        "benchmark_cagr": bench["cagr"],
+        "benchmark_max_drawdown": bench["max_drawdown"],
+        "excess_cagr": strategy_cagr - bench["cagr"],
+    }
+    r_s = _daily_returns([float(p["equity"]) for p in curve])
+    r_b = _daily_returns(values)
+    beta: float | None = None
+    if len(r_s) == len(r_b) and len(r_b) > 1:
+        var_b = statistics.pvariance(r_b)
+        if var_b > 0:
+            mean_s, mean_b = statistics.mean(r_s), statistics.mean(r_b)
+            cov = sum(
+                (a - mean_s) * (b - mean_b) for a, b in zip(r_s, r_b)
+            ) / len(r_b)
+            beta = cov / var_b
+    out["beta"] = beta
+    out["alpha"] = (
+        (statistics.mean(r_s) - beta * statistics.mean(r_b))
+        * _TRADING_DAYS_PER_YEAR
+        if beta is not None
+        else None
+    )
+    return out
+
+
+def _as_curve_points(values: list[float]) -> list[dict[str, Any]]:
+    """자산 시퀀스 → 곡선 포인트(드로다운 포함). 벤치마크 지표 산출용."""
+    points: list[dict[str, Any]] = []
+    peak = values[0]
+    for v in values:
+        peak = max(peak, v)
+        points.append(
+            {
+                "equity": v,
+                "drawdown": (v - peak) / peak if peak > 0 else 0.0,
+            }
+        )
+    return points
 
 
 def _compute_diagnostics(trades: list[dict[str, Any]]) -> dict[str, Any]:

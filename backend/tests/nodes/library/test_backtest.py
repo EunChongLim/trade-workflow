@@ -1572,8 +1572,10 @@ def test_metrics_attached_to_each_trade_row():
     assert metrics["total_return"] == pytest.approx(_net(100.0, 110.0) / 2)
 
 
-def test_equity_curve_records_each_trade_exit_in_order():
-    """equity_curve는 거래 청산일 오름차순으로 누적 수익률 + drawdown 기록."""
+def test_realized_curve_metrics_record_each_trade_exit_in_order():
+    """레거시 실현 곡선(slot_return_approx·realized_max_drawdown)은 청산일
+    오름차순 산술합. headline은 일별 MTM으로 옮겼지만 옛 숫자는 개명 보존
+    (.scratch/product-benchmark/issues/01 C)."""
     business_days = [date(2025, 1, 5)] + [date(2025, 1, d) for d in range(6, 16)]
     # A: 1/6 매수(open 100), 1/7 take_profit 110 청산 (+10%)
     # B: 1/6 매수(open 100), 1/8 stop_loss 85 청산 (-15%) — 1/7 low=89는 안 터치
@@ -1607,33 +1609,41 @@ def test_equity_curve_records_each_trade_exit_in_order():
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
     out = TradeNode(params).run_meta(sub_runner, ctx)
 
-    equity_curve = out.iloc[0]["equity_curve"]
-    assert isinstance(equity_curve, list)
-    assert len(equity_curve) == 2
+    from swing_trader.nodes.sim_adapter import _compute_realized_curve
+
+    realized = _compute_realized_curve(
+        [
+            {"exit_date": r["exit_date"], "return_pct": r["return_pct"]}
+            for _, r in out.iterrows()
+        ],
+        2,
+    )
+    assert len(realized) == 2
     # 청산일 오름차순 (1/7 < 1/8) — A take_profit 먼저, B stop_loss 나중
-    assert equity_curve[0]["date"] == "2025-01-07"
-    assert equity_curve[1]["date"] == "2025-01-08"
+    assert realized[0]["date"] == "2025-01-07"
+    assert realized[1]["date"] == "2025-01-08"
     # net 기준: A=take_profit(100→110), B=stop_loss(100→85), 각 /max_positions(2)
     r_a = _net(100.0, 110.0) / 2
     r_b = _net(100.0, 85.0) / 2
     cum0, cum1 = r_a, r_a + r_b
-    assert equity_curve[0]["cumulative_return"] == pytest.approx(cum0)
-    assert equity_curve[1]["cumulative_return"] == pytest.approx(cum1)
+    assert realized[0]["cumulative_return"] == pytest.approx(cum0)
+    assert realized[1]["cumulative_return"] == pytest.approx(cum1)
     peak = cum0  # A가 양수라 1번째가 고점
     expected_dd = (1.0 + cum1 - (1.0 + peak)) / (1.0 + peak)
-    assert equity_curve[1]["drawdown"] == pytest.approx(expected_dd)
-    assert equity_curve[0]["drawdown"] == pytest.approx(0.0)
+    assert realized[1]["drawdown"] == pytest.approx(expected_dd)
+    assert realized[0]["drawdown"] == pytest.approx(0.0)
 
     metrics = out.iloc[0]["metrics"]
     assert metrics["win_rate"] == pytest.approx(0.5)
-    assert metrics["max_drawdown"] == pytest.approx(expected_dd)
+    assert metrics["slot_return_approx"] == pytest.approx(cum1)
+    assert metrics["realized_max_drawdown"] == pytest.approx(expected_dd)
 
 
-def test_equity_curve_aggregates_trades_with_same_exit_date():
-    """같은 청산일 거래가 여러 개면 equity_curve는 그 날짜에 1포인트만.
+def test_equity_curve_has_unique_ascending_dates():
+    """곡선은 날짜당 포인트 1개(영업일축).
 
-    거래당 1포인트면 동일 date가 중복되어 lightweight-charts(시간 오름차순·
-    유니크 강제)가 throw → 프론트 전체 백지. 날짜당 누적값 1개가 옳다.
+    같은 date가 중복되면 lightweight-charts(시간 오름차순·유니크 강제)가
+    throw → 프론트 전체 백지. 같은 날 2건이 청산돼도 그 날 포인트는 1개다.
     """
     business_days = [
         date(2025, 1, 5), date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8)
@@ -1672,10 +1682,10 @@ def test_equity_curve_aggregates_trades_with_same_exit_date():
 
     equity_curve = out.iloc[0]["equity_curve"]
     dates = [p["date"] for p in equity_curve]
-    # 두 거래 모두 1/8 청산 → 날짜 1개, 중복 없음
-    assert dates == ["2025-01-08"], dates
+    # 영업일마다 1포인트 — 오름차순·유니크
+    assert dates == [d.isoformat() for d in business_days]
     assert len(dates) == len(set(dates))  # 유니크
-    # net 기준 누적: A(100→110), B(200→190), 각 /max_positions(2)
+    # 마지막 날 두 건 다 청산 — net 기준 누적: A(100→110), B(200→190), 각 /2
     assert equity_curve[-1]["cumulative_return"] == pytest.approx(
         (_net(100.0, 110.0) + _net(200.0, 190.0)) / 2
     )
@@ -1849,7 +1859,10 @@ def test_capital_layer_attaches_won_fields_and_curve():
     curve = out.iloc[0]["capital_curve"]
     assert isinstance(curve, list) and len(curve) > 0
     assert curve[-1]["equity"] == pytest.approx(expected_final)
-    assert set(curve[0].keys()) == {"date", "equity", "drawdown"}
+    # cumulative_return은 슬롯 곡선과의 스키마 통일 (지표 정직성 이슈 01 A)
+    assert set(curve[0].keys()) == {
+        "date", "equity", "cumulative_return", "drawdown"
+    }
 
 
 def _two_trade_setup():
@@ -2004,10 +2017,13 @@ def test_no_initial_capital_means_zero_capital_fields():
         "capital_return", "capital_max_drawdown",
     ):
         assert k not in m
-    # % metrics는 그대로 (net 기준 7키만)
+    # % metrics는 그대로 — 자본금 키 없이 성과·품질·레거시 키만 (metrics v2)
     assert set(m.keys()) == {
-        "total_return", "max_drawdown", "win_rate", "sharpe_ratio",
-        "trade_count", "avg_return", "avg_hold_days",
+        "total_return", "max_drawdown", "cagr", "sharpe_ratio",
+        "sortino_ratio", "calmar_ratio", "win_rate", "trade_count",
+        "avg_return", "avg_hold_days", "profit_factor", "exposure",
+        "equity_basis", "metrics_version",
+        "slot_return_approx", "realized_max_drawdown", "trade_edge_ratio",
     }
 
 

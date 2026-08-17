@@ -23,7 +23,11 @@ from ..progress import (
     report_progress,
 )
 from ..rule_engine import Bar, EntryRule, decide_exit, decide_qty, select_entries
-from ..sim_adapter import _weight_multiplier, run_backtest
+from ..sim_adapter import (
+    DEFAULT_BENCHMARK_TICKER,
+    _weight_multiplier,
+    run_backtest,
+)
 
 Mode = Literal["백테스트", "실테스트", "실운영"]
 
@@ -143,6 +147,16 @@ class TradeParams(ParamsBase):
             "보수 모드이나 미채택, 실험 옵션으로만 유지(성과 적응형 변형과 분리)."
         ),
         json_schema_extra={"group": "실험"},
+    )
+
+    benchmark_ticker: str | None = Field(
+        default=DEFAULT_BENCHMARK_TICKER,
+        description=(
+            "[백테스트] 자산곡선에 병기할 벤치마크 지수 코드(KIS 업종 코드, "
+            "코스피=0001·코스닥=1001). 비우면 벤치마크 없이 진행. 계측 전용 — "
+            "매매 결정에 쓰이지 않는다."
+        ),
+        json_schema_extra={"group": "백테스트"},
     )
 
     @model_validator(mode="after")

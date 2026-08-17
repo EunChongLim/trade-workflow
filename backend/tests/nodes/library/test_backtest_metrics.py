@@ -10,12 +10,20 @@
 
 from __future__ import annotations
 
+import math
+import statistics
 from datetime import date
 
 import pandas as pd
+import pytest
 
 from swing_trader.nodes.base import ExecutionContext
 from swing_trader.nodes.library.trade import TradeNode, TradeParams
+from swing_trader.nodes.sim_adapter import (
+    _compute_curve_metrics,
+    _daily_returns,
+    _profit_factor,
+)
 
 from .test_backtest import _FakeDataSource, _FakeSubRunner, _make_ohlcv
 
@@ -123,3 +131,312 @@ def test_trade_records_are_unchanged_with_capital_layer():
     out = _golden_run(initial_capital=10_000_000)
     assert _records(out) == _GOLDEN_TRADES_CAPITAL
     assert list(out["shares"]) == _GOLDEN_SHARES
+
+
+# ─────────────────────────────────────────────────────────────────────
+# (A) 일별 MTM 곡선 — 자본 레이어와 독립
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _holding_dip_run(**overrides):
+    """보유 중 −20% 평가손실 후 진입가로 복귀해 청산되는 1종목 시나리오.
+
+    실현 손익만 보면 손실이 거의 없지만(청산가=진입가), 보유 중 평가손실은
+    −20%다. 미실현 포함 MDD와 실현 기준 MDD를 가르는 리트머스.
+    """
+    bdays = [date(2025, 1, d) for d in (2, 3, 6, 7, 8)]
+    ohlcv = _make_ohlcv(
+        "A",
+        dates=bdays[1:],
+        opens=[100.0, 80.0, 90.0, 100.0],
+        highs=[101.0, 101.0, 91.0, 101.0],
+        lows=[99.0, 79.0, 89.0, 99.0],
+        closes=[100.0, 80.0, 90.0, 100.0],
+    )
+    ds = _FakeDataSource(ohlcv=ohlcv, business_days=bdays, names={"A": "에이"})
+    sub_runner = _FakeSubRunner({date(2025, 1, 2): [{"ticker": "A"}]})
+    kwargs = {
+        "mode": "백테스트",
+        "start_date": date(2025, 1, 2),
+        "end_date": date(2025, 1, 2),
+        "max_positions": 1,
+        "hold_days": 10,  # 청산은 데이터 끝(1/8 종가 100)
+    }
+    kwargs.update(overrides)
+    ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
+    out = TradeNode(TradeParams(**kwargs)).run_meta(sub_runner, ctx)
+    return out, bdays
+
+
+def test_equity_curve_has_one_point_per_business_day():
+    """곡선은 이벤트축이 아니라 시간축 — 모든 영업일에 포인트 1개."""
+    out, bdays = _holding_dip_run()
+    curve = out.iloc[0]["equity_curve"]
+    assert [p["date"] for p in curve] == [d.isoformat() for d in bdays]
+    assert all(
+        {"date", "equity", "cumulative_return", "drawdown"} <= set(p) for p in curve
+    )
+    assert out.iloc[0]["metrics"]["equity_basis"] == "slot"
+
+
+def test_max_drawdown_includes_unrealized_holding_loss():
+    """보유 중 평가손실이 MDD에 반영 — 실현 기준(옛 값)보다 깊다."""
+    out, _ = _holding_dip_run()
+    m = out.iloc[0]["metrics"]
+    assert m["max_drawdown"] == pytest.approx(-0.20, abs=0.01)
+    assert m["realized_max_drawdown"] > -0.01  # 실현만 보면 거의 무손실
+    assert m["max_drawdown"] < m["realized_max_drawdown"]
+
+
+def test_equity_curve_uses_capital_book_when_initial_capital_set():
+    """initial_capital 설정 시 진실원본은 현금계좌 MTM — 같은 키·스키마로 노출."""
+    out, bdays = _holding_dip_run(initial_capital=1_000_000)
+    row = out.iloc[0]
+    curve = row["equity_curve"]
+    assert row["metrics"]["equity_basis"] == "capital"
+    assert [p["date"] for p in curve] == [d.isoformat() for d in bdays]
+    assert curve == row["capital_curve"]  # 같은 곡선 (분기 없음)
+    assert curve[0]["equity"] == pytest.approx(1_000_000)
+    assert curve[0]["cumulative_return"] == pytest.approx(0.0)
+
+
+def test_exposure_is_daily_average_of_filled_slots():
+    """exposure = 일별 (보유 수 / max_positions) 평균.
+
+    5영업일 중 1/2은 미보유, 1/3~1/8 4일은 1슬롯 보유(max=1) → 4/5.
+    """
+    out, _ = _holding_dip_run()
+    assert out.iloc[0]["metrics"]["exposure"] == pytest.approx(0.8)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# (B) 지표 재정의 — 일별 수익률 기반, 연 252영업일
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _curve(values: list[float]) -> list[dict]:
+    """equity 리스트 → 곡선 포인트(날짜는 형식만 맞춘 더미)."""
+    out: list[dict] = []
+    peak = values[0]
+    for i, v in enumerate(values):
+        peak = max(peak, v)
+        out.append(
+            {
+                "date": f"2025-01-{i + 1:02d}",
+                "equity": v,
+                "cumulative_return": v / values[0] - 1.0,
+                "drawdown": (v - peak) / peak if peak > 0 else 0.0,
+            }
+        )
+    return out
+
+
+def test_total_return_is_compounded_from_curve_ends():
+    m = _compute_curve_metrics(_curve([1.0, 1.1, 1.21]))
+    assert m["total_return"] == pytest.approx(0.21)
+
+
+def test_cagr_annualizes_by_252_business_days():
+    curve = _curve([1.0, 1.05, 1.10])
+    m = _compute_curve_metrics(curve)
+    assert m["cagr"] == pytest.approx(1.10 ** (252 / 3) - 1.0)
+
+
+def test_sharpe_is_annualized_from_daily_returns():
+    curve = _curve([1.0, 1.01, 1.0201, 1.0, 1.02])
+    rets = _daily_returns([p["equity"] for p in curve])
+    expected = (
+        statistics.mean(rets) / statistics.pstdev(rets) * math.sqrt(252)
+    )
+    assert _compute_curve_metrics(curve)["sharpe_ratio"] == pytest.approx(expected)
+
+
+def test_sharpe_is_zero_when_returns_have_no_dispersion():
+    """일별 수익률 표준편차 0(완전 평탄) → 0.0 (∞ 대신)."""
+    assert _compute_curve_metrics(_curve([1.0, 1.0, 1.0]))["sharpe_ratio"] == 0.0
+
+
+def test_sortino_uses_only_downside_dispersion():
+    curve = _curve([1.0, 1.02, 0.99, 1.05, 1.01])
+    rets = _daily_returns([p["equity"] for p in curve])
+    downside = [r for r in rets if r < 0]
+    expected = (
+        statistics.mean(rets) / statistics.pstdev(downside) * math.sqrt(252)
+    )
+    assert _compute_curve_metrics(curve)["sortino_ratio"] == pytest.approx(expected)
+
+
+def test_sortino_is_none_without_downside():
+    """하방이 없으면 정의 불가 — 0이나 ∞로 꾸미지 않고 None."""
+    assert _compute_curve_metrics(_curve([1.0, 1.01, 1.02]))["sortino_ratio"] is None
+
+
+def test_calmar_is_cagr_over_abs_mdd_and_none_when_no_drawdown():
+    curve = _curve([1.0, 0.9, 1.2])
+    m = _compute_curve_metrics(curve)
+    assert m["calmar_ratio"] == pytest.approx(m["cagr"] / abs(m["max_drawdown"]))
+    up_only = _compute_curve_metrics(_curve([1.0, 1.01, 1.02]))
+    assert up_only["calmar_ratio"] is None  # MDD 0 → 나눗셈 불가
+
+
+def test_curve_metrics_empty_curve_is_empty_dict():
+    assert _compute_curve_metrics([]) == {}
+
+
+def test_profit_factor_is_gross_profit_over_gross_loss():
+    trades = [{"return_pct": 0.10}, {"return_pct": 0.05}, {"return_pct": -0.03}]
+    assert _profit_factor(trades) == pytest.approx(0.15 / 0.03)
+
+
+def test_profit_factor_is_none_without_losses():
+    assert _profit_factor([{"return_pct": 0.1}]) is None
+
+
+def test_metrics_expose_version_2_and_new_keys():
+    m = _golden_run().iloc[0]["metrics"]
+    assert m["metrics_version"] == 2
+    assert set(m) >= {
+        "total_return", "max_drawdown", "cagr", "sharpe_ratio", "sortino_ratio",
+        "calmar_ratio", "profit_factor", "exposure", "equity_basis",
+        "win_rate", "trade_count", "avg_return", "avg_hold_days",
+        "slot_return_approx", "realized_max_drawdown", "trade_edge_ratio",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────
+# (C) 하위호환 — 옛 숫자를 개명해 보존
+# ─────────────────────────────────────────────────────────────────────
+
+
+def test_legacy_metrics_preserve_old_values():
+    """옛 total_return/max_drawdown/sharpe_ratio가 개명 키로 그대로 남는다."""
+    out = _golden_run()
+    m = out.iloc[0]["metrics"]
+    returns = [float(r) for r in out["return_pct"]]
+    # 옛 total_return = 거래별 수익률 산술합 ÷ max_positions
+    assert m["slot_return_approx"] == pytest.approx(sum(returns) / 2)
+    # 옛 sharpe = 거래별 평균 ÷ 거래별 표준편차 (기간 정규화 없음)
+    assert m["trade_edge_ratio"] == pytest.approx(
+        statistics.mean(returns) / statistics.pstdev(returns)
+    )
+    # 옛 MDD = 실현 손익만으로 그린 곡선의 최저 drawdown (다른 자 → 다른 숫자)
+    from swing_trader.nodes.sim_adapter import _compute_realized_curve
+
+    realized = _compute_realized_curve(
+        [{"exit_date": d, "return_pct": r} for d, r in zip(out["exit_date"], returns)],
+        2,
+    )
+    assert m["realized_max_drawdown"] == pytest.approx(
+        min(p["drawdown"] for p in realized)
+    )
+    assert m["realized_max_drawdown"] != pytest.approx(m["max_drawdown"])
+
+
+# ─────────────────────────────────────────────────────────────────────
+# (D) 코스피 벤치마크 병기
+# ─────────────────────────────────────────────────────────────────────
+
+
+class _IndexDataSource(_FakeDataSource):
+    """지수 일봉을 응답하는 fake — 벤치마크 경로 전용."""
+
+    def __init__(self, index_closes: dict[date, float], **kwargs):
+        super().__init__(**kwargs)
+        self._index_closes = index_closes
+        self.index_calls: list[tuple[str, date, date]] = []
+
+    def get_index_ohlcv(self, index_code: str, start: date, end: date):
+        self.index_calls.append((index_code, start, end))
+        rows = [
+            {
+                "date": pd.Timestamp(d),
+                "open": c,
+                "high": c,
+                "low": c,
+                "close": c,
+                "volume": 0,
+            }
+            for d, c in sorted(self._index_closes.items())
+            if start <= d <= end
+        ]
+        return pd.DataFrame(rows)
+
+
+def _benchmark_run(index_closes: dict[date, float] | None, **overrides):
+    ohlcv = pd.concat([_bars(t) for t in ("A", "B", "C")], ignore_index=True)
+    ds = _IndexDataSource(
+        index_closes=index_closes or {},
+        ohlcv=ohlcv,
+        business_days=_BDAYS,
+        names={"A": "에이", "B": "비", "C": "씨"},
+    )
+    return _golden_run(ds=ds, **overrides), ds
+
+
+def test_benchmark_equity_is_normalized_buy_and_hold_on_every_point():
+    """지수 buy&hold를 equity[0] 기준으로 정규화해 곡선 포인트마다 병기."""
+    closes = {d: 100.0 + i for i, d in enumerate(_BDAYS)}
+    out, ds = _benchmark_run(closes)
+    curve = out.iloc[0]["equity_curve"]
+    base_equity = curve[0]["equity"]
+    assert curve[0]["benchmark_equity"] == pytest.approx(base_equity)
+    assert curve[-1]["benchmark_equity"] == pytest.approx(
+        base_equity * (114.0 / 100.0)
+    )
+    # 기존 cutoff 경로(get_index_ohlcv)를 곡선 기간 안에서만 탄다
+    code, start, end = ds.index_calls[0]
+    assert code == "0001"  # 기본 = 코스피
+    assert start == _BDAYS[0] and end == _BDAYS[-1]
+
+
+def test_benchmark_metrics_include_excess_beta_alpha():
+    closes = {d: 100.0 + i for i, d in enumerate(_BDAYS)}
+    out, _ = _benchmark_run(closes)
+    m = out.iloc[0]["metrics"]
+    curve = out.iloc[0]["equity_curve"]
+    bench = [p["benchmark_equity"] for p in curve]
+    r_s = _daily_returns([p["equity"] for p in curve])
+    r_b = _daily_returns(bench)
+    var_b = statistics.pvariance(r_b)
+    mean_s, mean_b = statistics.mean(r_s), statistics.mean(r_b)
+    cov = sum((a - mean_s) * (b - mean_b) for a, b in zip(r_s, r_b)) / len(r_b)
+
+    assert m["benchmark_return"] == pytest.approx(114.0 / 100.0 - 1.0)
+    assert m["benchmark_cagr"] == pytest.approx(
+        (114.0 / 100.0) ** (252 / len(curve)) - 1.0
+    )
+    assert m["benchmark_max_drawdown"] == pytest.approx(0.0)  # 단조 상승
+    assert m["excess_cagr"] == pytest.approx(m["cagr"] - m["benchmark_cagr"])
+    assert m["beta"] == pytest.approx(cov / var_b)
+    assert m["alpha"] == pytest.approx((mean_s - m["beta"] * mean_b) * 252)
+
+
+def test_benchmark_absent_when_index_lookup_fails():
+    """지수 조회 실패는 경고 후 벤치마크 없이 진행 — 발굴 결과를 버리지 않는다."""
+    out = _golden_run()  # _FakeDataSource는 get_index_ohlcv 미구현(raise)
+    m = out.iloc[0]["metrics"]
+    assert _records(out) == _GOLDEN_TRADES  # 거래는 그대로
+    assert "benchmark_return" not in m
+    assert "beta" not in m
+    assert all(
+        "benchmark_equity" not in p for p in out.iloc[0]["equity_curve"]
+    )
+
+
+def test_benchmark_skipped_when_ticker_is_none():
+    closes = {d: 100.0 + i for i, d in enumerate(_BDAYS)}
+    out, ds = _benchmark_run(closes, benchmark_ticker=None)
+    assert ds.index_calls == []  # 조회 자체를 안 한다
+    assert "benchmark_return" not in out.iloc[0]["metrics"]
+
+
+def test_benchmark_forward_fills_missing_index_days():
+    """지수 결손일(휴장 등)은 직전 종가 이월 — 포인트마다 값 1개."""
+    closes = {d: 100.0 + i for i, d in enumerate(_BDAYS) if i % 2 == 0}
+    out, _ = _benchmark_run(closes)
+    curve = out.iloc[0]["equity_curve"]
+    assert all("benchmark_equity" in p for p in curve)
+    base = curve[0]["equity"]
+    # index 1(결손) = index 0 종가 이월
+    assert curve[1]["benchmark_equity"] == pytest.approx(base)
+    assert curve[2]["benchmark_equity"] == pytest.approx(base * 102.0 / 100.0)
