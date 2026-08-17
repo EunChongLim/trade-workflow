@@ -1,5 +1,5 @@
 .message {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 13px;
   padding: 12px;
 }
@@ -9,28 +9,28 @@
   justify-content: flex-end;
   align-items: center;
   padding: 6px 12px;
-  border-bottom: 1px solid #e5e5e7;
-  background: #fafafa;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
 }
 
 .downloadButton {
-  background: #f0f0f2;
-  border: 1px solid #d0d0d2;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 4px 10px;
   font-size: 12px;
   font-weight: 500;
-  color: #1a1a1a;
+  color: var(--text);
   cursor: pointer;
 }
 
 .downloadButton:hover {
-  background: #e5e5e7;
+  background: var(--bg-pressed);
 }
 
 .error {
-  color: #ff3b30;
-  background: #ffebee;
+  color: var(--negative);
+  background: var(--danger-tint);
   border-radius: 6px;
   margin: 8px 12px;
   padding: 10px;
@@ -39,7 +39,7 @@
 
 .section {
   padding: 8px 12px;
-  border-bottom: 1px solid #e5e5e7;
+  border-bottom: 1px solid var(--border);
 }
 
 .section:last-child {
@@ -56,13 +56,13 @@
 .nodeId {
   font-size: 12px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
 .rowCount {
   font-size: 11px;
-  color: #8e8e93;
+  color: var(--text-faint);
 }
 
 .tableWrap {
@@ -78,18 +78,18 @@
 .table th {
   text-align: left;
   font-weight: 600;
-  color: #6e6e73;
+  color: var(--text-muted);
   padding: 4px 6px;
-  border-bottom: 1px solid #e5e5e7;
-  background: #f8f8fa;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
   position: sticky;
   top: 0;
 }
 
 .table td {
   padding: 4px 6px;
-  border-bottom: 1px solid #f0f0f2;
-  color: #1a1a1a;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text);
 }
 
 .table tr:last-child td {

@@ -27,10 +27,11 @@ import {
 import { CanvasNode, type CanvasNodeData } from "./CanvasNode";
 import { edgeId, nextNodeId } from "./canvas-utils";
 import { NODE_MIME } from "./LibraryPanel";
-import { categoryColor } from "./node-categories";
+import { categoryColorVar } from "./node-categories";
 import { NodeSearchPopover } from "./NodeSearchPopover";
 import styles from "./PipelineCanvas.module.css";
 import { defaultParamsFromSchema } from "./schema-utils";
+import { readToken, useResolvedTheme } from "./theme";
 import type { NodeMeta, NodeRunStatus } from "./types";
 import { isConnectionAllowed } from "./validate";
 
@@ -80,6 +81,8 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
     ref,
   ) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  // 미니맵은 CSS 변수를 못 쓴다 — 테마가 바뀌면 다시 마운트해 색을 새로 읽는다.
+  const theme = useResolvedTheme();
   // 실행 중·read-only에서는 신규 편집 조작(더블클릭 추가)을 전부 막는다.
   const canEdit = !readOnly && !running;
   // 더블클릭 노드 추가 팝오버 — 화면 좌표(팝오버 위치)와 flow 좌표(생성 위치).
@@ -261,6 +264,9 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       onDoubleClick={handleDoubleClick}
     >
       <ReactFlow
+        // React Flow는 자기 스타일시트(@xyflow/react/dist/style.css)를 들고 온다 —
+        // 토큰만 바꿔서는 미니맵·컨트롤이 흰 덩어리로 남는다. 우리 테마를 그대로 넘긴다.
+        colorMode={theme}
         nodes={nodesWithStatus}
         edges={edgesWithBypass}
         onNodesChange={onNodesChange}
@@ -284,7 +290,8 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       >
         <Background />
         <Controls />
-        <MiniMap pannable zoomable nodeColor={miniMapNodeColor} />
+        {/* key: 테마가 바뀌면 nodeColor를 다시 읽도록 미니맵을 새로 마운트 */}
+        <MiniMap key={theme} pannable zoomable nodeColor={miniMapNodeColor} />
       </ReactFlow>
       {nodes.length === 0 && (
         <div className={styles.emptyHint}>
@@ -311,8 +318,11 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
   },
 );
 
-/** 미니맵 노드 색 — 캔버스 카테고리 색 재사용. */
+/** 미니맵 노드 색 — 캔버스 카테고리 색 재사용.
+ *  MiniMap은 SVG ``fill``에 문자열을 그대로 넣으므로 ``var(--…)``를 쓸 수 없다.
+ *  토큰을 지금 값으로 읽어서 넘긴다(테마가 바뀌면 아래 key로 다시 그린다). */
 function miniMapNodeColor(node: Node): string {
-  return categoryColor((node.data as CanvasNodeData | undefined)?.category ?? "");
+  const category = (node.data as CanvasNodeData | undefined)?.category ?? "";
+  return readToken(categoryColorVar(category), "");
 }
 

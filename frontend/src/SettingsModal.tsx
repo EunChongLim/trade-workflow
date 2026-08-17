@@ -10,6 +10,13 @@ import {
   type ClaudeAuthStatus,
 } from "./chat";
 import styles from "./SettingsModal.module.css";
+import {
+  THEME_PREFS,
+  THEME_PREF_LABEL,
+  setThemePref,
+  useThemePref,
+  type ThemePref,
+} from "./theme";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -17,6 +24,8 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
+  // 테마는 서버 설정이 아니라 브라우저 로컬 상태 — [저장]과 무관하게 즉시 적용된다.
+  const themePref = useThemePref();
   const [value, setValue] = useState("");
   const [chatModel, setChatModel] = useState("");
   const [turnTimeout, setTurnTimeout] = useState("");
@@ -176,6 +185,30 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         </header>
 
         <div className={styles.body}>
+          <h4 className={styles.sectionTitle}>화면 테마</h4>
+          <p className={styles.hint}>
+            장 마감 후에도 오래 보는 도구라 다크를 고를 수 있게 했습니다.
+            &ldquo;시스템 설정 따름&rdquo;은 OS의 라이트/다크 설정을 그대로 따라갑니다.
+            이 설정은 이 브라우저에만 저장되며 [저장]을 누르지 않아도 즉시 적용됩니다.
+          </p>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="theme-pref">
+              테마
+            </label>
+            <select
+              id="theme-pref"
+              className={styles.input}
+              value={themePref}
+              onChange={(e) => setThemePref(e.target.value as ThemePref)}
+            >
+              {THEME_PREFS.map((p) => (
+                <option key={p} value={p}>
+                  {THEME_PREF_LABEL[p]}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <h4 className={styles.sectionTitle}>동시 요청 한도</h4>
           <p className={styles.hint}>
             전체시장 스캔 필터를 병렬 실행할 때 동시에 KIS로 보낼 수 있는

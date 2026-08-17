@@ -17,7 +17,7 @@
   gap: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #6e6e73;
+  color: var(--text-muted);
   letter-spacing: 0.02em;
   padding: 0 2px;
 }
@@ -26,9 +26,9 @@
 .basisBadge {
   font-weight: 500;
   font-size: 10px;
-  color: #3a5f8a;
-  background: #eef4fb;
-  border: 1px solid #cfe0f2;
+  color: var(--info-text);
+  background: var(--accent-tint);
+  border: 1px solid var(--accent-tint-border);
   border-radius: 999px;
   padding: 1px 6px;
   cursor: help;
@@ -37,38 +37,37 @@
 .sampleNote {
   margin: -6px 2px 0 2px;
   font-size: 11px;
-  color: #8a6d00;
+  color: var(--warning-fg-olive);
 }
 
 .legacyNotice {
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid #f0c36d;
-  background: #fdf6e3;
+  border: 1px solid var(--warning-border-strong);
+  background: var(--warning-tint);
   border-radius: 6px;
   font-size: 12px;
   line-height: 1.5;
-  color: #6b5200;
+  color: var(--warning-fg-deep);
 }
 
 /* 가정 고지 배너 (이슈 03) — 경고가 아니라 상시 각주라 중립 회색 톤.
-   legacyNotice의 경고 노랑(#f0c36d/#fdf6e3)과 의도적으로 구분한다.
-   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
-   border #e5e5e7 · bg #f8f8fa · text #4a4a4f · muted #6e6e73 · mark #8a8a90 */
+   legacyNotice의 경고 노랑(--warning-border-strong/--warning-tint)과
+   의도적으로 구분한다. */
 .assumptions {
-  border: 1px solid #e5e5e7;
-  background: #f8f8fa;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
   border-radius: 6px;
   font-size: 11px;
   line-height: 1.6;
-  color: #4a4a4f;
+  color: var(--text-secondary);
 }
 
 .assumptionsSummary {
   padding: 6px 10px;
   cursor: pointer;
   list-style: none;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 /* 기본 삼각형 마커 제거 후 직접 그린다 (접힘/펼침 상태 표시) */
@@ -80,7 +79,7 @@
   content: "▸";
   display: inline-block;
   width: 10px;
-  color: #8a8a90;
+  color: var(--text-faint);
 }
 
 .assumptions[open] > .assumptionsSummary::before {
@@ -88,7 +87,7 @@
 }
 
 .assumptionsMark {
-  color: #8a8a90;
+  color: var(--text-faint);
 }
 
 .assumptionsBody {
@@ -97,12 +96,12 @@
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 2px 10px;
-  border-top: 1px solid #e5e5e7;
+  border-top: 1px solid var(--border);
 }
 
 .assumptionsBody dt {
   font-weight: 600;
-  color: #6e6e73;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
@@ -115,7 +114,7 @@
   gap: 12px;
   padding: 0 2px;
   font-size: 11px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .legendItem {
@@ -138,31 +137,31 @@
 }
 
 .card {
-  background: #f8f8fa;
-  border: 1px solid #e5e5e7;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
 }
 
 .cardLabel {
   font-size: 11px;
-  color: #6e6e73;
+  color: var(--text-muted);
   margin-bottom: 4px;
 }
 
 .cardValue {
   font-size: 16px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .cardValuePositive {
-  color: #d32f2f;
+  color: var(--up);
 }
 
 .cardValueNegative {
-  color: #1976d2;
+  color: var(--down);
 }
 
 .chartWrap {
@@ -174,7 +173,7 @@
 .chartTitle {
   font-size: 12px;
   font-weight: 600;
-  color: #6e6e73;
+  color: var(--text-muted);
   padding: 0 2px;
 }
 
@@ -184,9 +183,7 @@
 }
 
 /* 실험 카운터 · 과최적화 경고 배지 (이슈 06 C) — 차단하지 않는 카운터라
-   에러 톤(빨강)이 아니라 주의 톤(노랑)까지만 쓴다.
-   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
-   counter #3a5f8a/#eef4fb/#cfe0f2 · warn #7a5a00/#fff8e1/#f0d68a · muted #6e6e73 */
+   에러 톤(빨강)이 아니라 주의 톤(노랑)까지만 쓴다. */
 .experimentBar {
   display: flex;
   flex-wrap: wrap;
@@ -198,9 +195,9 @@
 .experimentBadge {
   font-size: 11px;
   font-weight: 600;
-  color: #3a5f8a;
-  background: #eef4fb;
-  border: 1px solid #cfe0f2;
+  color: var(--info-text);
+  background: var(--accent-tint);
+  border: 1px solid var(--accent-tint-border);
   border-radius: 999px;
   padding: 2px 8px;
   cursor: help;
@@ -208,16 +205,16 @@
 
 .experimentPeriod {
   font-size: 11px;
-  color: #6e6e73;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   cursor: help;
 }
 
 .warnBadge {
   font-size: 11px;
-  color: #7a5a00;
-  background: #fff8e1;
-  border: 1px solid #f0d68a;
+  color: var(--warning-fg-brown);
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border-mid);
   border-radius: 999px;
   padding: 2px 8px;
   cursor: help;
@@ -234,7 +231,7 @@
   margin-left: 6px;
   font-weight: 400;
   font-size: 11px;
-  color: #8a8a90;
+  color: var(--text-faint);
   cursor: help;
 }
 
@@ -251,13 +248,13 @@
 
 .eventTable th,
 .eventTable td {
-  border: 1px solid #e5e5e7;
+  border: 1px solid var(--border);
   padding: 3px 8px;
   text-align: right;
 }
 
 .eventTable th {
-  background: #f8f8fa;
-  color: #6e6e73;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
   font-weight: 600;
 }

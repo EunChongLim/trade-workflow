@@ -32,20 +32,21 @@ export const CATEGORY_LABEL: Record<NodeCategoryName, string> = {
   liquidation: "청산",
 };
 
-/** 카테고리 색 — CanvasNode/LibraryPanel CSS의 카테고리 색과 같은 값.
- *  미니맵(nodeColor)처럼 CSS 클래스를 못 쓰는 자리에서 재사용한다.
- *  (라운드 3에서 디자인 토큰으로 일괄 치환 예정) */
-export const CATEGORY_COLOR: Record<NodeCategoryName, string> = {
-  source: "#34c759",
-  filter: "#0a84ff",
-  score: "#af52de",
-  combine: "#ff9500",
-  output: "#ff3b30",
-  meta: "#5856d6",
-  liquidation: "#00c7be",
+/** 카테고리 색 **토큰 이름** — 실제 색은 tokens.css가 소유한다(이슈 05).
+ *  CanvasNode/LibraryPanel CSS도 같은 토큰을 쓰므로 라이트/다크가 자동으로 맞는다.
+ *  미니맵(nodeColor)처럼 CSS 클래스를 못 쓰는 자리는 theme.ts의
+ *  ``readToken``으로 이 이름을 실제 색으로 바꿔 쓴다. */
+export const CATEGORY_COLOR_VAR: Record<NodeCategoryName, string> = {
+  source: "--cat-source",
+  filter: "--cat-filter",
+  score: "--cat-score",
+  combine: "--cat-combine",
+  output: "--cat-output",
+  meta: "--cat-meta",
+  liquidation: "--cat-liquidation",
 };
 
 /** 미지 카테고리도 안전하게 색을 뽑는다 (백엔드 선행 배포 대비). */
-export function categoryColor(category: string): string {
-  return CATEGORY_COLOR[category as NodeCategoryName] ?? "#8e8e93";
+export function categoryColorVar(category: string): string {
+  return CATEGORY_COLOR_VAR[category as NodeCategoryName] ?? "--cat-unknown";
 }

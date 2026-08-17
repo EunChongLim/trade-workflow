@@ -1589,7 +1589,7 @@ export default function App() {
           </div>
         )}
         {libraryError ? (
-          <p style={{ padding: 16, color: "#ff3b30" }}>
+          <p style={{ padding: 16, color: "var(--negative)" }}>
             라이브러리 로드 실패: {libraryError}
           </p>
         ) : (

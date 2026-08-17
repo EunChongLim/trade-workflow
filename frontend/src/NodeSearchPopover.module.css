@@ -1,15 +1,15 @@
 /* 색·치수 값 모음 — 라운드 3에서 디자인 토큰으로 일괄 치환 예정.
    커스텀 프로퍼티는 최상위 .popover에 선언되어 하위로 상속된다. */
 .popover {
-  --pop-bg: #ffffff;
-  --pop-border: #d1d1d6;
-  --pop-border-soft: #f0f0f2;
-  --pop-accent: #0a84ff;
-  --pop-accent-soft: rgba(10, 132, 255, 0.3);
-  --pop-text: #1a1a1a;
-  --pop-text-muted: #8e8e93;
-  --pop-hover-bg: #f0f6ff;
-  --pop-shadow: rgba(0, 0, 0, 0.18);
+  --pop-bg: var(--bg-surface);
+  --pop-border: var(--border-strong);
+  --pop-border-soft: var(--border-soft);
+  --pop-accent: var(--accent);
+  --pop-accent-soft: var(--accent-ring);
+  --pop-text: var(--text);
+  --pop-text-muted: var(--text-faint);
+  --pop-hover-bg: var(--accent-tint-soft);
+  --pop-shadow: var(--shadow-popover);
   --pop-width: 280px;
   --pop-list-max-height: 260px;
 

@@ -5,10 +5,10 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #ffffff;
+  background: var(--bg-surface);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 /* 헤더 */
@@ -18,8 +18,8 @@
   justify-content: space-between;
   padding: 0 12px;
   height: 40px;
-  border-bottom: 1px solid #e5e5e7;
-  background: #fafafa;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
   flex-shrink: 0;
 }
 
@@ -28,7 +28,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 /* 현재 대화가 속한 캔버스 표시 */
@@ -48,8 +48,8 @@
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-bottom: 1px solid #e5e5ea;
-  background: #fafafa;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
 }
 
 .convSelect {
@@ -57,10 +57,10 @@
   min-width: 0;
   font-size: 12px;
   padding: 4px 6px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
-  background: #fff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
 }
 
 .convSelect:disabled {
@@ -70,18 +70,18 @@
 
 .convButton {
   background: transparent;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
   font-size: 14px;
   line-height: 1;
   padding: 4px 7px;
   cursor: pointer;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .convButton:hover:not(:disabled) {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .convButton:disabled {
@@ -92,17 +92,17 @@
 /* 연결 끊김 배너 */
 .reconnect {
   padding: 6px 12px;
-  background: #fff0ef;
-  border-bottom: 1px solid #ffccc7;
+  background: var(--danger-tint);
+  border-bottom: 1px solid var(--danger-border);
   font-size: 12px;
-  color: #c62828;
+  color: var(--danger-fg);
   flex-shrink: 0;
 }
 
 .reconnect button {
   background: transparent;
   border: none;
-  color: #0a84ff;
+  color: var(--accent);
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
@@ -111,7 +111,7 @@
 }
 
 .reconnect button:hover {
-  color: #0070dd;
+  color: var(--accent-hover);
 }
 
 /* 메시지 목록 */
@@ -156,20 +156,20 @@
 }
 
 .user .bubble {
-  background: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
   border-bottom-right-radius: 3px;
 }
 
 .assistant .bubble {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
   border-bottom-left-radius: 3px;
 }
 
 .systemMsg .bubble {
   background: transparent;
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 11px;
   padding: 2px 6px;
 }
@@ -177,9 +177,9 @@
 /* 행동 카드 */
 .actionCard {
   max-width: 280px;
-  background: #f8f8fa;
-  border: 1px solid #e5e5e7;
-  border-left: 3px solid #0a84ff;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: 7px;
   padding: 8px 10px;
   display: flex;
@@ -189,7 +189,7 @@
 
 .actionLabel {
   font-size: 12px;
-  color: #3a3a3f;
+  color: var(--text-body);
   line-height: 1.35;
 }
 
@@ -199,8 +199,8 @@
 }
 
 .actionButton {
-  background: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
   border: none;
   border-radius: 5px;
   padding: 3px 9px;
@@ -211,13 +211,13 @@
 }
 
 .actionButton:hover {
-  background: #0070dd;
+  background: var(--accent-hover);
 }
 
 /* busy 표시 */
 .busy {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-faint);
   padding: 4px 10px;
   font-style: italic;
 }
@@ -225,19 +225,19 @@
 /* 턴 중단 버튼 — resetButton과 동형의 작은 보조 버튼 */
 .cancelTurnButton {
   background: transparent;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
   font-size: 11px;
   font-style: normal;
   line-height: 1.4;
   padding: 1px 7px;
   cursor: pointer;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .cancelTurnButton:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 /* 빠른 질문 */
@@ -246,26 +246,26 @@
   flex-direction: column;
   gap: 4px;
   padding: 6px 10px;
-  border-top: 1px solid #e5e5e7;
-  border-bottom: 1px solid #e5e5e7;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .quickButton {
-  background: #f0f0f2;
-  border: 1px solid #d0d0d2;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 5px 9px;
   font-size: 11px;
-  color: #3a3a3f;
+  color: var(--text-body);
   cursor: pointer;
   text-align: left;
   line-height: 1.35;
 }
 
 .quickButton:hover:not(:disabled) {
-  background: #e5e5e7;
-  border-color: #b0b0b5;
+  background: var(--bg-pressed);
+  border-color: var(--border-muted);
 }
 
 .quickButton:disabled {
@@ -279,36 +279,36 @@
   gap: 6px;
   padding: 8px 10px;
   flex-shrink: 0;
-  background: #fafafa;
-  border-top: 1px solid #e5e5e7;
+  background: var(--bg-raised);
+  border-top: 1px solid var(--border);
 }
 
 .input {
   flex: 1;
   padding: 6px 9px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 7px;
   font-size: 13px;
   font-family: inherit;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
   outline: none;
 }
 
 .input:focus {
-  border-color: #0a84ff;
-  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.15);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
 .input:disabled {
-  background: #f5f5f7;
-  color: #8e8e93;
+  background: var(--bg-app);
+  color: var(--text-faint);
 }
 
 .sendButton {
   padding: 6px 13px;
-  background: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
   border: none;
   border-radius: 7px;
   font-size: 13px;
@@ -318,10 +318,10 @@
 }
 
 .sendButton:hover:not(:disabled) {
-  background: #0070dd;
+  background: var(--accent-hover);
 }
 
 .sendButton:disabled {
-  background: #b8d4f5;
+  background: var(--accent-disabled);
   cursor: not-allowed;
 }

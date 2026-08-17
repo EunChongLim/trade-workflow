@@ -3,7 +3,7 @@
 }
 
 .message {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 13px;
   padding: 12px;
 }
@@ -18,56 +18,56 @@
 .tickerButton {
   font-size: 11px;
   padding: 4px 10px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
   cursor: pointer;
   font-family: inherit;
 }
 
 .tickerButton:hover {
-  background: #f0f0f2;
+  background: var(--bg-hover);
 }
 
 .tickerButtonActive {
-  background: #1976d2;
-  border-color: #1976d2;
-  color: #ffffff;
+  background: var(--accent-alt);
+  border-color: var(--accent-alt);
+  color: var(--accent-fg);
 }
 
 .tickerButtonActive:hover {
-  background: #1565c0;
+  background: var(--accent-alt-hover);
 }
 
 .card {
-  border: 1px solid #e5e5e7;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #ffffff;
+  background: var(--bg-surface);
   overflow: hidden;
 }
 
 .cardHeader {
   padding: 10px 14px;
-  border-bottom: 1px solid #f0f0f2;
-  background: #fafafa;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-raised);
 }
 
 .cardTitle {
   font-size: 14px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .groups {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 1px;
-  background: #f0f0f2;
+  background: var(--bg-hover);
 }
 
 .group {
-  background: #ffffff;
+  background: var(--bg-surface);
   padding: 12px 14px;
 }
 
@@ -77,7 +77,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8e8e93;
+  color: var(--text-faint);
 }
 
 .metricList {
@@ -96,20 +96,20 @@
 
 .metricLabel {
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .metricValue {
   font-size: 13px;
   font-weight: 500;
-  color: #1a1a1a;
+  color: var(--text);
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
 .up {
-  color: #d32f2f;
+  color: var(--up);
 }
 
 .down {
-  color: #1976d2;
+  color: var(--down);
 }

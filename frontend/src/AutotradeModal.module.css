@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,13 +10,13 @@
 }
 
 .modal {
-  background: #ffffff;
+  background: var(--bg-surface);
   border-radius: 10px;
   width: min(560px, 100%);
   max-height: 85vh;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 12px 40px var(--shadow-modal);
   overflow: hidden;
 }
 
@@ -26,13 +26,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid #e5e5e7;
+  border-bottom: 1px solid var(--border);
 }
 
 .title {
   font-size: 16px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .close {
@@ -40,15 +40,15 @@
   background: transparent;
   border: none;
   font-size: 16px;
-  color: #8e8e93;
+  color: var(--text-faint);
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 4px;
 }
 
 .close:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .body {
@@ -66,7 +66,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8e8e93;
+  color: var(--text-faint);
 }
 
 .statusLine {
@@ -74,7 +74,7 @@
   align-items: center;
   gap: 10px;
   font-size: 13px;
-  color: #1a1a1a;
+  color: var(--text);
   margin-bottom: 6px;
 }
 
@@ -86,30 +86,30 @@
 }
 
 .badgeActive {
-  background: #e3f6e8;
-  color: #1a7f37;
+  background: var(--positive-tint);
+  color: var(--positive-fg);
 }
 
 .badgeStopped {
-  background: #ffe5e2;
-  color: #c0271b;
+  background: var(--danger-tint);
+  color: var(--danger-fg);
 }
 
 .badgeIdle {
-  background: #ececed;
-  color: #6e6e73;
+  background: var(--bg-pressed);
+  color: var(--text-muted);
 }
 
 .muted {
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
   line-height: 1.5;
 }
 
 .list {
   display: flex;
   flex-direction: column;
-  border: 1px solid #e5e5e7;
+  border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
 }
@@ -121,7 +121,7 @@
   padding: 6px 10px;
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  border-bottom: 1px solid #f0f0f2;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .listRow:last-child {
@@ -129,22 +129,22 @@
 }
 
 .rejected {
-  color: #c0271b;
+  color: var(--danger-fg);
 }
 
 .empty {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-faint);
   padding: 8px 10px;
-  border: 1px dashed #d0d0d5;
+  border: 1px dashed var(--border-strong);
   border-radius: 6px;
 }
 
 .error {
   margin: 0 0 12px 0;
   font-size: 12px;
-  color: #ffffff;
-  background: #ff3b30;
+  color: var(--accent-fg);
+  background: var(--negative);
   padding: 8px 10px;
   border-radius: 6px;
   white-space: pre-wrap;
@@ -155,7 +155,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 14px 18px;
-  border-top: 1px solid #e5e5e7;
+  border-top: 1px solid var(--border);
 }
 
 .footerRight {
@@ -164,8 +164,8 @@
 }
 
 .primaryButton {
-  background: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
   border: none;
   border-radius: 6px;
   padding: 8px 16px;
@@ -175,8 +175,8 @@
 }
 
 .dangerButton {
-  background: #ff3b30;
-  color: #ffffff;
+  background: var(--negative);
+  color: var(--accent-fg);
   border: none;
   border-radius: 6px;
   padding: 8px 16px;
@@ -186,9 +186,9 @@
 }
 
 .secondaryButton {
-  background: #f0f0f2;
-  color: #1a1a1a;
-  border: 1px solid #d0d0d5;
+  background: var(--bg-hover);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 8px 14px;
   font-size: 13px;
@@ -199,8 +199,8 @@
 .primaryButton:disabled,
 .dangerButton:disabled,
 .secondaryButton:disabled {
-  background: #b8b8bd;
-  color: #ffffff;
-  border-color: #b8b8bd;
+  background: var(--disabled-bg);
+  color: var(--accent-fg);
+  border-color: var(--disabled-bg);
   cursor: not-allowed;
 }

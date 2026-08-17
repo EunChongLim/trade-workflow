@@ -1,12 +1,11 @@
 /* ── 우회(bypass) UI 색 ───────────────────────────────────────────────
-   [디자인 토큰 치환 대상, 이슈 05] — 이 기능이 새로 들인 색은 여기 한 블록에
-   모아 둔다. 이슈 05에서 var(--…) 디자인 토큰으로 일괄 치환할 지점. */
+   전역 디자인 토큰(tokens.css)의 별칭 — 아래 규칙들은 이 이름만 참조한다. */
 .panel {
-  --bypass-banner-bg: #f2f2f7;
-  --bypass-banner-border: #d1d1d6;
-  --bypass-banner-fg: #4a4a4f;
-  --bypass-toggle-fg: #6c6c70;
-  --bypass-release-bg: #ffffff;
+  --bypass-banner-bg: var(--bg-hover);
+  --bypass-banner-border: var(--border-strong);
+  --bypass-banner-fg: var(--text-secondary);
+  --bypass-toggle-fg: var(--text-muted);
+  --bypass-release-bg: var(--bg-surface);
 }
 
 .panel {
@@ -62,7 +61,7 @@
 }
 
 .header {
-  border-bottom: 1px solid #e5e5e7;
+  border-bottom: 1px solid var(--border);
   padding-bottom: 10px;
   margin-bottom: 12px;
 }
@@ -77,39 +76,39 @@
 .nodeName {
   font-size: 14px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .deleteButton {
   font-size: 11px;
   padding: 3px 10px;
-  border: 1px solid #ffcdd2;
+  border: 1px solid var(--danger-border);
   border-radius: 4px;
-  background: #ffebee;
-  color: #c62828;
+  background: var(--danger-tint);
+  color: var(--danger-fg);
   cursor: pointer;
   font-family: inherit;
 }
 
 .deleteButton:hover {
-  background: #ffcdd2;
-  border-color: #ef9a9a;
+  background: var(--danger-tint-hover);
+  border-color: var(--danger-border-strong);
 }
 
 .deleteButton:active {
-  background: #ef9a9a;
+  background: var(--danger-border-strong);
 }
 
 .nodeMeta {
   font-size: 11px;
-  color: #8e8e93;
+  color: var(--text-faint);
   font-family: ui-monospace, SFMono-Regular, monospace;
   margin-top: 2px;
 }
 
 .nodeDescription {
   font-size: 12px;
-  color: #4a4a4f;
+  color: var(--text-secondary);
   line-height: 1.45;
   margin: 8px 0 0 0;
   white-space: pre-wrap;
@@ -130,25 +129,25 @@
 .label {
   font-size: 12px;
   font-weight: 500;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .description {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-weight: normal;
 }
 
 .input {
   padding: 6px 8px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
   font-size: 13px;
   font-family: inherit;
 }
 
 .input:focus {
-  border-color: #0a84ff;
-  outline: 1px solid rgba(10, 132, 255, 0.3);
+  border-color: var(--accent);
+  outline: 1px solid var(--accent-ring);
 }
 
 .checkbox {
@@ -158,7 +157,7 @@
 
 .koreanUnitHint {
   font-size: 11px;
-  color: #8e8e93;
+  color: var(--text-faint);
   margin-top: 2px;
   align-self: flex-start;
 }
@@ -170,12 +169,12 @@ textarea.input {
 }
 
 select.input {
-  background-color: #fff;
+  background-color: var(--accent-fg);
   cursor: pointer;
 }
 
 .empty {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 13px;
   padding: 12px;
 }
@@ -187,7 +186,7 @@ select.input {
 }
 
 .dictEmpty {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 12px;
   margin: 0 0 4px 0;
 }
@@ -207,19 +206,19 @@ select.input {
 .dictRemove {
   font-size: 11px;
   padding: 4px 8px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: #fff;
-  color: #8e8e93;
+  background: var(--bg-surface);
+  color: var(--text-faint);
   cursor: pointer;
   font-family: inherit;
   line-height: 1;
 }
 
 .dictRemove:hover {
-  background: #ffebee;
-  border-color: #ffcdd2;
-  color: #c62828;
+  background: var(--danger-tint);
+  border-color: var(--danger-border);
+  color: var(--danger-fg);
 }
 
 .dictAdd {
@@ -227,37 +226,37 @@ select.input {
   margin-top: 4px;
   font-size: 12px;
   padding: 4px 10px;
-  border: 1px dashed #d1d1d6;
+  border: 1px dashed var(--border-strong);
   border-radius: 4px;
   background: transparent;
-  color: #4a4a4f;
+  color: var(--text-secondary);
   cursor: pointer;
   font-family: inherit;
 }
 
 .dictAdd:hover {
-  border-color: #0a84ff;
-  color: #0a84ff;
-  background: rgba(10, 132, 255, 0.05);
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-wash);
 }
 
 /* 필수 파라미터 표식 + 빈 필수 필드 경고 (실행 검증과 같은 기준, 입력 시점 표시만) */
 .requiredMark {
-  color: #ff3b30;
+  color: var(--negative);
   margin-left: 2px;
   font-weight: 700;
 }
 .fieldMissing input,
 .fieldMissing select,
 .fieldMissing textarea {
-  border-color: #ff9500;
-  outline-color: #ff9500;
+  border-color: var(--warning);
+  outline-color: var(--warning);
 }
 
 /* 점진적 공개 그룹 — 접혀도 자식은 hidden으로 DOM 유지 (값 보존) */
 .group {
   margin-top: 10px;
-  border: 1px solid #e4e4e8;
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 4px 8px 8px;
 }
@@ -276,15 +275,15 @@ select.input {
   padding: 4px 0;
   font-size: 12px;
   font-weight: 600;
-  color: #555;
+  color: var(--text-secondary);
   cursor: pointer;
   text-align: left;
 }
 .groupBadge {
   font-size: 11px;
-  color: #cc7000;
-  background: #fff4dd;
-  border: 1px solid #f0d9a6;
+  color: var(--warning-fg-bright);
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
   border-radius: 999px;
   padding: 1px 8px;
   white-space: nowrap;

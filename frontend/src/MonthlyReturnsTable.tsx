@@ -18,12 +18,13 @@ import {
 } from "./backtest-metrics";
 import styles from "./MonthlyReturnsTable.module.css";
 
-// ── 색 [디자인 토큰 치환 대상, 라운드 3 이슈 05] ──────────────────────────
+// ── 색 ────────────────────────────────────────────────────────────────────
+// 셀 배경만은 CSS로 못 쓴다 — 값 크기에 비례해 **알파를 계산**해야 하기 때문.
+// 그래서 색 자체는 토큰이 소유하고(tokens.css의 --up-rgb/--down-rgb는 알파를
+// 씌울 수 있게 "r, g, b" 성분만 담는다) 여기서는 알파만 정한다.
 // 방향은 이 저장소 관례를 따른다 (StockDetailCardView: 양수 빨강 / 음수 파랑).
-const POSITIVE_RGB = "211, 47, 47"; // #d32f2f
-const NEGATIVE_RGB = "25, 118, 210"; // #1976d2
-const TEXT_STRONG = "#1a1a1a";
-const TEXT_MUTED = "#6e6e73";
+const POSITIVE_RGB_VAR = "var(--up-rgb)";
+const NEGATIVE_RGB_VAR = "var(--down-rgb)";
 // 이 크기(±10%)에서 농도가 최대 — 그 이상은 더 진해지지 않는다(대비 확보).
 const FULL_SCALE = 0.1;
 const MAX_ALPHA = 0.45;
@@ -32,7 +33,7 @@ const MAX_ALPHA = 0.45;
 function heatStyle(value: number): CSSProperties {
   if (!Number.isFinite(value) || value === 0) return {};
   const alpha = Math.min(Math.abs(value) / FULL_SCALE, 1) * MAX_ALPHA;
-  const rgb = value > 0 ? POSITIVE_RGB : NEGATIVE_RGB;
+  const rgb = value > 0 ? POSITIVE_RGB_VAR : NEGATIVE_RGB_VAR;
   return { background: `rgba(${rgb}, ${alpha.toFixed(3)})` };
 }
 
@@ -82,14 +83,14 @@ export function MonthlyReturnsTable({
                     <td
                       key={MONTH_KEYS[i]}
                       className={styles.cell}
-                      style={{ ...heatStyle(v), color: TEXT_STRONG }}
+                      style={{ ...heatStyle(v), color: "var(--text)" }}
                     >
                       {formatPct(v, 1)}
                     </td>
                   ))}
                   <td
                     className={styles.ytdCell}
-                    style={{ ...heatStyle(row.ytd), color: TEXT_STRONG }}
+                    style={{ ...heatStyle(row.ytd), color: "var(--text)" }}
                   >
                     {formatPct(row.ytd, 1)}
                   </td>
@@ -103,12 +104,12 @@ export function MonthlyReturnsTable({
                       <td
                         key={MONTH_KEYS[i]}
                         className={styles.cell}
-                        style={{ color: TEXT_MUTED }}
+                        style={{ color: "var(--text-muted)" }}
                       >
                         {formatPct(v, 1)}
                       </td>
                     ))}
-                    <td className={styles.ytdCell} style={{ color: TEXT_MUTED }}>
+                    <td className={styles.ytdCell} style={{ color: "var(--text-muted)" }}>
                       {formatPct(row.benchmarkYtd, 1)}
                     </td>
                   </tr>

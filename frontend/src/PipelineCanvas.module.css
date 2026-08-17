@@ -1,10 +1,10 @@
 /* 색·치수 값 모음 — 라운드 3에서 디자인 토큰으로 일괄 치환 예정.
    커스텀 프로퍼티는 최상위 .emptyHint에 선언되어 하위로 상속된다. */
 .emptyHint {
-  --hint-text: #8e8e93;
-  --hint-kbd-bg: #ffffff;
-  --hint-kbd-border: #d1d1d6;
-  --hint-kbd-text: #4a4a4f;
+  --hint-text: var(--text-faint);
+  --hint-kbd-bg: var(--bg-surface);
+  --hint-kbd-border: var(--border-strong);
+  --hint-kbd-text: var(--text-secondary);
 
   position: absolute;
   top: 50%;

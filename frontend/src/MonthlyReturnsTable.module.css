@@ -1,7 +1,6 @@
 /* 월별 수익률 표 (.scratch/product-benchmark/issues/06 A).
-   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
-   border #e5e5e7 · head bg #f8f8fa · muted text #6e6e73 · strong text #1a1a1a
-   셀 배경(수익/손실 농도)은 값에 비례해 계산하므로 컴포넌트 상단 상수 블록이 소유. */
+   셀 배경(수익/손실 농도)만은 값에 비례해 계산하므로 컴포넌트가 소유한다 —
+   토큰 --up-rgb / --down-rgb에 알파를 씌우는 방식(MonthlyReturnsTable.tsx). */
 
 .wrap {
   display: flex;
@@ -15,14 +14,14 @@
   gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: #6e6e73;
+  color: var(--text-muted);
   padding: 0 2px;
 }
 
 .note {
   font-weight: 400;
   font-size: 11px;
-  color: #8a8a90;
+  color: var(--text-faint);
   cursor: help;
 }
 
@@ -40,7 +39,7 @@
 
 .table th,
 .table td {
-  border: 1px solid #e5e5e7;
+  border: 1px solid var(--border);
   padding: 3px 6px;
   text-align: right;
 }
@@ -48,8 +47,8 @@
 .yearHead,
 .monthHead,
 .ytdHead {
-  background: #f8f8fa;
-  color: #6e6e73;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
   font-weight: 600;
 }
 
@@ -60,8 +59,8 @@
 .yearCell {
   text-align: left;
   font-weight: 600;
-  color: #1a1a1a;
-  background: #f8f8fa;
+  color: var(--text);
+  background: var(--bg-subtle);
 }
 
 .cell {
@@ -77,12 +76,12 @@
 /* 벤치마크 병기 행 — 전략 행보다 한 단 낮은 회색 톤 */
 .benchRow td,
 .benchRow th {
-  background: #fbfbfc;
+  background: var(--bg-raised);
   font-weight: 400;
 }
 
 .benchLabel {
   text-align: left;
-  color: #8a8a90;
+  color: var(--text-faint);
   font-weight: 400;
 }

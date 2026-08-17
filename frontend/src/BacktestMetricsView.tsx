@@ -46,6 +46,7 @@ import {
 import { MonthlyReturnsTable } from "./MonthlyReturnsTable";
 import { SortableTh } from "./SortableTh";
 import { useTableSort } from "./table-sort";
+import { readChartTokens, useResolvedTheme } from "./theme";
 
 interface CapitalMetrics {
   initial_capital: number;
@@ -590,27 +591,31 @@ function EquityCurveChart({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  // lightweight-charts는 CSS를 모른다 — 토큰을 읽어 옵션으로 넘기고,
+  // 테마가 바뀌면 통째로 다시 만든다(범례 스와치는 CSS 변수로 따라온다).
+  const theme = useResolvedTheme();
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const c = readChartTokens();
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { color: "#ffffff" },
-        textColor: "#1a1a1a",
+        background: { color: c.background },
+        textColor: c.text,
       },
       grid: {
-        vertLines: { color: "#f0f0f2" },
-        horzLines: { color: "#f0f0f2" },
+        vertLines: { color: c.grid },
+        horzLines: { color: c.grid },
       },
-      rightPriceScale: { borderColor: "#e5e5e7" },
-      timeScale: { borderColor: "#e5e5e7", timeVisible: false },
+      rightPriceScale: { borderColor: c.border },
+      timeScale: { borderColor: c.border, timeVisible: false },
     });
     chartRef.current = chart;
 
     const cumLine = chart.addSeries(LineSeries, {
-      color: "#1976d2",
+      color: c.down,
       lineWidth: 2,
       title: "전략",
       priceFormat: { type: "percent" },
@@ -619,7 +624,7 @@ function EquityCurveChart({
 
     if (showBenchmark) {
       const benchLine = chart.addSeries(LineSeries, {
-        color: "#9e9e9e",
+        color: c.benchmark,
         lineWidth: 1,
         title: "코스피",
         priceFormat: { type: "percent" },
@@ -630,9 +635,9 @@ function EquityCurveChart({
     const ddArea = chart.addSeries(
       AreaSeries,
       {
-        topColor: "rgba(211, 47, 47, 0.3)",
-        bottomColor: "rgba(211, 47, 47, 0.05)",
-        lineColor: "#d32f2f",
+        topColor: c.drawdownTop,
+        bottomColor: c.drawdownBottom,
+        lineColor: c.drawdownLine,
         lineWidth: 1,
         title: "Drawdown",
         priceFormat: { type: "percent" },
@@ -647,7 +652,7 @@ function EquityCurveChart({
       chart.remove();
       chartRef.current = null;
     };
-  }, [points, showBenchmark]);
+  }, [points, showBenchmark, theme]);
 
   return (
     <div className={styles.chartWrap}>
@@ -656,7 +661,7 @@ function EquityCurveChart({
         <span className={styles.legendItem}>
           <span
             className={styles.legendSwatch}
-            style={{ background: "#1976d2" }}
+            style={{ background: "var(--down)" }}
           />
           전략
         </span>
@@ -664,7 +669,7 @@ function EquityCurveChart({
           <span className={styles.legendItem}>
             <span
               className={styles.legendSwatch}
-              style={{ background: "#9e9e9e" }}
+              style={{ background: "var(--chart-benchmark)" }}
             />
             코스피 (buy&hold)
           </span>
@@ -672,7 +677,7 @@ function EquityCurveChart({
         <span className={styles.legendItem}>
           <span
             className={styles.legendSwatch}
-            style={{ background: "#d32f2f" }}
+            style={{ background: "var(--chart-dd-line)" }}
           />
           Drawdown
         </span>
@@ -685,24 +690,26 @@ function EquityCurveChart({
 function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const theme = useResolvedTheme();
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const c = readChartTokens();
     const chart = createChart(container, {
       autoSize: true,
-      layout: { background: { color: "#ffffff" }, textColor: "#1a1a1a" },
+      layout: { background: { color: c.background }, textColor: c.text },
       grid: {
-        vertLines: { color: "#f0f0f2" },
-        horzLines: { color: "#f0f0f2" },
+        vertLines: { color: c.grid },
+        horzLines: { color: c.grid },
       },
-      rightPriceScale: { borderColor: "#e5e5e7" },
-      timeScale: { borderColor: "#e5e5e7", timeVisible: false },
+      rightPriceScale: { borderColor: c.border },
+      timeScale: { borderColor: c.border, timeVisible: false },
     });
     chartRef.current = chart;
 
     const equityLine = chart.addSeries(LineSeries, {
-      color: "#2e7d32",
+      color: c.equity,
       lineWidth: 2,
       title: "자산(₩)",
     });
@@ -711,9 +718,9 @@ function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
     const ddArea = chart.addSeries(
       AreaSeries,
       {
-        topColor: "rgba(211, 47, 47, 0.3)",
-        bottomColor: "rgba(211, 47, 47, 0.05)",
-        lineColor: "#d32f2f",
+        topColor: c.drawdownTop,
+        bottomColor: c.drawdownBottom,
+        lineColor: c.drawdownLine,
         lineWidth: 1,
         title: "Drawdown",
         priceFormat: { type: "percent" },
@@ -727,7 +734,7 @@ function CapitalCurveChart({ points }: { points: CapitalPoint[] }) {
       chart.remove();
       chartRef.current = null;
     };
-  }, [points]);
+  }, [points, theme]);
 
   return (
     <div className={styles.chartWrap}>

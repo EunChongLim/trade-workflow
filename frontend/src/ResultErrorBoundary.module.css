@@ -3,9 +3,9 @@
   padding: 10px 12px;
   font-size: 13px;
   line-height: 1.5;
-  color: #c62828;
-  background: #fff0ef;
-  border: 1px solid #ffccc7;
-  border-left: 3px solid #ff3b30;
+  color: var(--danger-fg);
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border);
+  border-left: 3px solid var(--negative);
   border-radius: 6px;
 }

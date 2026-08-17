@@ -8,10 +8,10 @@
   height: 28px;
   padding: 0 8px;
   font-size: 12px;
-  border: 1px solid #d0d0d5;
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
   max-width: 220px;
 }
 
@@ -19,19 +19,19 @@
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
-  border: 1px solid #d0d0d5;
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
   cursor: pointer;
 }
 
 .saveButton:hover {
-  background: #f0f0f3;
+  background: var(--bg-hover);
 }
 
 .error {
-  color: #ff9500;
+  color: var(--warning);
   font-size: 14px;
   cursor: help;
 }

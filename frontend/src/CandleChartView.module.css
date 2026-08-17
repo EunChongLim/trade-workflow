@@ -3,7 +3,7 @@
 }
 
 .message {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 13px;
   padding: 12px;
 }
@@ -18,26 +18,26 @@
 .tickerButton {
   font-size: 11px;
   padding: 4px 10px;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: var(--bg-surface);
+  color: var(--text);
   cursor: pointer;
   font-family: inherit;
 }
 
 .tickerButton:hover {
-  background: #f0f0f2;
+  background: var(--bg-hover);
 }
 
 .tickerButtonActive {
-  background: #1976d2;
-  border-color: #1976d2;
-  color: #ffffff;
+  background: var(--accent-alt);
+  border-color: var(--accent-alt);
+  color: var(--accent-fg);
 }
 
 .tickerButtonActive:hover {
-  background: #1565c0;
+  background: var(--accent-alt-hover);
 }
 
 .chartWrap {
@@ -56,12 +56,12 @@
 .chartTitle {
   font-size: 13px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .tradeBadge {
   font-size: 11px;
-  color: #6e6e73;
+  color: var(--text-muted);
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 

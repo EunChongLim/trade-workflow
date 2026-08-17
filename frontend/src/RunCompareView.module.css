@@ -1,32 +1,31 @@
 /* 런 A/B 비교 뷰 (.scratch/product-benchmark/issues/08 B).
-   [디자인 토큰 치환 대상, 라운드 3 이슈 05]
-   색 값은 전부 이 블록에 모아 둔다 — 다음 라운드 토큰 스윕이 여기만 보면 되게.
+   색은 전역 토큰(tokens.css)의 별칭으로만 잡는다 — 아래 규칙은 이름만 본다.
    등락 방향은 이 저장소 관례(StockDetailCardView·DiagnosticsView): 양수 빨강 / 음수 파랑. */
 .compare {
-  --cmp-text: #1a1a1a;
-  --cmp-muted: #6e6e73;
-  --cmp-faint: #a0a0a5;
-  --cmp-border: #e5e5e7;
-  --cmp-head-bg: #f8f8fa;
-  --cmp-up: #d32f2f;
-  --cmp-down: #1976d2;
+  --cmp-text: var(--text);
+  --cmp-muted: var(--text-muted);
+  --cmp-faint: var(--text-disabled);
+  --cmp-border: var(--border);
+  --cmp-head-bg: var(--bg-subtle);
+  --cmp-up: var(--up);
+  --cmp-down: var(--down);
   /* A·B 두 런의 정체색 — 범례·곡선·헤더가 같은 색을 쓴다 */
-  --cmp-a: #6a3fa0;
-  --cmp-b: #0a7d5a;
-  --cmp-a-bg: #f4efff;
-  --cmp-b-bg: #eaf8f3;
-  --cmp-benchmark: #9a9aa0;
+  --cmp-a: var(--compare-a);
+  --cmp-b: var(--compare-b);
+  --cmp-a-bg: var(--ai-tint);
+  --cmp-b-bg: var(--positive-tint);
+  --cmp-benchmark: var(--text-faint);
   /* 거래 종목 diff — A만 초록 / B만 빨강 / 공통 무색 (이슈 08 B-4) */
-  --cmp-only-a-bg: #eaf7ee;
-  --cmp-only-a-text: #1b6b34;
-  --cmp-only-b-bg: #fdeeee;
-  --cmp-only-b-text: #a32020;
+  --cmp-only-a-bg: var(--positive-tint);
+  --cmp-only-a-text: var(--positive-fg-deep);
+  --cmp-only-b-bg: var(--danger-tint);
+  --cmp-only-b-text: var(--danger-fg-deep);
   /* 비교 불가(신·구 지표 혼재) 회색 처리 */
-  --cmp-blocked-bg: #f4f4f6;
-  --cmp-blocked-text: #9a9aa0;
-  --cmp-warn: #7a5a00;
-  --cmp-warn-bg: #fff4dd;
-  --cmp-warn-border: #f0d9a6;
+  --cmp-blocked-bg: var(--bg-hover);
+  --cmp-blocked-text: var(--text-faint);
+  --cmp-warn: var(--warning-fg-brown);
+  --cmp-warn-bg: var(--warning-tint);
+  --cmp-warn-border: var(--warning-border);
 
   display: flex;
   flex-direction: column;

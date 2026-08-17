@@ -1,38 +1,37 @@
 /* ── 우회(bypass) 시각 표현 색 ────────────────────────────────────────
-   [디자인 토큰 치환 대상, 이슈 05] — 이 기능이 새로 들인 색은 여기 한 블록에
-   모아 둔다. 이슈 05에서 var(--…) 디자인 토큰으로 일괄 치환할 지점.
-   (파일의 나머지 하드코딩 색은 그 이슈가 함께 걷어낸다) */
+   전역 디자인 토큰(tokens.css)의 별칭. 우회 표현이 쓰는 색을 한 이름으로
+   묶어 두면 아래 규칙들이 색을 직접 알 필요가 없다. */
 .node {
-  --bypass-border: #8e8e93;
-  --bypass-badge-bg: #f2f2f7;
-  --bypass-badge-fg: #6c6c70;
+  --bypass-border: var(--text-faint);
+  --bypass-badge-bg: var(--bg-hover);
+  --bypass-badge-fg: var(--text-muted);
 }
 
 .node {
   padding: 10px 14px;
   border-radius: 8px;
-  background: #ffffff;
-  border: 2px solid #e5e5e7;
+  background: var(--bg-surface);
+  border: 2px solid var(--border);
   min-width: 120px;
   text-align: center;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 1px 2px var(--shadow-xs);
   transition: border-color 0.1s, box-shadow 0.1s;
 }
 
 .node.selected {
-  border-color: #0a84ff;
-  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.2);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
 .label {
   font-size: 13px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .type {
   font-size: 10px;
-  color: #8e8e93;
+  color: var(--text-faint);
   margin-top: 2px;
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
@@ -40,53 +39,53 @@
 .handle {
   width: 8px !important;
   height: 8px !important;
-  background: #b0b0b5 !important;
-  border: 2px solid #ffffff !important;
+  background: var(--node-handle) !important;
+  border: 2px solid var(--bg-surface) !important;
 }
 
 /* 카테고리별 강조 색 */
 .category-source {
-  border-top: 4px solid #34c759;
+  border-top: 4px solid var(--cat-source);
 }
 .category-filter {
-  border-top: 4px solid #0a84ff;
+  border-top: 4px solid var(--cat-filter);
 }
 .category-score {
-  border-top: 4px solid #af52de;
+  border-top: 4px solid var(--cat-score);
 }
 .category-combine {
-  border-top: 4px solid #ff9500;
+  border-top: 4px solid var(--cat-combine);
 }
 .category-output {
-  border-top: 4px solid #ff3b30;
+  border-top: 4px solid var(--cat-output);
 }
 .category-meta {
-  border-top: 4px solid #5856d6;
+  border-top: 4px solid var(--cat-meta);
 }
 .category-liquidation {
-  border-top: 4px solid #00c7be;
+  border-top: 4px solid var(--cat-liquidation);
 }
 
 /* 실행 상태 — 테두리 색 (카테고리 색을 덮음). status가 우선 */
 .status-pending {
-  border-color: #d1d1d6;
+  border-color: var(--border-strong);
 }
 .status-running {
-  border-color: #ffc107;
-  box-shadow: 0 0 0 3px rgba(255, 193, 7, 0.25);
+  border-color: var(--warning-highlight);
+  box-shadow: 0 0 0 3px var(--warning-glow);
 }
 .status-done {
-  border-color: #34c759;
+  border-color: var(--positive);
 }
 .status-error {
-  border-color: #ff3b30;
-  box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.2);
+  border-color: var(--negative);
+  box-shadow: 0 0 0 3px var(--negative-glow);
 }
 .status-cancelled {
-  border-color: #8e8e93;
+  border-color: var(--text-faint);
 }
 .status-skipped {
-  border-color: #a0a0c0;
+  border-color: var(--node-invalid);
   border-style: dashed;
 }
 
@@ -102,16 +101,16 @@
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  background: #ffffff;
+  background: var(--bg-surface);
   border: 1.5px solid currentColor;
   line-height: 1;
 }
-.statusBadge.status-pending { color: #b0b0b5; }
-.statusBadge.status-running { color: #ff9500; }
-.statusBadge.status-done { color: #34c759; }
-.statusBadge.status-error { color: #ff3b30; }
-.statusBadge.status-cancelled { color: #8e8e93; }
-.statusBadge.status-skipped { color: #8e8e93; }
+.statusBadge.status-pending { color: var(--disabled-fg); }
+.statusBadge.status-running { color: var(--warning); }
+.statusBadge.status-done { color: var(--positive); }
+.statusBadge.status-error { color: var(--negative); }
+.statusBadge.status-cancelled { color: var(--text-faint); }
+.statusBadge.status-skipped { color: var(--text-faint); }
 
 /* 통과 행 수 배지 — done 상태에서 ✓ 왼쪽에 'N건'. 0건은 funnel 병목 강조. */
 .rowBadge {
@@ -125,15 +124,15 @@
   display: flex;
   align-items: center;
   font-weight: 700;
-  background: #ffffff;
-  border: 1.5px solid #34c759;
-  color: #1f8f43;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--positive);
+  color: var(--positive-fg-bright);
   line-height: 1;
   white-space: nowrap;
 }
 .rowBadgeZero {
-  border-color: #ff9500;
-  color: #cc7000;
+  border-color: var(--warning);
+  color: var(--warning-fg-bright);
 }
 
 .node {
@@ -192,8 +191,8 @@
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  background: #fff8e6;
-  border: 1.5px solid #e6a700;
-  color: #a67900;
+  background: var(--warning-tint);
+  border: 1.5px solid var(--warning-accent);
+  color: var(--warning-fg-mid);
   line-height: 1;
 }

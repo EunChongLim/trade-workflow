@@ -2,8 +2,8 @@
    공유한다. 색 값은 이 블록에 모아둔다 — 라운드 3에서 디자인 토큰으로 치환
    예정 (.scratch/product-benchmark/issues/05). */
 .sortable {
-  --sortable-hover: #eeeef0;
-  --sortable-arrow: #1976d2;
+  --sortable-hover: var(--bg-pressed);
+  --sortable-arrow: var(--down);
 
   cursor: pointer;
   user-select: none;

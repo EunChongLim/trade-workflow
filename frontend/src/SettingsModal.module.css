@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,13 +10,13 @@
 }
 
 .modal {
-  background: #ffffff;
+  background: var(--bg-surface);
   border-radius: 10px;
   width: min(460px, 100%);
   max-height: 85vh;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 12px 40px var(--shadow-modal);
   overflow: hidden;
 }
 
@@ -26,13 +26,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid #e5e5e7;
+  border-bottom: 1px solid var(--border);
 }
 
 .title {
   font-size: 16px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .close {
@@ -40,15 +40,15 @@
   background: transparent;
   border: none;
   font-size: 16px;
-  color: #8e8e93;
+  color: var(--text-faint);
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 4px;
 }
 
 .close:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .body {
@@ -62,7 +62,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8e8e93;
+  color: var(--text-faint);
 }
 
 .field {
@@ -74,7 +74,7 @@
 
 .label {
   font-size: 13px;
-  color: #1a1a1a;
+  color: var(--text);
   font-weight: 500;
 }
 
@@ -82,7 +82,7 @@
   width: 88px;
   padding: 6px 8px;
   font-size: 13px;
-  border: 1px solid #d0d0d5;
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
@@ -90,16 +90,16 @@
 .hint {
   margin: 0 0 12px 0;
   font-size: 12px;
-  color: #6e6e73;
+  color: var(--text-muted);
   line-height: 1.5;
 }
 
 .warning {
   margin: 0 0 14px 0;
   font-size: 12px;
-  color: #8a6d00;
-  background: #fff7e0;
-  border: 1px solid #f3e0a0;
+  color: var(--warning-fg-olive);
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
   padding: 8px 10px;
   border-radius: 6px;
   line-height: 1.5;
@@ -108,8 +108,8 @@
 .error {
   margin: 0 0 12px 0;
   font-size: 12px;
-  color: #ffffff;
-  background: #ff3b30;
+  color: var(--accent-fg);
+  background: var(--negative);
   padding: 8px 10px;
   border-radius: 6px;
 }
@@ -119,12 +119,12 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 14px 18px;
-  border-top: 1px solid #e5e5e7;
+  border-top: 1px solid var(--border);
 }
 
 .saveButton {
-  background: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--accent-fg);
   border: none;
   border-radius: 6px;
   padding: 8px 16px;
@@ -134,7 +134,7 @@
 }
 
 .saveButton:disabled {
-  background: #b8b8bd;
+  background: var(--disabled-bg);
   cursor: not-allowed;
 }
 
@@ -147,9 +147,9 @@
 }
 
 .authButton {
-  background: #f5f5f7;
-  color: #1a1a1a;
-  border: 1px solid #d1d1d6;
+  background: var(--bg-app);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 6px 12px;
   font-size: 12px;
@@ -157,7 +157,7 @@
 }
 
 .authButton:hover:not(:disabled) {
-  background: #e8e8ed;
+  background: var(--bg-pressed);
 }
 
 .authButton:disabled {
@@ -167,12 +167,12 @@
 
 .authOk {
   font-size: 12px;
-  color: #1a7f37;
+  color: var(--positive-fg);
   margin: 6px 0;
 }
 
 .authBad {
   font-size: 12px;
-  color: #d70015;
+  color: var(--negative-hover);
   margin: 6px 0;
 }

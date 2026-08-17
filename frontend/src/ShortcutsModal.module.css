@@ -1,17 +1,17 @@
 /* 색·치수 값 모음 — 라운드 3에서 디자인 토큰으로 일괄 치환 예정.
    커스텀 프로퍼티는 최상위 .backdrop에 선언되어 하위로 상속된다. */
 .backdrop {
-  --sc-scrim: rgba(0, 0, 0, 0.4);
-  --sc-bg: #ffffff;
-  --sc-border: #e5e5e7;
-  --sc-border-soft: #f0f0f2;
-  --sc-text: #1a1a1a;
-  --sc-text-muted: #6e6e73;
-  --sc-text-dim: #8e8e93;
-  --sc-kbd-bg: #f5f5f7;
-  --sc-kbd-border: #d1d1d6;
-  --sc-shadow: rgba(0, 0, 0, 0.25);
-  --sc-hover-bg: #f0f0f2;
+  --sc-scrim: var(--scrim);
+  --sc-bg: var(--bg-surface);
+  --sc-border: var(--border);
+  --sc-border-soft: var(--border-soft);
+  --sc-text: var(--text);
+  --sc-text-muted: var(--text-muted);
+  --sc-text-dim: var(--text-faint);
+  --sc-kbd-bg: var(--bg-app);
+  --sc-kbd-border: var(--border-strong);
+  --sc-shadow: var(--shadow-modal);
+  --sc-hover-bg: var(--bg-hover);
   --sc-width: 520px;
 
   position: fixed;

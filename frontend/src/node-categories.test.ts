@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import tokensCss from "./tokens.css?raw";
+
 import {
-  CATEGORY_COLOR,
+  CATEGORY_COLOR_VAR,
   CATEGORY_LABEL,
   CATEGORY_ORDER,
   NODE_CATEGORIES,
+  categoryColorVar,
 } from "./node-categories";
 
 // 백엔드 ``NodeCategory`` 열거값을 **손으로 옮긴 사본**
@@ -45,10 +48,19 @@ describe("노드 카테고리 정합", () => {
     }
   });
 
-  it("모든 카테고리에 미니맵·배지용 색이 있다", () => {
+  it("모든 카테고리에 미니맵·배지용 색 토큰이 있고, tokens.css가 그 토큰을 정의한다", () => {
+    // 이슈 05 이후 색은 tokens.css가 소유한다. 여기서 검사할 것은
+    // "토큰 이름이 있다"가 아니라 **그 이름이 실제로 정의돼 있다**는 것 —
+    // 오타 난 토큰 이름은 브라우저에서 조용히 빈 색이 되기 때문.
     for (const category of NODE_CATEGORIES) {
-      expect(CATEGORY_COLOR[category]).toMatch(/^#[0-9a-f]{6}$/i);
+      const name = CATEGORY_COLOR_VAR[category];
+      expect(name).toMatch(/^--cat-/);
+      expect(tokensCss).toContain(`${name}:`);
     }
+  });
+
+  it("미지 카테고리는 --cat-unknown으로 폴백한다", () => {
+    expect(categoryColorVar("이런건없다")).toBe("--cat-unknown");
   });
 
   it("liquidation 라벨은 '청산'이다", () => {

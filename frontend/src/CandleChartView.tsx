@@ -12,6 +12,7 @@ import {
 } from "lightweight-charts";
 
 import styles from "./CandleChartView.module.css";
+import { readChartTokens, useResolvedTheme } from "./theme";
 
 export interface OhlcvPoint {
   date: string;
@@ -32,8 +33,6 @@ interface TickerRow {
   entry_price?: number | null;
   exit_price?: number | null;
 }
-
-const MA_COLORS = ["#2962ff", "#ff6d00", "#9c27b0", "#00897b", "#c2185b"];
 
 function toRows(raw: Record<string, unknown>[]): TickerRow[] {
   return raw
@@ -108,32 +107,37 @@ export function CandleChartView({ rows: rawRows }: { rows: Record<string, unknow
 function ChartCanvas({ row }: { row: TickerRow }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  // lightweight-charts는 CSS를 모른다 — 토큰을 읽어 옵션으로 넘긴다.
+  // 테마가 바뀌면 차트를 통째로 다시 만든다: 거래량 막대색과 마커색은
+  // **데이터 포인트에 박히는 색**이라 applyOptions로는 갱신되지 않기 때문.
+  const theme = useResolvedTheme();
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const c = readChartTokens();
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { color: "#ffffff" },
-        textColor: "#1a1a1a",
+        background: { color: c.background },
+        textColor: c.text,
       },
       grid: {
-        vertLines: { color: "#f0f0f2" },
-        horzLines: { color: "#f0f0f2" },
+        vertLines: { color: c.grid },
+        horzLines: { color: c.grid },
       },
-      rightPriceScale: { borderColor: "#e5e5e7" },
-      timeScale: { borderColor: "#e5e5e7", timeVisible: false },
+      rightPriceScale: { borderColor: c.border },
+      timeScale: { borderColor: c.border, timeVisible: false },
     });
     chartRef.current = chart;
 
     const candle = chart.addSeries(CandlestickSeries, {
-      upColor: "#d32f2f",
-      downColor: "#1976d2",
-      borderUpColor: "#d32f2f",
-      borderDownColor: "#1976d2",
-      wickUpColor: "#d32f2f",
-      wickDownColor: "#1976d2",
+      upColor: c.up,
+      downColor: c.down,
+      borderUpColor: c.up,
+      borderDownColor: c.down,
+      wickUpColor: c.up,
+      wickDownColor: c.down,
       priceScaleId: "right",
     });
     candle.setData(
@@ -150,7 +154,7 @@ function ChartCanvas({ row }: { row: TickerRow }) {
     const maKeys = maKeysFromSeries(row.ohlcv);
     maKeys.forEach((key, idx) => {
       const line: ISeriesApi<"Line"> = chart.addSeries(LineSeries, {
-        color: MA_COLORS[idx % MA_COLORS.length],
+        color: c.movingAverages[idx % c.movingAverages.length],
         lineWidth: 1,
         priceLineVisible: false,
         lastValueVisible: true,
@@ -179,7 +183,7 @@ function ChartCanvas({ row }: { row: TickerRow }) {
       row.ohlcv.map((p) => ({
         time: dateToTime(p.date),
         value: p.volume,
-        color: p.close >= p.open ? "#d32f2f44" : "#1976d244",
+        color: p.close >= p.open ? c.volumeUp : c.volumeDown,
       })),
     );
 
@@ -195,7 +199,7 @@ function ChartCanvas({ row }: { row: TickerRow }) {
       markers.push({
         time: dateToTime(row.entry_date),
         position: "belowBar",
-        color: "#d32f2f",
+        color: c.up,
         shape: "arrowUp",
         text: row.entry_price !== null ? `매수 ${row.entry_price}` : "매수",
       });
@@ -204,7 +208,7 @@ function ChartCanvas({ row }: { row: TickerRow }) {
       markers.push({
         time: dateToTime(row.exit_date),
         position: "aboveBar",
-        color: "#1976d2",
+        color: c.down,
         shape: "arrowDown",
         text: row.exit_price !== null ? `청산 ${row.exit_price}` : "청산",
       });
@@ -219,7 +223,7 @@ function ChartCanvas({ row }: { row: TickerRow }) {
       chart.remove();
       chartRef.current = null;
     };
-  }, [row]);
+  }, [row, theme]);
 
   return (
     <div className={styles.chartWrap}>

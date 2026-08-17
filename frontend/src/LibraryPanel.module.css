@@ -6,8 +6,8 @@
   z-index: 2;
   margin: -12px -12px 10px -12px;
   padding: 10px 12px 8px 12px;
-  background: #ffffff;
-  border-bottom: 1px solid #f0f0f2;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .searchInput {
@@ -16,19 +16,19 @@
   padding: 6px 8px;
   font-size: 12px;
   font-family: inherit;
-  color: #1a1a1a;
-  border: 1px solid #d1d1d6;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
 }
 
 .searchInput:focus {
-  outline: 1px solid rgba(10, 132, 255, 0.3);
-  border-color: #0a84ff;
+  outline: 1px solid var(--accent-ring);
+  border-color: var(--accent);
 }
 
 .noMatch {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-faint);
   padding: 4px 2px;
   margin: 0;
 }
@@ -42,7 +42,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: #6e6e73;
+  color: var(--text-muted);
   margin: 0 0 6px 0;
 }
 
@@ -51,8 +51,8 @@
   padding: 8px 28px 8px 10px;
   margin-bottom: 6px;
   border-radius: 6px;
-  background: #ffffff;
-  border: 1px solid #e5e5e7;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
   cursor: grab;
   user-select: none;
   transition: border-color 0.1s, box-shadow 0.1s;
@@ -68,10 +68,10 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid #d1d1d6;
+  border: 1px solid var(--border-strong);
   border-radius: 50%;
-  background: #ffffff;
-  color: #8e8e93;
+  background: var(--bg-surface);
+  color: var(--text-faint);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -79,14 +79,14 @@
 }
 
 .infoButton:hover {
-  background: #0a84ff;
-  border-color: #0a84ff;
-  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
 }
 
 .card:hover {
-  border-color: #0a84ff;
-  box-shadow: 0 1px 3px rgba(10, 132, 255, 0.15);
+  border-color: var(--accent);
+  box-shadow: 0 1px 3px var(--accent-glow);
 }
 
 .card:active {
@@ -96,43 +96,43 @@
 .cardName {
   font-size: 13px;
   font-weight: 500;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .cardType {
   font-size: 11px;
-  color: #8e8e93;
+  color: var(--text-faint);
   margin-top: 2px;
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
 /* 카테고리별 좌측 색상 표시 */
 .category-source {
-  border-left: 3px solid #34c759;
+  border-left: 3px solid var(--cat-source);
 }
 .category-filter {
-  border-left: 3px solid #0a84ff;
+  border-left: 3px solid var(--cat-filter);
 }
 .category-score {
-  border-left: 3px solid #af52de;
+  border-left: 3px solid var(--cat-score);
 }
 .category-combine {
-  border-left: 3px solid #ff9500;
+  border-left: 3px solid var(--cat-combine);
 }
 .category-output {
-  border-left: 3px solid #ff3b30;
+  border-left: 3px solid var(--cat-output);
 }
 .category-meta {
-  border-left: 3px solid #5856d6;
+  border-left: 3px solid var(--cat-meta);
 }
 .category-liquidation {
-  border-left: 3px solid #00c7be;
+  border-left: 3px solid var(--cat-liquidation);
 }
 
 .error {
-  color: #ff3b30;
+  color: var(--negative);
   font-size: 13px;
   padding: 8px;
-  background: #ffebee;
+  background: var(--danger-tint);
   border-radius: 6px;
 }

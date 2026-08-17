@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,13 +10,13 @@
 }
 
 .modal {
-  background: #ffffff;
+  background: var(--bg-surface);
   border-radius: 10px;
   width: min(820px, 100%);
   max-height: 85vh;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 12px 40px var(--shadow-modal);
   overflow: hidden;
 }
 
@@ -26,13 +26,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid #e5e5e7;
+  border-bottom: 1px solid var(--border);
 }
 
 .title {
   font-size: 16px;
   font-weight: 600;
-  color: #1a1a1a;
+  color: var(--text);
 }
 
 .scopeLabel {
@@ -47,15 +47,15 @@
   background: transparent;
   border: none;
   font-size: 16px;
-  color: #8e8e93;
+  color: var(--text-faint);
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 4px;
 }
 
 .close:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .body {
@@ -66,9 +66,9 @@
 
 .empty {
   font-size: 12px;
-  color: #8e8e93;
+  color: var(--text-faint);
   padding: 16px;
-  border: 1px dashed #d0d0d5;
+  border: 1px dashed var(--border-strong);
   border-radius: 6px;
   text-align: center;
 }
@@ -82,7 +82,7 @@
 .table th,
 .table td {
   padding: 6px 10px;
-  border-bottom: 1px solid #f0f0f2;
+  border-bottom: 1px solid var(--border-soft);
   text-align: left;
   vertical-align: middle;
 }
@@ -92,8 +92,8 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8e8e93;
-  background: #fafafa;
+  color: var(--text-faint);
+  background: var(--bg-raised);
   position: sticky;
   top: 0;
 }
@@ -104,7 +104,7 @@
 }
 
 .muted {
-  color: #8e8e93;
+  color: var(--text-faint);
   font-size: 12px;
 }
 
@@ -116,22 +116,22 @@
 }
 
 .badgeEnter {
-  background: #e3eef8;
-  color: #0a55a8;
+  background: var(--accent-tint);
+  color: var(--accent-text);
 }
 
 .badgeExit {
-  background: #ffe7e2;
-  color: #b32418;
+  background: var(--danger-tint);
+  color: var(--sell-fg);
 }
 
 .badgeSkip {
-  background: #f5e8c8;
-  color: #8a5a00;
+  background: var(--warning-border-soft);
+  color: var(--warning-fg);
 }
 
 .rowSkip {
-  background: #fff9ec;
+  background: var(--warning-tint-soft);
 }
 
 .tabs {
@@ -144,7 +144,7 @@
 .tab {
   background: transparent;
   border: 1px solid transparent;
-  color: #6e6e73;
+  color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
   padding: 4px 12px;
@@ -153,14 +153,14 @@
 }
 
 .tab:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .tabActive {
-  background: #e8f0fb;
-  color: #0a55a8;
-  border-color: #c6d8ee;
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border-color: var(--accent-tint-border);
 }
 
 .countsTable {
@@ -172,7 +172,7 @@
 .countsTable th,
 .countsTable td {
   padding: 6px 10px;
-  border: 1px solid #ececed;
+  border: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
   white-space: nowrap;
@@ -180,7 +180,7 @@
 
 .dateCol {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  color: #6e6e73;
+  color: var(--text-muted);
 }
 
 .countsTable th {
@@ -188,8 +188,8 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8e8e93;
-  background: #fafafa;
+  color: var(--text-faint);
+  background: var(--bg-raised);
   position: sticky;
   top: 0;
 }
@@ -216,9 +216,9 @@
 }
 
 .csvButton {
-  background: #f0f0f2;
-  color: #1a1a1a;
-  border: 1px solid #d0d0d5;
+  background: var(--bg-hover);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 4px 10px;
   font-size: 12px;
@@ -226,12 +226,12 @@
 }
 
 .csvButton:hover {
-  background: #e6e6e9;
+  background: var(--bg-pressed);
 }
 
 .csvButton:disabled {
-  background: #f5f5f7;
-  color: #b8b8bd;
-  border-color: #e5e5e7;
+  background: var(--bg-app);
+  color: var(--disabled-fg);
+  border-color: var(--border);
   cursor: not-allowed;
 }

@@ -1,23 +1,23 @@
 /* 색 값은 이 블록에 모아둔다 — 라운드 3에서 디자인 토큰으로 치환 예정
    (.scratch/product-benchmark/issues/05). 아래 규칙은 var()만 참조한다. */
 .wrap {
-  --diag-text: #1a1a1a;
-  --diag-muted: #6e6e73;
-  --diag-faint: #8e8e93;
-  --diag-border: #e5e5e7;
-  --diag-border-soft: #f0f0f2;
-  --diag-surface: #ffffff;
-  --diag-surface-alt: #fafafa;
-  --diag-bar: #90a4c8;
-  --diag-bar-strong: #1976d2;
-  --diag-bar-level: #bcc6d6;
-  --diag-track: #f0f0f2;
+  --diag-text: var(--text);
+  --diag-muted: var(--text-muted);
+  --diag-faint: var(--text-faint);
+  --diag-border: var(--border);
+  --diag-border-soft: var(--border-soft);
+  --diag-surface: var(--bg-surface);
+  --diag-surface-alt: var(--bg-raised);
+  --diag-bar: var(--chart-bar);
+  --diag-bar-strong: var(--down);
+  --diag-bar-level: var(--chart-bar-soft);
+  --diag-track: var(--bg-hover);
   /* 등락 색 관례 — StockDetailCardView와 동일 (양수 빨강 / 음수 파랑). */
-  --diag-up: #d32f2f;
-  --diag-down: #1976d2;
-  --diag-warn-text: #8a5a00;
-  --diag-warn-bg: #fff6e0;
-  --diag-warn-border: #f0d9a8;
+  --diag-up: var(--up);
+  --diag-down: var(--down);
+  --diag-warn-text: var(--warning-fg);
+  --diag-warn-bg: var(--warning-tint);
+  --diag-warn-border: var(--warning-border);
 
   padding: 8px 12px 4px 12px;
   display: flex;

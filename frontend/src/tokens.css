@@ -1,0 +1,449 @@
+/* 디자인 토큰 — 색의 단일 출처 (.scratch/product-benchmark/issues/05).
+ *
+ *  규칙
+ *  ─────
+ *  1. **이 파일과 theme.ts 밖에는 색 리터럴을 두지 않는다.** 회귀 고정은
+ *     no-hardcoded-colors.test.ts.
+ *  2. 라이트 팔레트는 **토큰화 이전 화면과 시각적으로 동일**해야 한다.
+ *     토큰화는 리팩터링이지 리디자인이 아니다. 같은 역할에 미세하게 다른
+ *     회색이 여럿 쓰이던 자리(#f0f0f2/#f0f0f3/#f2f2f4 …)만 한 토큰으로 모았고,
+ *     눈에 보이는 차이가 생기는 값은 별도 토큰으로 남겼다.
+ *  3. 다크는 **토큰 재정의만** 한다. 규칙 자체를 다크용으로 새로 쓰지 않는다.
+ *
+ *  다크 적용 우선순위
+ *  ──────────────────
+ *  ``:root``(라이트 기본)
+ *    → ``@media (prefers-color-scheme: dark) :root:not([data-theme="light"])``  (시스템)
+ *    → ``:root[data-theme="dark"]``                                             (명시 선택)
+ *  뒤에 오는 규칙이 같은 특정도에서 이기므로 **명시 선택이 항상 미디어쿼리를 이긴다.**
+ *  아래 두 다크 블록은 **토큰 이름·값이 완전히 같아야 한다** — 어긋나면
+ *  tokens-dark-parity.test.ts가 깨진다.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* ── 표면 ──────────────────────────────────────────────────────────── */
+  --bg-app: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-raised: #fafafa;
+  --bg-subtle: #f8f8fa;
+  --bg-hover: #f0f0f2;
+  --bg-pressed: #e8e8ed;
+
+  /* ── 경계 ──────────────────────────────────────────────────────────── */
+  --border: #e5e5e7;
+  --border-soft: #f0f0f2;
+  --border-strong: #d1d1d6;
+  --border-muted: #b0b0b5;
+
+  /* ── 텍스트 ────────────────────────────────────────────────────────── */
+  --text: #1a1a1a;
+  --text-body: #3a3a3f;
+  --text-secondary: #4a4a4f;
+  --text-muted: #6e6e73;
+  --text-faint: #8e8e93;
+  --text-disabled: #a0a0a5;
+
+  /* ── 강조(파랑) ────────────────────────────────────────────────────── */
+  --accent: #0a84ff;
+  --accent-hover: #0070dd;
+  --accent-fg: #ffffff;
+  --accent-disabled: #b8d4f5;
+  --accent-text: #0a55a8;
+  --accent-tint: #e8f0fe;
+  --accent-tint-soft: #f5f7ff;
+  --accent-tint-hover: #d4e4fc;
+  --accent-tint-border: #cfe0f2;
+  --accent-ring: rgba(10, 132, 255, 0.3);
+  --accent-glow: rgba(10, 132, 255, 0.2);
+  --accent-select: rgba(10, 132, 255, 0.25);
+  --accent-wash: rgba(10, 132, 255, 0.05);
+  --brand-navy: #23366e;
+  --brand-navy-text: #23366e;
+  --info-text: #3a5f8a;
+  /* 차트 툴바 토글처럼 --accent가 아닌 파랑을 쓰던 자리 (라이트 값 보존) */
+  --accent-alt: #1976d2;
+  --accent-alt-hover: #1565c0;
+  /* 아래는 역할이 미묘하게 다른 이웃 값들 — 한 토큰으로 뭉개면 라이트 외관이
+     눈에 띄게 바뀌어서(Δ≥15/255) 따로 둔다. 이슈 05의 '라이트 불변' 제약. */
+  --accent-bright: #0a6cff;
+  --toast-accent: #007aff;
+  --toast-accent-hover: #0062cc;
+  --positive-fg-deep: #1b6b34;
+  --positive-fg-bright: #1f8f43;
+  --danger-fg-confirm: #8a1f1f;
+  --danger-border-mid: #f0b9b9;
+  --sell-fg: #b32418;
+  --warning-fg-olive: #8a6d00;
+  --warning-fg-brown: #7a5a00;
+  --warning-border-mid: #f0d68a;
+  --warning-border-toast: #f0d878;
+  --warning-tint-soft: #fff9ec;
+
+  /* ── 방향(등락) — 이 저장소 관례: 상승 빨강 / 하락 파랑 ──────────────── */
+  --up: #d32f2f;
+  --up-rgb: 211, 47, 47;
+  --down: #1976d2;
+  --down-rgb: 25, 118, 210;
+  --down-hover: #1565c0;
+
+  /* ── 상태 ──────────────────────────────────────────────────────────── */
+  --positive: #34c759;
+  --positive-fg: #1a7f37;
+  --positive-tint: #e3f6e8;
+  --negative: #ff3b30;
+  --negative-hover: #d70015;
+  --negative-glow: rgba(255, 59, 48, 0.2);
+  --danger-fg: #c62828;
+  --danger-fg-deep: #a32020;
+  --danger-fg-strong: #8e0000;
+  --danger-tint: #ffebee;
+  --danger-tint-hover: #ffcdd2;
+  --danger-border: #ffcdd2;
+  --danger-border-strong: #ef9a9a;
+  --warning: #ff9500;
+  --warning-strong: #f5a623;
+  --warning-strong-hover: #e69416;
+  --warning-accent: #e6a700;
+  --warning-highlight: #ffc107;
+  --warning-glow: rgba(255, 193, 7, 0.25);
+  --warning-fg-bright: #cc7000;
+  --warning-fg-mid: #a67900;
+  --warning-fg: #8a5a00;
+  --warning-fg-deep: #6b5200;
+  --warning-tint: #fff4dd;
+  --warning-tint-toast: rgba(255, 250, 230, 0.96);
+  --warning-border: #f0d9a6;
+  --warning-border-soft: #f5e8c8;
+  --warning-border-strong: #f0c36d;
+  --disabled-bg: #b8b8bd;
+  --disabled-fg: #b8b8bd;
+
+  /* ── AI/비교(보라·초록) ────────────────────────────────────────────── */
+  --ai: #7c3aed;
+  --ai-strong: #5b21b6;
+  --ai-tint: #f3e8ff;
+  --ai-border: #c4b5fd;
+  --compare-a: #6a3fa0;
+  --compare-b: #0a7d5a;
+
+  /* ── 노드 카테고리 (backend NodeCategory와 1:1, node-categories.ts) ──── */
+  --cat-source: #34c759;
+  --cat-filter: #0a84ff;
+  --cat-score: #af52de;
+  --cat-combine: #ff9500;
+  --cat-output: #ff3b30;
+  --cat-meta: #5856d6;
+  --cat-liquidation: #00c7be;
+  --cat-unknown: #8e8e93;
+  --cat-fg: #ffffff;
+  --node-handle: #b0b0b5;
+  --node-invalid: #a0a0c0;
+
+  /* ── 차트 (lightweight-charts — JS가 theme.ts로 읽어 간다) ──────────── */
+  --chart-bg: #ffffff;
+  --chart-text: #1a1a1a;
+  --chart-grid: #f0f0f2;
+  --chart-border: #e5e5e7;
+  --chart-benchmark: #9e9e9e;
+  --chart-equity: #2e7d32;
+  --chart-dd-line: #d32f2f;
+  --chart-dd-top: rgba(211, 47, 47, 0.3);
+  --chart-dd-bottom: rgba(211, 47, 47, 0.05);
+  --chart-vol-up: rgba(211, 47, 47, 0.267);
+  --chart-vol-down: rgba(25, 118, 210, 0.267);
+  --chart-bar: #90a4c8;
+  --chart-bar-soft: #bcc6d6;
+  --ma-1: #2962ff;
+  --ma-2: #ff6d00;
+  --ma-3: #9c27b0;
+  --ma-4: #00897b;
+  --ma-5: #c2185b;
+
+  /* ── 오버레이/그림자 ───────────────────────────────────────────────── */
+  --scrim: rgba(0, 0, 0, 0.4);
+  --shadow-modal: rgba(0, 0, 0, 0.25);
+  --shadow-popover: rgba(0, 0, 0, 0.18);
+  --shadow-toast: rgba(0, 0, 0, 0.12);
+  --shadow-soft: rgba(0, 0, 0, 0.08);
+  --shadow-xs: rgba(0, 0, 0, 0.04);
+}
+
+/* ── 다크 (시스템) ─── data-theme="light"를 명시했으면 적용하지 않는다 ─── */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg-app: #121215;
+    --bg-surface: #1b1b1f;
+    --bg-raised: #212127;
+    --bg-subtle: #26262d;
+    --bg-hover: #2c2c34;
+    --bg-pressed: #37373f;
+
+    --border: #33333b;
+    --border-soft: #26262d;
+    --border-strong: #45454f;
+    --border-muted: #5a5a64;
+
+    --text: #ededf1;
+    --text-body: #dcdce2;
+    --text-secondary: #c8c8d0;
+    --text-muted: #a0a0aa;
+    --text-faint: #85858f;
+    --text-disabled: #63636d;
+
+    --accent: #2f81f7;
+    --accent-hover: #4d94f8;
+    --accent-fg: #ffffff;
+    --accent-disabled: #2a3f5c;
+    --accent-text: #79b8ff;
+    --accent-tint: #16273d;
+    --accent-tint-soft: #1a222e;
+    --accent-tint-hover: #1d3352;
+    --accent-tint-border: #2c4a70;
+    --accent-ring: rgba(79, 157, 255, 0.45);
+    --accent-glow: rgba(79, 157, 255, 0.3);
+    --accent-select: rgba(79, 157, 255, 0.3);
+    --accent-wash: rgba(79, 157, 255, 0.1);
+    --brand-navy: #3d4f8f;
+    --brand-navy-text: #9fb0e8;
+    --info-text: #8fb4dd;
+    --accent-alt: #2f81f7;
+    --accent-alt-hover: #4d94f8;
+    --accent-bright: #58a6ff;
+    --toast-accent: #2f81f7;
+    --toast-accent-hover: #4d94f8;
+    --positive-fg-deep: #4ac95c;
+    --positive-fg-bright: #62d96f;
+    --danger-fg-confirm: #ffb4ab;
+    --danger-border-mid: #6b3234;
+    --sell-fg: #ff9f95;
+    --warning-fg-olive: #dcc182;
+    --warning-fg-brown: #d7bd83;
+    --warning-border-mid: #5c4a22;
+    --warning-border-toast: #5c4a22;
+    --warning-tint-soft: #2f2617;
+
+    --up: #f85149;
+    --up-rgb: 248, 81, 73;
+    --down: #58a6ff;
+    --down-rgb: 88, 166, 255;
+    --down-hover: #79b8ff;
+
+    --positive: #3fb950;
+    --positive-fg: #56d364;
+    --positive-tint: #12261a;
+    --negative: #ff5c52;
+    --negative-hover: #ff7a72;
+    --negative-glow: rgba(255, 92, 82, 0.25);
+    --danger-fg: #ff8a80;
+    --danger-fg-deep: #ff9f95;
+    --danger-fg-strong: #ffb4ab;
+    --danger-tint: #2c1618;
+    --danger-tint-hover: #3a1c1f;
+    --danger-border: #5a2a2c;
+    --danger-border-strong: #7a3a3c;
+    --warning: #ffa726;
+    --warning-strong: #e0a12a;
+    --warning-strong-hover: #f0b03a;
+    --warning-accent: #d9a520;
+    --warning-highlight: #e5b93c;
+    --warning-glow: rgba(229, 185, 60, 0.25);
+    --warning-fg-bright: #f5b061;
+    --warning-fg-mid: #eec97a;
+    --warning-fg: #e2c98e;
+    --warning-fg-deep: #d9c48c;
+    --warning-tint: #2b2213;
+    --warning-tint-toast: rgba(46, 37, 20, 0.96);
+    --warning-border: #4d3f1e;
+    --warning-border-soft: #43371c;
+    --warning-border-strong: #6a5423;
+    --disabled-bg: #3f3f48;
+    --disabled-fg: #5a5a64;
+
+    --ai: #b388ff;
+    --ai-strong: #d0b8ff;
+    --ai-tint: #241a3a;
+    --ai-border: #4a3a76;
+    --compare-a: #b98bef;
+    --compare-b: #4ecfa5;
+
+    --cat-source: #40d868;
+    --cat-filter: #4c9dff;
+    --cat-score: #c07ee8;
+    --cat-combine: #ffab35;
+    --cat-output: #ff6257;
+    --cat-meta: #7d7bea;
+    --cat-liquidation: #2ad9d0;
+    --cat-unknown: #85858f;
+    --cat-fg: #15151a;
+    --node-handle: #6a6a74;
+    --node-invalid: #8888a8;
+
+    --chart-bg: #1b1b1f;
+    --chart-text: #ededf1;
+    --chart-grid: #2a2a31;
+    --chart-border: #3a3a42;
+    --chart-benchmark: #8b8b93;
+    --chart-equity: #4caf50;
+    --chart-dd-line: #f85149;
+    --chart-dd-top: rgba(248, 81, 73, 0.35);
+    --chart-dd-bottom: rgba(248, 81, 73, 0.05);
+    --chart-vol-up: rgba(248, 81, 73, 0.3);
+    --chart-vol-down: rgba(88, 166, 255, 0.3);
+    --chart-bar: #5b7194;
+    --chart-bar-soft: #414c5e;
+    --ma-1: #5b8cff;
+    --ma-2: #ff9142;
+    --ma-3: #c168d8;
+    --ma-4: #2ab5a3;
+    --ma-5: #f0568e;
+
+    --scrim: rgba(0, 0, 0, 0.6);
+    --shadow-modal: rgba(0, 0, 0, 0.6);
+    --shadow-popover: rgba(0, 0, 0, 0.55);
+    --shadow-toast: rgba(0, 0, 0, 0.5);
+    --shadow-soft: rgba(0, 0, 0, 0.4);
+    --shadow-xs: rgba(0, 0, 0, 0.3);
+  }
+}
+
+/* ── 다크 (명시 선택) ─── 위 미디어쿼리보다 뒤에 와야 이긴다 ──────────── */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #121215;
+  --bg-surface: #1b1b1f;
+  --bg-raised: #212127;
+  --bg-subtle: #26262d;
+  --bg-hover: #2c2c34;
+  --bg-pressed: #37373f;
+
+  --border: #33333b;
+  --border-soft: #26262d;
+  --border-strong: #45454f;
+  --border-muted: #5a5a64;
+
+  --text: #ededf1;
+  --text-body: #dcdce2;
+  --text-secondary: #c8c8d0;
+  --text-muted: #a0a0aa;
+  --text-faint: #85858f;
+  --text-disabled: #63636d;
+
+  --accent: #2f81f7;
+  --accent-hover: #4d94f8;
+  --accent-fg: #ffffff;
+  --accent-disabled: #2a3f5c;
+  --accent-text: #79b8ff;
+  --accent-tint: #16273d;
+  --accent-tint-soft: #1a222e;
+  --accent-tint-hover: #1d3352;
+  --accent-tint-border: #2c4a70;
+  --accent-ring: rgba(79, 157, 255, 0.45);
+  --accent-glow: rgba(79, 157, 255, 0.3);
+  --accent-select: rgba(79, 157, 255, 0.3);
+  --accent-wash: rgba(79, 157, 255, 0.1);
+  --brand-navy: #3d4f8f;
+  --brand-navy-text: #9fb0e8;
+  --info-text: #8fb4dd;
+  --accent-alt: #2f81f7;
+  --accent-alt-hover: #4d94f8;
+  --accent-bright: #58a6ff;
+  --toast-accent: #2f81f7;
+  --toast-accent-hover: #4d94f8;
+  --positive-fg-deep: #4ac95c;
+  --positive-fg-bright: #62d96f;
+  --danger-fg-confirm: #ffb4ab;
+  --danger-border-mid: #6b3234;
+  --sell-fg: #ff9f95;
+  --warning-fg-olive: #dcc182;
+  --warning-fg-brown: #d7bd83;
+  --warning-border-mid: #5c4a22;
+  --warning-border-toast: #5c4a22;
+  --warning-tint-soft: #2f2617;
+
+  --up: #f85149;
+  --up-rgb: 248, 81, 73;
+  --down: #58a6ff;
+  --down-rgb: 88, 166, 255;
+  --down-hover: #79b8ff;
+
+  --positive: #3fb950;
+  --positive-fg: #56d364;
+  --positive-tint: #12261a;
+  --negative: #ff5c52;
+  --negative-hover: #ff7a72;
+  --negative-glow: rgba(255, 92, 82, 0.25);
+  --danger-fg: #ff8a80;
+  --danger-fg-deep: #ff9f95;
+  --danger-fg-strong: #ffb4ab;
+  --danger-tint: #2c1618;
+  --danger-tint-hover: #3a1c1f;
+  --danger-border: #5a2a2c;
+  --danger-border-strong: #7a3a3c;
+  --warning: #ffa726;
+  --warning-strong: #e0a12a;
+  --warning-strong-hover: #f0b03a;
+  --warning-accent: #d9a520;
+  --warning-highlight: #e5b93c;
+  --warning-glow: rgba(229, 185, 60, 0.25);
+  --warning-fg-bright: #f5b061;
+  --warning-fg-mid: #eec97a;
+  --warning-fg: #e2c98e;
+  --warning-fg-deep: #d9c48c;
+  --warning-tint: #2b2213;
+  --warning-tint-toast: rgba(46, 37, 20, 0.96);
+  --warning-border: #4d3f1e;
+  --warning-border-soft: #43371c;
+  --warning-border-strong: #6a5423;
+  --disabled-bg: #3f3f48;
+  --disabled-fg: #5a5a64;
+
+  --ai: #b388ff;
+  --ai-strong: #d0b8ff;
+  --ai-tint: #241a3a;
+  --ai-border: #4a3a76;
+  --compare-a: #b98bef;
+  --compare-b: #4ecfa5;
+
+  --cat-source: #40d868;
+  --cat-filter: #4c9dff;
+  --cat-score: #c07ee8;
+  --cat-combine: #ffab35;
+  --cat-output: #ff6257;
+  --cat-meta: #7d7bea;
+  --cat-liquidation: #2ad9d0;
+  --cat-unknown: #85858f;
+  --cat-fg: #15151a;
+  --node-handle: #6a6a74;
+  --node-invalid: #8888a8;
+
+  --chart-bg: #1b1b1f;
+  --chart-text: #ededf1;
+  --chart-grid: #2a2a31;
+  --chart-border: #3a3a42;
+  --chart-benchmark: #8b8b93;
+  --chart-equity: #4caf50;
+  --chart-dd-line: #f85149;
+  --chart-dd-top: rgba(248, 81, 73, 0.35);
+  --chart-dd-bottom: rgba(248, 81, 73, 0.05);
+  --chart-vol-up: rgba(248, 81, 73, 0.3);
+  --chart-vol-down: rgba(88, 166, 255, 0.3);
+  --chart-bar: #5b7194;
+  --chart-bar-soft: #414c5e;
+  --ma-1: #5b8cff;
+  --ma-2: #ff9142;
+  --ma-3: #c168d8;
+  --ma-4: #2ab5a3;
+  --ma-5: #f0568e;
+
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow-modal: rgba(0, 0, 0, 0.6);
+  --shadow-popover: rgba(0, 0, 0, 0.55);
+  --shadow-toast: rgba(0, 0, 0, 0.5);
+  --shadow-soft: rgba(0, 0, 0, 0.4);
+  --shadow-xs: rgba(0, 0, 0, 0.3);
+}
