@@ -74,9 +74,29 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
 
   const legacy = isLegacyMetrics(metrics);
   const benchmark = hasBenchmark(metrics);
+  const basis = metrics.equity_basis;
+  const slotBasis = basis === "slot";
+  // 슬롯 basis는 슬롯 몫이 초기 자산 고정이라 손익이 재투자되지 않는다 —
+  // 누적 수익률·CAGR·칼마가 전부 이 한계를 물려받으므로 같은 단서를 단다.
+  const slotCaveat = slotBasis
+    ? " · 슬롯 균등 분할 단위 합산 — 손익이 다음 베팅에 재투자되지 않음(비복리). 진짜 복리는 초기 자본금 설정 필요"
+    : "";
+  const sampleDays = equityCurve.length;
+  // 연율화는 표본이 짧을수록 과장된다 (15영업일 런의 +215% 같은 숫자).
+  const shortSample = sampleDays > 0 && sampleDays < 60;
+  const sampleNote = shortSample
+    ? ` · 표본 ${sampleDays}영업일 — 연율화 신뢰 낮음`
+    : "";
 
   return (
     <div className={styles.wrap}>
+      {metrics.equity_depleted && (
+        <p className={styles.legacyNotice}>
+          ⚠️ 슬롯 산술 누적 소진 — 자산곡선이 0 이하로 내려간 구간이 있어 이
+          런의 비율 지표(CAGR·샤프·소르티노)는 정의되지 않거나 표본이
+          잘렸습니다. 누적 수익률·MDD만 읽으세요.
+        </p>
+      )}
       {legacy && (
         <p className={styles.legacyNotice}>
           ⚠️ 구버전 지표 — 재실행 필요. 이 런의 수익률·MDD·샤프는 청산일에만
@@ -86,7 +106,7 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         </p>
       )}
 
-      <MetricSection title="수익">
+      <MetricSection title="수익" badge={<BasisBadge basis={basis} />}>
         <MetricCard
           label="누적 수익률"
           value={formatPct(metrics.total_return)}
@@ -94,14 +114,14 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
           hint={
             legacy
               ? "구버전 — 거래별 수익률을 슬롯 수로 나눠 산술 합산한 값"
-              : "기간 총수익 — 자산곡선 끝/시작 − 1 (일별 평가 기준)"
+              : `기간 총수익 — 자산곡선 끝/시작 − 1 (일별 평가 기준)${slotCaveat}`
           }
         />
         <MetricCard
           label="CAGR"
           value={formatPct(metrics.cagr)}
           valueClass={signClass(metrics.cagr)}
-          hint="연평균 성장률 — 연 252영업일 가정으로 연율화"
+          hint={`연평균 성장률 — 연 252영업일 가정으로 연율화${sampleNote}${slotCaveat}`}
         />
         <MetricCard
           label="코스피 대비"
@@ -116,8 +136,14 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
           hint="같은 기간 지수 buy&hold 수익률 (지수 조회 실패 시 —)"
         />
       </MetricSection>
+      {shortSample && (
+        <p className={styles.sampleNote}>
+          표본 {sampleDays}영업일 — CAGR·칼마는 연율화라 짧은 기간에서 크게
+          부풀 수 있습니다.
+        </p>
+      )}
 
-      <MetricSection title="위험 · 품질">
+      <MetricSection title="위험 · 품질" badge={<BasisBadge basis={basis} />}>
         <MetricCard
           label="MDD"
           value={formatPct(metrics.max_drawdown)}
@@ -140,17 +166,17 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         <MetricCard
           label="소르티노"
           value={formatNumber(metrics.sortino_ratio)}
-          hint="연율화 소르티노 — 하락일 수익률의 산포만으로 나눈 값"
+          hint="연율화 소르티노 — 하방편차 √(Σ min(r,0)²/N)로 나눈 값 (목표수익률 0)"
         />
         <MetricCard
           label="칼마"
           value={formatNumber(metrics.calmar_ratio)}
-          hint="칼마 — CAGR ÷ |MDD|. 낙폭 한 단위당 수익"
+          hint={`칼마 — CAGR ÷ |MDD|. 낙폭 한 단위당 수익${sampleNote}${slotCaveat}`}
         />
         <MetricCard
           label="손익비(PF)"
           value={formatNumber(metrics.profit_factor)}
-          hint="Profit Factor — 이익 거래 순손익 합 ÷ |손실 거래 순손익 합|"
+          hint="Profit Factor — 이익 거래 순손익 합 ÷ |손실 거래 순손익 합|. 종목별 비중 차이를 무시한 균등 비중 가정(순수익률 합)"
         />
         <MetricCard
           label="승률"
@@ -160,7 +186,7 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
         <MetricCard
           label="가동률"
           value={formatPct(metrics.exposure, 1)}
-          hint="exposure — 일별 (보유 종목 수 ÷ 최대 보유 수)의 평균"
+          hint="exposure — 일별 (보유 종목 수 ÷ 최대 보유 수)의 평균. 표본은 그날 진입·청산을 모두 처리한 뒤라 진입일은 계상, 청산일은 미계상"
         />
         <MetricCard
           label="거래 수"
@@ -196,21 +222,26 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
             label="자본 수익률"
             value={formatPct(capital.capital_return)}
             valueClass={signClass(capital.capital_return)}
-            hint="현금계좌 기준 수익률 (사이징·현금제약 반영)"
+            hint="현금계좌 기준 수익률 — 전 거래 청산 후 기말 자산 기준(사이징·현금제약 반영)"
           />
-          <MetricCard
-            label="자산 MDD"
-            value={formatPct(capital.capital_max_drawdown)}
-            valueClass={styles.cardValueNegative}
-            hint="현금계좌 일별 평가 기준 최대 낙폭"
-          />
+          {/* 자본 basis에선 위 MDD 카드가 같은 곡선의 같은 숫자라 중복 — 숨김 */}
+          {basis !== "capital" && (
+            <MetricCard
+              label="자산 MDD"
+              value={formatPct(capital.capital_max_drawdown)}
+              valueClass={styles.cardValueNegative}
+              hint="현금계좌 일별 평가 기준 최대 낙폭"
+            />
+          )}
         </MetricSection>
       ) : null}
 
       {equityCurve.length > 0 ? (
         <EquityCurveChart points={equityCurve} showBenchmark={benchmark} />
       ) : null}
-      {capitalCurve && capitalCurve.length > 0 ? (
+      {/* 자본 basis면 위 곡선이 곧 이 곡선(같은 리스트) — 척도만 다른 중복이라
+          그리지 않는다. v1 기록은 equity_curve가 이벤트축이라 계속 그린다. */}
+      {basis !== "capital" && capitalCurve && capitalCurve.length > 0 ? (
         <CapitalCurveChart points={capitalCurve} />
       ) : null}
     </div>
@@ -219,16 +250,39 @@ export function BacktestMetricsView({ rows }: { rows: Record<string, unknown>[] 
 
 function MetricSection({
   title,
+  badge,
   children,
 }: {
   title: string;
+  badge?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className={styles.section}>
-      <div className={styles.sectionTitle}>{title}</div>
+      <div className={styles.sectionTitle}>
+        {title}
+        {badge}
+      </div>
       <div className={styles.cardGrid}>{children}</div>
     </section>
+  );
+}
+
+/** 이 섹션 숫자들이 어느 곡선에서 나왔는지 — 슬롯(비복리) vs 현금계좌. */
+function BasisBadge({ basis }: { basis?: "capital" | "slot" }) {
+  if (!basis) return null;
+  const capital = basis === "capital";
+  return (
+    <span
+      className={styles.basisBadge}
+      title={
+        capital
+          ? "현금계좌 MTM — 주수·현금·차단기가 반영된 실제 계좌 평가. 손익이 다음 매수 규모에 재투자됩니다(복리). 보유분은 매도 비용을 미리 빼지 않은 평가액입니다."
+          : "슬롯 균등 분할 MTM — 슬롯 몫이 초기 자산의 1/최대보유수로 고정이라 손익이 재투자되지 않습니다(비복리). 미실현분도 왕복 비용을 반영해 확정분과 같은 자로 잽니다. 복리 곡선은 초기 자본금을 설정하세요."
+      }
+    >
+      평가 기준: {capital ? "현금계좌" : "슬롯(비복리)"}
+    </span>
   );
 }
 

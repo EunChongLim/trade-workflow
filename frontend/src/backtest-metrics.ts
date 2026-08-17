@@ -18,6 +18,8 @@ export interface Metrics {
   exposure?: number;
   // 곡선 진실원본 — capital=현금계좌 MTM, slot=슬롯 균등분할 MTM
   equity_basis?: "capital" | "slot";
+  /** 자산이 0 이하로 소진된 구간이 있음 — 비율 지표(CAGR·샤프)가 미정의/표본 절단. */
+  equity_depleted?: boolean;
   metrics_version?: number;
   // ── 거래 집계 ──
   win_rate: number;
@@ -67,9 +69,17 @@ export function hasBacktestMetrics(rows: Record<string, unknown>[]): boolean {
 /** Metrics 전량이든 목록 요약(nullable 부분집합)이든 받는 느슨한 형태. */
 type MetricsLike = Partial<Record<keyof Metrics, unknown>>;
 
-/** v1(구버전 지표) 런인가. metrics 자체가 없어도 보수적으로 v1 취급. */
+/** v1(구버전 지표) 런인가 — *지표가 있는데* 버전이 없을 때만.
+ *
+ *  거래 0건 런·Trade 노드 없는 발굴 전용 런은 metrics 자체가 없다(백엔드가
+ *  빈 결과에 metrics 컬럼을 붙이지 않음). 그건 "구버전"이 아니라 "지표 없음"
+ *  이고, 오늘 돌린 런에 "재실행 필요" 배지를 달면 배지가 늑대소년이 된다.
+ */
 export function isLegacyMetrics(m: MetricsLike | null | undefined): boolean {
-  return typeof m?.metrics_version !== "number";
+  return (
+    typeof m?.total_return === "number" &&
+    typeof m?.metrics_version !== "number"
+  );
 }
 
 /** 벤치마크가 붙은 런인가 (지수 조회 실패 런은 카드/라인을 숨긴다). */

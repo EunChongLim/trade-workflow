@@ -22,7 +22,7 @@ describe("asMetrics — 거래 행에서 metrics 추출", () => {
 });
 
 describe("isLegacyMetrics — v1/v2 분기", () => {
-  it("metrics_version이 없으면 v1(구버전)", () => {
+  it("지표는 있는데 metrics_version이 없으면 v1(구버전)", () => {
     expect(isLegacyMetrics({ total_return: 0.1 })).toBe(true);
   });
 
@@ -32,8 +32,11 @@ describe("isLegacyMetrics — v1/v2 분기", () => {
     );
   });
 
-  it("metrics 자체가 없으면 v1 취급(보수적)", () => {
-    expect(isLegacyMetrics(null)).toBe(true);
+  it("지표가 아예 없는 런(거래 0건·Trade 노드 없음)은 구버전이 아니다", () => {
+    // 오늘 돌린 0거래 런에 "구버전 지표" 배지를 달면 배지가 늑대소년이 된다
+    expect(isLegacyMetrics({ total_return: null })).toBe(false);
+    expect(isLegacyMetrics({})).toBe(false);
+    expect(isLegacyMetrics(null)).toBe(false);
   });
 });
 
