@@ -22,6 +22,13 @@ function tickerOrder(): string[] {
     .map((tr) => tr.children[3].textContent ?? "");
 }
 
+function seqOrder(): string[] {
+  return screen
+    .getAllByRole("row")
+    .slice(1)
+    .map((tr) => tr.children[0].textContent ?? "");
+}
+
 describe("TradesTable 정렬 (table-sort 배선)", () => {
   it("헤더 클릭 3상태: 오름 → 내림 → 원래 순서 + aria-sort", async () => {
     const user = userEvent.setup();
@@ -40,6 +47,15 @@ describe("TradesTable 정렬 (table-sort 배선)", () => {
     await user.click(header);
     expect(header).toHaveAttribute("aria-sort", "none");
     expect(tickerOrder()).toEqual(["000660", "005930", "035720"]);
+  });
+
+  it("# 는 체결 순서 번호라 정렬해도 거래를 따라간다 (재번호 금지)", async () => {
+    const user = userEvent.setup();
+    render(<TradesTable flattened={flatten(ROWS)} />);
+    expect(seqOrder()).toEqual(["1", "2", "3"]);
+    await user.click(screen.getByText("가격").closest("th")!);
+    expect(tickerOrder()).toEqual(["005930", "035720", "000660"]);
+    expect(seqOrder()).toEqual(["2", "3", "1"]);
   });
 
   it("날짜 컬럼은 시간순 정렬", async () => {

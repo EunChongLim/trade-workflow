@@ -1,0 +1,21 @@
+/* 정렬 가능한 표 헤더 셀 — 세 표(결과·이력 거래·노드 카운트·라이브 거래)가
+   공유한다. 색 값은 이 블록에 모아둔다 — 라운드 3에서 디자인 토큰으로 치환
+   예정 (.scratch/product-benchmark/issues/05). */
+.sortable {
+  --sortable-hover: #eeeef0;
+  --sortable-arrow: #1976d2;
+
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sortable:hover {
+  background: var(--sortable-hover);
+}
+
+.arrow {
+  margin-left: 3px;
+  font-size: 9px;
+  color: var(--sortable-arrow);
+}

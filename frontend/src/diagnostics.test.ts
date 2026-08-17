@@ -41,7 +41,7 @@ function parsed(value: unknown): DiagnosticsSummary {
 }
 
 describe("parseDiagnostics — 퍼널", () => {
-  it("4단계를 스펙 순서대로 만들고 직전 단계 대비 전환율을 붙인다", () => {
+  it("4단계를 스펙 순서대로 만들고 단위를 붙인다", () => {
     const { funnel } = parsed(FULL);
     expect(funnel?.stages.map((s) => s.key)).toEqual([
       "discover_passes_total",
@@ -50,10 +50,43 @@ describe("parseDiagnostics — 퍼널", () => {
       "entry_count",
     ]);
     expect(funnel?.stages.map((s) => s.value)).toEqual([4000, 20, 400, 148]);
-    expect(funnel?.stages[0].conversion).toBeNull();
-    expect(funnel?.stages[1].conversion).toBeCloseTo(20 / 4000, 10);
-    expect(funnel?.stages[2].conversion).toBeCloseTo(400 / 20, 10);
-    expect(funnel?.stages[3].conversion).toBeCloseTo(148 / 400, 10);
+    expect(funnel?.stages.map((s) => s.unit)).toEqual([
+      "period_sum",
+      "daily_avg",
+      "period_sum",
+      "count",
+    ]);
+  });
+
+  it("전환율은 단위가 비교 가능한 단계끼리만 — 일평균 단계는 체인에서 빠진다", () => {
+    const { funnel } = parsed(FULL);
+    const stages = funnel!.stages;
+    expect(stages[0].conversion).toBeNull(); // 발굴 = 체인 시작
+    expect(stages[1].conversion).toBeNull(); // 관심종목 = 일평균(수준)
+    // 타점의 분모는 직전 행(관심종목)이 아니라 발굴 통과.
+    expect(stages[2].conversion).toBeCloseTo(400 / 4000, 10);
+    expect(stages[2].conversionFrom).toBe("발굴 통과");
+    expect(stages[3].conversion).toBeCloseTo(148 / 400, 10);
+    expect(stages[3].conversionFrom).toBe("타점 통과");
+  });
+
+  it("실데이터 회귀 — 단위 혼합이 만들던 '전환율 315%'가 다시는 안 나온다", () => {
+    // backend/.cache/run_history.jsonl에 실제로 저장된 funnel 값.
+    const { funnel } = parsed({
+      funnel: {
+        discover_passes_total: 1030,
+        watchlist_avg_size: 21.875,
+        timing_passes_total: 69,
+        entry_count: 37,
+      },
+    });
+    const conversions = funnel!.stages.map((s) => s.conversion);
+    expect(conversions[0]).toBeNull();
+    expect(conversions[1]).toBeNull();
+    expect(conversions[2]).toBeCloseTo(69 / 1030, 10); // 6.70%
+    expect(conversions[3]).toBeCloseTo(37 / 69, 10); // 53.62%
+    // 깔때기는 좁아지기만 한다 — 100%를 넘는 전환율은 존재할 수 없다.
+    expect(conversions.every((c) => c === null || c <= 1)).toBe(true);
   });
 
   it("슬롯 차단일·watchlist 최대치를 별도로 실어 나른다", () => {
@@ -62,7 +95,7 @@ describe("parseDiagnostics — 퍼널", () => {
     expect(funnel?.watchlistMaxSize).toBe(55);
   });
 
-  it("직전 단계가 0이면 전환율은 null (0 나눗셈 회피)", () => {
+  it("비교 가능한 직전 단계가 0이면 전환율은 null (0 나눗셈 회피)", () => {
     const { funnel } = parsed({
       funnel: {
         discover_passes_total: 0,

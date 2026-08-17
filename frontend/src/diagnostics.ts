@@ -8,13 +8,22 @@
  *  기능 추가 이전 런)를 전부 "그 블록만 생략"으로 흡수한다.
  */
 
+/** 퍼널 단계 값의 단위 — 서로 다른 단위끼리 나누면 "전환율 315%"가 나온다.
+ *  period_sum = 기간 합(연인원) · daily_avg = 일평균 크기 · count = 최종 체결 수. */
+export type FunnelUnit = "period_sum" | "daily_avg" | "count";
+
 export interface FunnelStage {
   /** 백엔드 funnel 키 — 렌더 key 겸 식별자. */
   key: string;
   label: string;
   value: number;
-  /** 직전 단계 대비 전환율(0..1). 첫 단계이거나 직전 값이 0이면 null. */
+  unit: FunnelUnit;
+  /** **비교 가능한** 직전 단계 대비 전환율(0..1).
+   *  일평균 단계(관심종목)는 기간 합과 단위가 달라 체인에서 빠지므로
+   *  자기 자신도 null이고, 다음 단계의 분모도 되지 않는다. */
   conversion: number | null;
+  /** 그 전환율의 분모가 된 단계 라벨 — "무엇 대비"인지 화면에 밝힌다. */
+  conversionFrom: string | null;
 }
 
 export interface FunnelSummary {
@@ -73,12 +82,12 @@ export const EXIT_REASON_LABELS: Record<string, string> = {
   disaster_stop: "재해 손절",
 };
 
-/** 퍼널 4단 — 스펙이 못박은 좌→우 순서. */
-const FUNNEL_STAGES: { key: string; label: string }[] = [
-  { key: "discover_passes_total", label: "발굴 통과" },
-  { key: "watchlist_avg_size", label: "관심종목(일평균)" },
-  { key: "timing_passes_total", label: "타점 통과" },
-  { key: "entry_count", label: "진입" },
+/** 퍼널 4단 — 스펙이 못박은 좌→우 순서 + 각 단계의 단위. */
+const FUNNEL_STAGES: { key: string; label: string; unit: FunnelUnit }[] = [
+  { key: "discover_passes_total", label: "발굴 통과", unit: "period_sum" },
+  { key: "watchlist_avg_size", label: "관심종목", unit: "daily_avg" },
+  { key: "timing_passes_total", label: "타점 통과", unit: "period_sum" },
+  { key: "entry_count", label: "진입", unit: "count" },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,15 +106,27 @@ export function hasDiagnostics(rows: Record<string, unknown>[]): boolean {
 function parseFunnel(raw: unknown): FunnelSummary | null {
   if (!isRecord(raw)) return null;
   const present = FUNNEL_STAGES.map((s) => ({ ...s, value: num(raw[s.key]) })).filter(
-    (s): s is { key: string; label: string; value: number } => s.value !== null,
+    (s): s is { key: string; label: string; unit: FunnelUnit; value: number } =>
+      s.value !== null,
   );
   if (present.length === 0) return null;
-  const stages: FunnelStage[] = present.map((s, i) => {
-    const prev = i === 0 ? null : present[i - 1].value;
-    return {
+  // 전환율 체인은 **단위가 비교 가능한 단계**만 잇는다. 일평균(관심종목)은
+  // 기간 합과 단위가 달라 건너뛴다 — 안 그러면 타점/관심종목 = 315% 같은
+  // "깔때기가 불어나는" 숫자가 나온다(실데이터 1030·21.875·69·37).
+  // 그래서 타점 통과의 분모는 직전 행이 아니라 발굴 통과다.
+  let prevComparable: { label: string; value: number } | null = null;
+  const stages: FunnelStage[] = present.map((s) => {
+    if (s.unit === "daily_avg") {
+      return { ...s, conversion: null, conversionFrom: null };
+    }
+    const usable = prevComparable !== null && prevComparable.value !== 0;
+    const stage: FunnelStage = {
       ...s,
-      conversion: prev === null || prev === 0 ? null : s.value / prev,
+      conversion: usable ? s.value / prevComparable!.value : null,
+      conversionFrom: usable ? prevComparable!.label : null,
     };
+    prevComparable = { label: s.label, value: s.value };
+    return stage;
   });
   return {
     stages,

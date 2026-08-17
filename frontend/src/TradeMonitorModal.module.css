@@ -209,23 +209,6 @@
   line-height: 1.4;
 }
 
-/* 정렬 가능한 헤더 (table-sort.ts) — 색 값 모음:
-   hover #eeeef0 / 화살표 #1976d2 */
-.sortable {
-  cursor: pointer;
-  user-select: none;
-}
-
-.sortable:hover {
-  background: #eeeef0;
-}
-
-.sortArrow {
-  margin-left: 3px;
-  font-size: 9px;
-  color: #1976d2;
-}
-
 .tableToolbar {
   display: flex;
   justify-content: flex-end;

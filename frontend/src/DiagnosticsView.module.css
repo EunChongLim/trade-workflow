@@ -10,6 +10,7 @@
   --diag-surface-alt: #fafafa;
   --diag-bar: #90a4c8;
   --diag-bar-strong: #1976d2;
+  --diag-bar-level: #bcc6d6;
   --diag-track: #f0f0f2;
   /* 등락 색 관례 — StockDetailCardView와 동일 (양수 빨강 / 음수 파랑). */
   --diag-up: #d32f2f;
@@ -78,9 +79,14 @@
 
 .funnelRow {
   display: grid;
-  grid-template-columns: 120px 1fr 84px 74px;
+  grid-template-columns: 120px 1fr 84px 160px;
   align-items: center;
   gap: 8px;
+}
+
+.unitTag {
+  font-size: 10px;
+  color: var(--diag-faint);
 }
 
 .funnelLabel {
@@ -103,6 +109,15 @@
 
 .barStrong {
   background: var(--diag-bar-strong);
+}
+
+/* 일평균(수준) 단계 — 깔때기 축과 다른 자 위의 값이라 채움도 다르게. */
+.barLevel {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--diag-bar-level) 0 4px,
+    var(--diag-track) 4px 8px
+  );
 }
 
 .funnelValue {

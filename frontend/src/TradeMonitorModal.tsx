@@ -5,41 +5,18 @@
  *  담당하고, 라이브 상태 영속(trade-monitor-state.ts)은 무변경.
  */
 
-import { useMemo, type ReactNode } from "react";
+import { useMemo } from "react";
 import type { Node, Edge } from "@xyflow/react";
 
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
+import { SortableTh } from "./SortableTh";
 import styles from "./TradeMonitorModal.module.css";
-import { useTableSort, type TableSort } from "./table-sort";
+import { useTableSort } from "./table-sort";
 import type {
   DailyNodeCountsEntry,
   NodeMeta,
   TradeRow,
 } from "./types";
-
-/** 정렬 가능한 헤더 셀 — 라벨 + ▲/▼ + aria-sort (table-sort.ts).
- *  RunHistoryModal의 표들도 같은 헤더를 쓰므로 export 한다. */
-export function SortableTh<T extends object>({
-  sort,
-  column,
-  className,
-  children,
-}: {
-  sort: TableSort<T>;
-  column: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <th
-      className={className ? `${className} ${styles.sortable}` : styles.sortable}
-      {...sort.headerProps(column)}
-    >
-      {children}
-      <span className={styles.sortArrow}>{sort.indicator(column)}</span>
-    </th>
-  );
-}
 
 export function TradesTable({
   flattened,
@@ -49,6 +26,11 @@ export function TradesTable({
   // 훅은 조기 반환보다 위 — 0건 안내는 그 아래에서.
   const rows = useMemo(() => flattened.map((f) => f.row), [flattened]);
   const sort = useTableSort(rows);
+  // "#"는 **원래(체결) 순서** 번호 — 정렬해도 거래의 정체가 바뀌면 안 된다.
+  const seqOf = useMemo(
+    () => new Map(rows.map((row, i) => [row, i + 1])),
+    [rows],
+  );
   if (flattened.length === 0) {
     return (
       <p className={styles.empty}>
@@ -61,7 +43,7 @@ export function TradesTable({
     <table className={styles.table}>
       <thead>
         <tr>
-          <th>#</th>
+          <th title="체결 순서 번호 — 정렬해도 그대로">#</th>
           <SortableTh sort={sort} column="date">
             날짜
           </SortableTh>
@@ -85,7 +67,7 @@ export function TradesTable({
       <tbody>
         {sort.rows.map((row, i) => (
           <tr key={i} className={actionRowClass(row.action)}>
-            <td className={styles.muted}>{i + 1}</td>
+            <td className={styles.muted}>{seqOf.get(row) ?? i + 1}</td>
             <td>{row.date}</td>
             <td>
               <span className={actionBadgeClass(row.action)}>{row.action}</span>

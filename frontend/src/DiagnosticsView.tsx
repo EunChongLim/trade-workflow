@@ -41,6 +41,21 @@ function barWidth(value: number, max: number): string {
   return `${Math.max(2, (value / max) * 100).toFixed(1)}%`;
 }
 
+/** 일평균 단계는 깔때기 축 밖의 "수준"이라 막대도 다른 색으로 구분한다. */
+function barClass(isLevel: boolean, isLast: boolean): string {
+  if (isLevel) return `${styles.bar} ${styles.barLevel}`;
+  return isLast ? `${styles.bar} ${styles.barStrong}` : styles.bar;
+}
+
+/** 관심종목 행의 전환율 자리 — 비율 대신 수준(일평균·최대) 표기. */
+function levelNote(funnel: FunnelSummary): string {
+  const avg = funnel.stages.find((s) => s.unit === "daily_avg");
+  const avgText = avg ? `일평균 ${fmtCount(avg.value)}` : "";
+  return funnel.watchlistMaxSize === null
+    ? avgText
+    : `${avgText} · 최대 ${fmtCount(funnel.watchlistMaxSize)}`;
+}
+
 export function DiagnosticsView({ rows }: { rows: Record<string, unknown>[] }) {
   const summary = useMemo(
     () => parseDiagnostics(rows.length > 0 ? rows[0].diagnostics : null),
@@ -61,44 +76,62 @@ export function DiagnosticsView({ rows }: { rows: Record<string, unknown>[] }) {
 }
 
 function FunnelBlock({ funnel }: { funnel: FunnelSummary }) {
-  const max = Math.max(...funnel.stages.map((s) => s.value), 0);
+  // 막대 길이는 **단위가 같은 단계끼리만** 비교된다. 일평균(관심종목)을
+  // 같은 축에 놓으면 1030 옆에서 21.9가 2%로 뭉개져 "0에 가깝다"고 오독된다.
+  const chainMax = Math.max(
+    ...funnel.stages.filter((s) => s.unit !== "daily_avg").map((s) => s.value),
+    0,
+  );
+  const levelMax = Math.max(
+    funnel.watchlistMaxSize ?? 0,
+    ...funnel.stages.filter((s) => s.unit === "daily_avg").map((s) => s.value),
+    0,
+  );
   return (
     <details className={styles.block} open>
       <summary className={styles.blockHeader}>
         발굴 → 진입 퍼널
-        {funnel.watchlistMaxSize !== null && (
-          <span className={styles.headerNote}>
-            관심종목 최대 {fmtCount(funnel.watchlistMaxSize)}종목
-          </span>
-        )}
+        <span className={styles.headerNote}>
+          전환율은 기간 합 단계끼리만
+        </span>
       </summary>
       <div className={styles.blockBody}>
         <div className={styles.funnel}>
-          {funnel.stages.map((stage, i) => (
-            <div key={stage.key} className={styles.funnelRow}>
-              <span className={styles.funnelLabel}>{stage.label}</span>
-              <div className={styles.track}>
-                <div
-                  className={
-                    i === funnel.stages.length - 1
-                      ? `${styles.bar} ${styles.barStrong}`
-                      : styles.bar
-                  }
-                  style={{ width: barWidth(stage.value, max) }}
-                />
+          {funnel.stages.map((stage, i) => {
+            const isLevel = stage.unit === "daily_avg";
+            return (
+              <div key={stage.key} className={styles.funnelRow}>
+                <span className={styles.funnelLabel}>
+                  {stage.label}
+                  {isLevel && <span className={styles.unitTag}> 일평균</span>}
+                </span>
+                <div className={styles.track}>
+                  <div
+                    className={barClass(isLevel, i === funnel.stages.length - 1)}
+                    style={{
+                      width: barWidth(stage.value, isLevel ? levelMax : chainMax),
+                    }}
+                  />
+                </div>
+                <span className={styles.funnelValue}>
+                  {fmtCount(stage.value)}
+                </span>
+                <span className={styles.conversion}>
+                  {isLevel
+                    ? levelNote(funnel)
+                    : stage.conversion !== null
+                      ? `${stage.conversionFrom} 대비 ${fmtPct(stage.conversion, false)}`
+                      : ""}
+                </span>
               </div>
-              <span className={styles.funnelValue}>{fmtCount(stage.value)}</span>
-              <span className={styles.conversion}>
-                {stage.conversion === null
-                  ? ""
-                  : `→ ${fmtPct(stage.conversion, false)}`}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
         <p className={styles.note}>
-          전환율은 직전 단계 대비. 발굴·타점 통과는 기간 합(연인원), 관심종목은
-          일평균이라 단계별 단위가 다르다.
+          전환율은 <strong>단위가 같은 단계끼리만</strong> 낸다 — 발굴·타점
+          통과는 기간 합(연인원), 진입은 체결 건수라 이어지지만, 관심종목은
+          그날그날의 보유 후보 <strong>수준(일평균)</strong>이라 전환율도 막대
+          길이도 다른 단계와 나란히 비교하지 않는다.
         </p>
         {funnel.slotBlockedDays !== null && funnel.slotBlockedDays > 0 && (
           <p className={styles.warn}>

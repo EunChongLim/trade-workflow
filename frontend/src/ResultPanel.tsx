@@ -10,6 +10,7 @@ import {
   triggerJsonDownload,
 } from "./download-result";
 import styles from "./ResultPanel.module.css";
+import { SortableTh } from "./SortableTh";
 import { useTableSort } from "./table-sort";
 import type { PipelineResult } from "./types";
 
@@ -175,7 +176,7 @@ function ResultBody({ rows }: { rows: Record<string, unknown>[] }) {
 
 function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
   // 훅은 조기 반환보다 위 — 0건 안내는 그 아래에서.
-  const { rows: sortedRows, headerProps, indicator } = useTableSort(rows);
+  const sort = useTableSort(rows);
   if (rows.length === 0) {
     return (
       <p className={styles.message}>
@@ -195,15 +196,14 @@ function ResultTable({ rows }: { rows: Record<string, unknown>[] }) {
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c} className={styles.sortable} {...headerProps(c)}>
+              <SortableTh key={c} sort={sort} column={c}>
                 {c}
-                <span className={styles.sortArrow}>{indicator(c)}</span>
-              </th>
+              </SortableTh>
             ))}
           </tr>
         </thead>
         <tbody>
-          {sortedRows.map((row, i) => (
+          {sort.rows.map((row, i) => (
             <tr key={i}>
               {columns.map((c) => (
                 <td key={c}>{formatCell(row[c])}</td>

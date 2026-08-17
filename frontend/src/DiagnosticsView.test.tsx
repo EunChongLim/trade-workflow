@@ -34,8 +34,35 @@ describe("DiagnosticsView", () => {
     expect(screen.getByText("손익비")).toBeInTheDocument();
     expect(screen.getByText("분기별")).toBeInTheDocument();
     expect(screen.getByText(/손절:익절 66:70/)).toBeInTheDocument();
-    expect(screen.getByText("→ 37.00%")).toBeInTheDocument(); // 148/400
     expect(screen.getByText(/슬롯 부족으로 진입 못한 날 7일/)).toBeInTheDocument();
+  });
+
+  it("실데이터 회귀 — 단위가 다른 단계는 전환율 대신 수준(일평균·최대) 표기", () => {
+    // backend/.cache/run_history.jsonl의 실제 funnel. 옛 구현은 여기서
+    // 타점 단계에 "315.43%"를 찍어 "깔때기가 불어난다"고 오독하게 만들었다.
+    render(
+      <DiagnosticsView
+        rows={[
+          {
+            diagnostics: {
+              funnel: {
+                discover_passes_total: 1030,
+                watchlist_avg_size: 21.875,
+                watchlist_max_size: 45,
+                timing_passes_total: 69,
+                entry_count: 37,
+              },
+            },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("발굴 통과 대비 6.70%")).toBeInTheDocument();
+    expect(screen.getByText("타점 통과 대비 53.62%")).toBeInTheDocument();
+    expect(screen.getByText("일평균 21.9 · 최대 45")).toBeInTheDocument();
+    expect(screen.queryByText(/315/)).toBeNull();
+    // 관심종목 대비 비율은 어떤 형태로도 화면에 없어야 한다.
+    expect(screen.queryByText(/관심종목 대비/)).toBeNull();
   });
 
   it("없는 블록은 조용히 생략한다 (funnel 없는 런)", () => {

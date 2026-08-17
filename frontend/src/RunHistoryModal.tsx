@@ -24,8 +24,9 @@ import { downloadCsv, timestampSlug, toCsv } from "./csv";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
 import { flattenPartialTrades, tradeTableColumns } from "./run-detail";
 import styles from "./RunHistoryModal.module.css";
+import { SortableTh } from "./SortableTh";
 import { useTableSort } from "./table-sort";
-import { CountsTable, SortableTh, TradesTable } from "./TradeMonitorModal";
+import { CountsTable, TradesTable } from "./TradeMonitorModal";
 import type {
   DailyNodeCountsEntry,
   NodeMeta,
@@ -441,6 +442,11 @@ function HistoricalTradesTable({
   const columns = useMemo(() => tradeTableColumns(trades), [trades]);
   // 훅은 조기 반환보다 위. CSV는 원본(시간) 순서를 유지한다.
   const sort = useTableSort(trades);
+  // "#"는 **원래(체결) 순서** 번호 — 정렬해도 "거래 #3"의 정체가 안 바뀐다.
+  const seqOf = useMemo(
+    () => new Map(trades.map((t, i) => [t, i + 1])),
+    [trades],
+  );
   if (trades.length === 0) {
     return (
       <p className={styles.empty}>이 런에는 체결된 거래가 없습니다.</p>
@@ -470,7 +476,7 @@ function HistoricalTradesTable({
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>#</th>
+              <th title="체결 순서 번호 — 정렬해도 그대로">#</th>
               {columns.map((c) => (
                 <SortableTh key={c} sort={sort} column={c}>
                   {c}
@@ -481,7 +487,7 @@ function HistoricalTradesTable({
           <tbody>
             {sort.rows.map((t, i) => (
               <tr key={i}>
-                <td>{i + 1}</td>
+                <td>{seqOf.get(t) ?? i + 1}</td>
                 {columns.map((c) => (
                   <td key={c}>
                     {typeof t[c] === "number"

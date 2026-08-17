@@ -86,23 +86,6 @@
   top: 0;
 }
 
-/* 정렬 가능한 헤더 (table-sort.ts) — 색 값은 위 규칙들과 같은 팔레트. */
-.sortable {
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
-}
-
-.sortable:hover {
-  background: #eeeef0;
-}
-
-.sortArrow {
-  margin-left: 3px;
-  font-size: 9px;
-  color: #1976d2;
-}
-
 .table td {
   padding: 4px 6px;
   border-bottom: 1px solid #f0f0f2;
