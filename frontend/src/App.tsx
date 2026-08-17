@@ -1568,8 +1568,8 @@ export default function App() {
         ) : (
           <>
             <div className={styles.sidebarSection}>
-              <h2 className={`${styles.sidebarHeading} ${styles.panelHeader}`}>
-                파라미터
+              <div className={`${styles.sidebarHeading} ${styles.panelHeader}`}>
+                <h2 className={styles.sidebarHeadingText}>파라미터</h2>
                 <button
                   type="button"
                   className={styles.collapseButton}
@@ -1579,7 +1579,7 @@ export default function App() {
                 >
                   »
                 </button>
-              </h2>
+              </div>
               <ParameterPanel
                 library={library}
                 selectedNodeId={selectedId}

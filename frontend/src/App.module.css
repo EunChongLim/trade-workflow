@@ -80,29 +80,6 @@
   color: #1a1a1a;
 }
 
-/* 접힌 패널 — 12px 스트립만 남고 펼치기 버튼이 전체를 차지 */
-.collapsedPanel {
-  padding: 0;
-  overflow: hidden;
-}
-
-.expandStrip {
-  width: 100%;
-  height: 100%;
-  background: transparent;
-  border: none;
-  padding: 0;
-  font-size: 10px;
-  line-height: 1;
-  color: #8e8e93;
-  cursor: pointer;
-}
-
-.expandStrip:hover {
-  background: #f0f0f2;
-  color: #1a1a1a;
-}
-
 .header {
   grid-area: header;
   display: flex;
@@ -268,6 +245,14 @@
   color: #6e6e73;
   border-bottom: 1px solid #f0f0f2;
   z-index: 1;
+}
+
+/* 헤더 행 안의 제목 — 스타일은 .sidebarHeading이 가지고 h2는 상속만 한다. */
+.sidebarHeadingText {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
 }
 
 .sectionTitle {
@@ -436,4 +421,27 @@
 
 .aiBadgeRefresh:hover {
   color: #5b21b6;
+}
+
+/* 접힌 패널 — 12px 스트립만 남고 펼치기 버튼이 전체를 차지 */
+.collapsedPanel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.expandStrip {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 10px;
+  line-height: 1;
+  color: #8e8e93;
+  cursor: pointer;
+}
+
+.expandStrip:hover {
+  background: #f0f0f2;
+  color: #1a1a1a;
 }
