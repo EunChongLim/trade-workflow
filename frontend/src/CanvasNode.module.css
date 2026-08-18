@@ -178,6 +178,42 @@
   line-height: 1;
 }
 
+/* 실주문 노드 — 이 노드가 실행되면 증권사에 진짜 주문이 나간다 (감사 마찰 #3).
+   `백테스트`와 픽셀 단위로 같던 자리라, 캔버스에서 **먼저** 갈린다.
+   카테고리·상태 규칙보다 뒤에 와서 테두리를 덮는다. 다만 실행 중 상태
+   (running/error)는 진행 상황을 읽는 신호라 그쪽이 다시 이기도록 아래에
+   status 조합 규칙을 둔다. */
+.node.orderPlacing {
+  border-color: var(--negative);
+  background: var(--danger-tint);
+  box-shadow: 0 0 0 3px var(--negative-glow);
+}
+
+.node.orderPlacing .label {
+  color: var(--danger-fg-strong);
+}
+
+.node.orderPlacing.status-running {
+  border-color: var(--warning-highlight);
+}
+.node.orderPlacing.status-error {
+  border-color: var(--negative);
+}
+
+/* 노드 안 머리띠 — 이모지 하나가 아니라 글자로 말한다 (아이콘만으로는
+   "무엇이 위험한지"를 못 읽는다는 것이 감사의 지적이다). */
+.orderBanner {
+  margin: -4px -8px 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--negative);
+  color: var(--accent-fg);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
 /* 편집 중 구조 검증 경고 — 조용한 노랑 (실행 실패 빨강 ✗와 구분, 무카메라) */
 .warnBadge {
   position: absolute;

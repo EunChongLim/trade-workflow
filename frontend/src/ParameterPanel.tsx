@@ -2,6 +2,7 @@ import { useMemo, useState, type ChangeEvent, type ReactNode } from "react";
 
 import styles from "./ParameterPanel.module.css";
 import type { CanvasNodeData } from "./CanvasNode";
+import { accountLabel, isOrderPlacingTrade } from "./live-order";
 import {
   classifyField,
   formatKoreanUnit,
@@ -65,6 +66,14 @@ export function ParameterPanel({
     selectedData.type === "trade" && fieldKey === "mode"
       ? ownerOnlyModeReason(option, isOwner)
       : null;
+  // 실주문 모드 — 패널도 함께 갈린다 (감사 마찰 #3). 우회 중이면 실행되지
+  // 않으므로 경고를 띄우지 않는다: 우회 배너가 이미 그 사실을 말한다.
+  const orderPlacing = isOrderPlacingTrade(
+    selectedData.type,
+    selectedData.params,
+    bypassed,
+  );
+  const orderMode = String(selectedData.params["mode"] ?? "");
 
   return (
     <div className={styles.panel}>
@@ -101,6 +110,16 @@ export function ParameterPanel({
         </div>
         {meta.description && (
           <p className={styles.nodeDescription}>{meta.description}</p>
+        )}
+        {orderPlacing && (
+          <div className={styles.orderBanner} role="note">
+            <strong>⚠ 실주문 모드 — 시뮬레이션이 아닙니다</strong>
+            <span>
+              이 노드를 실행하면 <code>{orderMode}</code>로{" "}
+              {accountLabel(orderMode)}에 매수·매도 주문이 전송됩니다. 규칙만
+              확인하려면 <code>mode</code>를 <code>백테스트</code>로 바꾸세요.
+            </span>
+          </div>
         )}
         {bypassed && (
           <div className={styles.bypassBanner}>

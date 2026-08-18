@@ -1,7 +1,7 @@
 /** 실행 이력 · 모니터 통합 모달 (.scratch/history-monitor-merge/issues/02).
  *
- *  - 목록: 라이브 모니터(진행 중/마지막 스트림) 고정 카드 + 캔버스 키 이력
- *  - 라이브: 거래/노드 카운트 스트림 (기존 Trade Monitor — 상태 영속 무변경)
+ *  - 목록: 캔버스 실행 스트림(진행 중/마지막) 고정 카드 + 캔버스 키 이력
+ *  - 실행 스트림: 거래/노드 카운트 (기존 Trade Monitor — 상태 영속 무변경)
  *  - 과거 런: 메트릭 / 거래(전량) / 노드 카운트 / 플로우(스펙 스냅샷) 탭
  *  - 비교: 목록에서 **정확히 2개**를 고르면 A/B 비교 화면
  *    (.scratch/product-benchmark/issues/08 — 이 저장소의 모든 결론이 두 런의
@@ -53,7 +53,14 @@ export interface RunHistoryModalProps {
   onClose: () => void;
   /** 이 모달이 보여주는 캔버스 키 (캔버스 스코프화 투명화 규약). */
   workspaceKey: string;
-  /** 라이브 모니터 데이터 — 기존 Trade Monitor 상태 (App 소유, 영속 무변경). */
+  /** 캔버스 실행 스트림 데이터 — 기존 Trade Monitor 상태 (App 소유, 영속 무변경).
+   *
+   *  **이름을 고친 이유** (UI/UX 감사 마찰 #9): 이 데이터는 `📡 라이브
+   *  모니터`라는 이름을 달고 있었지만 실제로는 **이 브라우저에서 캔버스
+   *  [실행]으로 돌린 파이프라인의 거래 스트림**이다. `/ws/pipeline` 실행
+   *  경로에만 progress sink가 붙기 때문에, 무인 EOD 스케줄러가 낸 실주문은
+   *  여기 **영원히 뜨지 않는다**. 자동매매 운영자가 "어제 봇이 뭘 했나"를
+   *  찾아 들어와 백테스트 시뮬 체결을 실거래로 읽을 자리였다. */
   running: boolean;
   lastRunAt: string | null;
   partialTrades: Record<string, TradeRow[]>;
@@ -241,10 +248,10 @@ export function RunHistoryModal({
               </button>
               <span className={running ? styles.liveBadge : styles.pastBadge}>
                 {running
-                  ? "🔴 실행 중 — 라이브 스트림"
+                  ? "🔴 실행 중 — 캔버스 실행 스트림"
                   : lastRunAt
-                    ? `마지막 라이브 스트림 · ${fmtAt(lastRunAt)}`
-                    : "라이브 기록 없음"}
+                    ? `마지막 캔버스 실행 · ${fmtAt(lastRunAt)}`
+                    : "캔버스 실행 기록 없음"}
               </span>
               <div className={styles.tabs}>
                 <TabButton
@@ -261,6 +268,13 @@ export function RunHistoryModal({
                 </TabButton>
               </div>
             </div>
+            <p className={styles.streamNote}>
+              여기 쌓이는 것은 <strong>이 캔버스에서 [실행]으로 돌린
+              파이프라인</strong>의 거래입니다 — Trade 노드가{" "}
+              <code>백테스트</code>면 시뮬레이션 체결입니다.{" "}
+              <strong>자동매매(무인 EOD)가 낸 실주문은 여기에 뜨지 않습니다</strong>{" "}
+              — 실주문 원장은 헤더의 <code>📡 자동매매</code>에 있습니다.
+            </p>
             {liveTab === "trades" ? (
               <TradesTable flattened={liveFlattened} />
             ) : (
@@ -386,13 +400,19 @@ export function RunHistoryModal({
               onClick={() => setLiveView(true)}
             >
               <span className={styles.liveCardLabel}>
-                {running ? "🔴 실행 중 — 라이브 모니터" : "📡 라이브 모니터"}
+                {running
+                  ? "🔴 실행 중 — 캔버스 실행 스트림"
+                  : "▶ 캔버스 실행 스트림"}
               </span>
               <span className={styles.liveCardMeta}>
                 거래 {liveFlattened.length}건
                 {lastRunAt && !running
-                  ? ` · 마지막 스트림 ${fmtAt(lastRunAt)}`
+                  ? ` · 마지막 실행 ${fmtAt(lastRunAt)}`
                   : ""}
+                {" · "}
+                <span className={styles.liveCardCaveat}>
+                  자동매매 실주문 아님
+                </span>
               </span>
             </button>
             {items.length === 0 ? (

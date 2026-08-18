@@ -162,6 +162,86 @@
   background: var(--negative-hover);
 }
 
+/* 실주문 실행 버튼 — 시뮬 실행과 같은 파란 버튼이던 자리 (감사 마찰 #3). */
+.orderRunButton {
+  background: var(--negative);
+  box-shadow: 0 0 0 3px var(--negative-glow);
+}
+
+.orderRunButton:hover:not(:disabled) {
+  background: var(--negative-hover);
+}
+
+.orderRunButton:disabled {
+  background: var(--disabled-bg);
+}
+
+/* ── 자동매매 진입점 + 상태 배지 (감사 마찰 #6 · #10 · #19) ────────────── */
+.autotradeButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.autotradeLabel {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.autotradeBadge {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+
+/* 스케줄 한 줄 — 다음 EOD 실행 시각 / 스케줄러 정지 경고. */
+.scheduleHint {
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 상태 색 — 버튼과 한 줄 힌트가 같은 토큰을 쓴다.
+   네 상태를 서로 다른 색으로: 장애를 "비활성"처럼 보이게 하지 않는다. */
+.tone-active {
+  color: var(--positive-fg);
+  border-color: var(--positive);
+}
+
+.tone-stopped {
+  color: var(--danger-fg);
+  border-color: var(--danger-border-strong);
+  background: var(--danger-tint);
+}
+
+.tone-unreachable {
+  color: var(--warning-fg-bright);
+  border-color: var(--warning-border-strong);
+  background: var(--warning-tint);
+}
+
+.tone-idle {
+  color: var(--text-muted);
+}
+
+/* hover가 상태 색을 지우지 않게 — `.settingsButton:hover`가 더 구체적이라
+   그대로 두면 "중지"(빨강)가 마우스만 올려도 평범한 회색으로 바뀐다. */
+.autotradeButton.tone-active:hover:not(:disabled) {
+  color: var(--positive-fg);
+}
+.autotradeButton.tone-stopped:hover:not(:disabled) {
+  color: var(--danger-fg);
+  background: var(--danger-tint-hover);
+}
+.autotradeButton.tone-unreachable:hover:not(:disabled) {
+  color: var(--warning-fg-bright);
+  background: var(--warning-tint);
+}
+
 .refTime {
   display: inline-flex;
   align-items: center;

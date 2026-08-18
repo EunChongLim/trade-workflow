@@ -22,11 +22,18 @@ import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
 import {
+  getAutotradeStatus,
   getCacheCoverage,
   getNodes,
   runPipelineStream,
   type PipelineRunHandle,
 } from "./api";
+import { deriveAutotradeBadge } from "./autotrade-health";
+import {
+  collectOrderPlacingNodes,
+  orderPlacingRunConfirm,
+  runButtonLabel,
+} from "./live-order";
 import {
   EMPTY_HISTORY,
   advanceHistory,
@@ -74,6 +81,7 @@ import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import { scopedKey } from "./user-scope";
 import type {
+  AutotradeStatus,
   DailyNodeCountsEntry,
   NodeMeta,
   NodeRunStatus,
@@ -473,13 +481,24 @@ export default function App() {
     canvasRef.current?.focusNode(nodeId);
   }, []);
 
+  // 이번 캔버스에서 **실제 주문을 내는** Trade 노드들 (감사 마찰 #3).
+  // 헤더 실행 버튼의 색·문구와 실행 직전 확인 대화상자가 이 하나를 공유한다
+  // — 캔버스 노드·파라미터 패널도 같은 판정 함수(live-order.ts)를 쓴다.
+  const orderPlacingNodes = useMemo(
+    () => collectOrderPlacingNodes(nodes),
+    [nodes],
+  );
+  const orderPlacingRun = orderPlacingNodes.length > 0;
+
   // 수동 '정렬' — 로드 시 grid 배치를 현재 캔버스에 재적용 (자동 아님, 명시 버튼).
-  // computePositions는 엣지 교차 최소화가 없는 단순 grid라 손배치를 덮을 수
-  // 있어 confirm 1회로 가드 (.scratch/streamsets-ux/issues/02).
+  //
+  // confirm을 뗐다 (UI/UX 감사 마찰 #4). 위험 위계가 뒤집혀 있었다: **화면
+  // 배치만 바뀌는** 정렬에는 확인 대화상자가 있고, 증권사에 주문을 내보내는
+  // 실행에는 없었다. 정렬은 좌표 변경이라 `structureSignature`가 잡고
+  // Ctrl+Z로 그대로 되돌아간다 — 이미 있는 undo가 확인 대화상자보다 낫다.
+  // 마찰은 되돌릴 수 없는 것에만 붙인다.
   const onAutoArrange = useCallback(() => {
     if (nodes.length === 0) return;
-    if (!window.confirm("노드를 자동 정렬합니다. 현재 배치는 사라집니다. 계속할까요?"))
-      return;
     const positions = computeCanvasPositions(nodes, edges);
     setNodes((nds) =>
       nds.map((n) => {
@@ -512,6 +531,13 @@ export default function App() {
 
     const spec = buildPipelineSpec(nodes, edges);
     if (referenceTime) spec.reference_time = referenceTime;
+
+    // 실주문 실행 확인 (감사 마찰 #3) — **네트워크 왕복 앞**에 둔다.
+    // 어느 계좌에 몇 종목까지 주문이 나가는지 적고, 취소하면 아무 상태도
+    // 바뀌지 않는다. `백테스트`는 이 분기를 타지 않는다 — 분석 평면의
+    // 실행 속도는 그대로다.
+    const confirmText = orderPlacingRunConfirm(orderPlacingNodes);
+    if (confirmText !== null && !window.confirm(confirmText)) return;
 
     // 미캐시 사전 점검 (스펙 §5) — 점검 실패는 무시하고 진행(보조 기능).
     // confirm 취소 시 어떤 상태 변경도 없어야 한다 (setRunning 앞에서 return).
@@ -644,7 +670,16 @@ export default function App() {
       }
     });
     runHandleRef.current = handle;
-  }, [nodes, edges, library, focusAndSelect, referenceTime, wsKey, owner]);
+  }, [
+    nodes,
+    edges,
+    library,
+    focusAndSelect,
+    referenceTime,
+    wsKey,
+    owner,
+    orderPlacingNodes,
+  ]);
 
   // 자동매매 활성화용 — 구조검증(validate.ts 재사용, Run과 동일)
   // 통과 시 캔버스 스펙. autotrade 정책(Trade 실테스트)은 백엔드 422.
@@ -708,6 +743,76 @@ export default function App() {
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
+
+  // ── 자동매매 생존·상태 (감사 마찰 #10 · #6) ──────────────────────────────
+  //
+  // 헤더가 **스스로 말하게** 한다. 이전에는 라벨 없는 `📡` 하나가 정적으로
+  // 놓여 있어서, 자동매매가 돌고 있는지 알려면 모달을 열어야 했다.
+  //
+  // 폴링 대상은 `/autotrade/status` 하나뿐이다 — SettingsStore 2키 + 로컬
+  // 원장만 읽고 **KIS를 부르지 않는다**(모달이 열자마자 쏘던 잔고조회와
+  // 다른 성격). 조회가 닿지 않는 것 자체가 신호다: 스케줄러는 백엔드
+  // 프로세스 안에 살기 때문에, 응답이 없으면 자동매매도 멈춰 있다.
+  const [autotradeStatus, setAutotradeStatus] = useState<AutotradeStatus | null>(
+    null,
+  );
+  const [autotradeReachable, setAutotradeReachable] = useState(true);
+  const [autotradeCheckedAt, setAutotradeCheckedAt] = useState<Date | null>(null);
+  // 첫 응답 전에는 아무것도 단정하지 않는다 — "확인 전"을 "연결 끊김"으로
+  // 잘못 찍는 것이 바로 감사가 최고 심각도로 꼽은 실패의 축소판이다.
+  const [autotradeProbed, setAutotradeProbed] = useState(false);
+  // 배지 문구의 "다음 실행"이 시각과 함께 굴러가도록 폴링마다 갱신.
+  const [healthNow, setHealthNow] = useState(() => new Date());
+
+  useEffect(() => {
+    if (!owner) return;
+    let cancelled = false;
+    const poll = () => {
+      setHealthNow(new Date());
+      getAutotradeStatus()
+        .then((s) => {
+          if (cancelled) return;
+          setAutotradeStatus(s);
+          setAutotradeReachable(true);
+          setAutotradeCheckedAt(new Date());
+          setAutotradeProbed(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setAutotradeReachable(false);
+          setAutotradeProbed(true);
+        });
+    };
+    poll();
+    // 60초 — "지금 살아 있나"를 묻는 주기로 충분하고, 조회가 가벼워 부담이
+    // 없다. 모달 개폐(`autotradeOpen`)도 트리거라 활성화 직후 즉시 반영된다.
+    const timer = window.setInterval(poll, 60_000);
+    window.addEventListener("focus", poll);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", poll);
+    };
+  }, [owner, autotradeOpen]);
+
+  const autotradeBadge = useMemo(
+    () =>
+      autotradeProbed
+        ? deriveAutotradeBadge({
+            status: autotradeStatus,
+            reachable: autotradeReachable,
+            checkedAt: autotradeCheckedAt,
+            now: healthNow,
+          })
+        : null,
+    [
+      autotradeProbed,
+      autotradeStatus,
+      autotradeReachable,
+      autotradeCheckedAt,
+      healthNow,
+    ],
+  );
 
   // ── 패널 접기 / 리사이즈 (이슈 02 F항) ──────────────────────────────────
   const [panelLayout, setPanelLayout] = useState<PanelLayout>(loadPanelLayout);
@@ -1458,16 +1563,43 @@ export default function App() {
           >
             🤖 AI
           </button>
+          {/* 자동매매 진입점 — 라벨 + 상태 배지 (감사 마찰 #6 · #19).
+              이모지 하나로는 무엇인지도, 돌고 있는지도 읽을 수 없었다. */}
           {owner && (
-            <button
-              type="button"
-              className={styles.settingsButton}
-              onClick={() => setAutotradeOpen(true)}
-              title="자동매매"
-              aria-label="자동매매"
-            >
-              📡
-            </button>
+            <>
+              <button
+                type="button"
+                className={`${styles.settingsButton} ${styles.autotradeButton}${
+                  autotradeBadge
+                    ? ` ${styles[`tone-${autotradeBadge.tone}`]}`
+                    : ""
+                }`}
+                onClick={() => setAutotradeOpen(true)}
+                title={
+                  autotradeBadge?.title ??
+                  "자동매매 — 활성 스펙 · 주문 원장 · 모의 잔고"
+                }
+                aria-label="자동매매"
+              >
+                <span aria-hidden="true">📡</span>
+                <span className={styles.autotradeLabel}>자동매매</span>
+                {autotradeBadge && (
+                  <span className={styles.autotradeBadge}>
+                    {autotradeBadge.text}
+                  </span>
+                )}
+              </button>
+              {autotradeBadge?.hint && (
+                <span
+                  className={`${styles.scheduleHint} ${
+                    styles[`tone-${autotradeBadge.tone}`]
+                  }`}
+                  title={autotradeBadge.title}
+                >
+                  {autotradeBadge.hint}
+                </span>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -1548,12 +1680,21 @@ export default function App() {
               중지
             </button>
           ) : (
+            // 실주문 실행은 버튼부터 다르다 (감사 마찰 #3) — 같은 파란 버튼이
+            // 시뮬과 실주문 양쪽을 눌러 왔다.
             <button
-              className={styles.runButton}
+              className={`${styles.runButton}${
+                orderPlacingRun ? ` ${styles.orderRunButton}` : ""
+              }`}
               onClick={onRun}
               disabled={!canRun}
+              title={
+                orderPlacingRun
+                  ? "이 캔버스에는 실주문 Trade 노드가 있습니다 — 실행하면 증권사에 실제 주문이 전송됩니다"
+                  : "파이프라인 실행 (시뮬레이션)"
+              }
             >
-              실행
+              {runButtonLabel(orderPlacingRun)}
             </button>
           )}
         </div>

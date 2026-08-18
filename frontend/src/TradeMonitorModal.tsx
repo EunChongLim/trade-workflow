@@ -1,8 +1,13 @@
-/** 거래·노드 카운트 표 — 라이브 스트림과 과거 런 재열람이 공유하는 표 컴포넌트.
+/** 거래·노드 카운트 표 — 캔버스 실행 스트림과 과거 런 재열람이 공유하는 표.
  *
  *  구 TradeMonitorModal(모달 껍데기)은 통합 이력 모달(RunHistoryModal)로
  *  흡수됨 (.scratch/history-monitor-merge/issues/02). 이 파일은 표 렌더링만
- *  담당하고, 라이브 상태 영속(trade-monitor-state.ts)은 무변경.
+ *  담당하고, 스트림 상태 영속(trade-monitor-state.ts)은 무변경.
+ *
+ *  용어 주의 (UI/UX 감사 마찰 #9): 이 표가 그리는 "거래"는 **캔버스에서
+ *  [실행]으로 돌린 파이프라인**의 산출이다. 무인 EOD 스케줄러 실행은
+ *  progress sink가 없어 여기 한 줄도 남기지 않는다 — 그래서 "라이브"라는
+ *  이름을 뗐다.
  */
 
 import { useMemo } from "react";
@@ -34,8 +39,9 @@ export function TradesTable({
   if (flattened.length === 0) {
     return (
       <p className={styles.empty}>
-        진행 중 거래가 아직 없습니다. Trade 노드 실행이 시작되면 이곳에 체결된
-        진입/청산이 점진적으로 표시됩니다.
+        이 캔버스의 실행 거래가 아직 없습니다. [실행]으로 파이프라인을 돌리면
+        Trade 노드의 진입/청산이 점진적으로 쌓입니다 —{" "}
+        <strong>자동매매(무인 EOD) 실주문은 여기 표시되지 않습니다.</strong>
       </p>
     );
   }
@@ -133,8 +139,8 @@ export function CountsTable({
   if (entries.length === 0) {
     return (
       <p className={styles.empty}>
-        노드 카운트 기록이 없습니다. (라이브: Trade 노드 실행 시작 후 표시 /
-        과거 런: 기능 추가 이전 런에는 기록이 없습니다)
+        노드 카운트 기록이 없습니다. (캔버스 실행: Trade 노드 실행 시작 후 표시
+        / 과거 런: 기능 추가 이전 런에는 기록이 없습니다)
       </p>
     );
   }

@@ -162,6 +162,28 @@
   color: var(--text-muted);
   font-size: 12px;
 }
+/* "이건 자동매매 실주문이 아니다" — 카드 자체가 말한다 (감사 마찰 #9).
+   실주문을 찾는 사람이 가짜를 진짜로 읽던 자리. */
+.liveCardCaveat {
+  color: var(--warning-fg-bright);
+  font-weight: 600;
+}
+/* 실행 스트림 상단 고지 — 무엇을 보고 있는지 표 위에서 못 박는다. */
+.streamNote {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--warning-border);
+  border-left: 3px solid var(--warning);
+  border-radius: 4px;
+  background: var(--warning-tint);
+  color: var(--warning-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.streamNote code {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+}
 .tabs {
   display: flex;
   gap: 4px;

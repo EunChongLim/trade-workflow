@@ -1,6 +1,7 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 
 import styles from "./CanvasNode.module.css";
+import { isOrderPlacingTrade } from "./live-order";
 import type { NodeCategory, NodeRunStatus } from "./types";
 
 export interface CanvasNodeData extends Record<string, unknown> {
@@ -24,16 +25,31 @@ export function CanvasNode({ data, selected }: NodeProps) {
   const showSource = d.category !== "output" && d.category !== "meta";
   const status = d.status;
   const bypassed = d.disabled === true;
+  // 이 노드가 실행되면 **실제 주문**이 나간다 (감사 마찰 #3).
+  // 시뮬과 픽셀 단위로 같던 자리 — 캔버스에서 먼저 갈린다.
+  const orderPlacing = isOrderPlacingTrade(d.type, d.params, bypassed);
+  const orderTitle = orderPlacing
+    ? `실주문 노드 — 실행하면 ${d.params?.["mode"]} 모드로 증권사에 실제 주문이 전송됩니다`
+    : undefined;
 
   const statusClass = status ? styles[`status-${status}`] : "";
 
   return (
     <div
-      className={`${styles.node} ${styles[`category-${d.category}`]} ${statusClass} ${selected ? styles.selected : ""}${bypassed ? ` ${styles.bypassed}` : ""}`}
-      title={bypassed ? "우회 중 — 실행 시 입력을 그대로 통과시킵니다" : undefined}
+      className={`${styles.node} ${styles[`category-${d.category}`]} ${statusClass} ${selected ? styles.selected : ""}${bypassed ? ` ${styles.bypassed}` : ""}${orderPlacing ? ` ${styles.orderPlacing}` : ""}`}
+      title={
+        bypassed
+          ? "우회 중 — 실행 시 입력을 그대로 통과시킵니다"
+          : orderTitle
+      }
     >
       {showTarget && (
         <Handle type="target" position={Position.Left} className={styles.handle} />
+      )}
+      {orderPlacing && (
+        <div className={styles.orderBanner} aria-label="실주문 노드">
+          ⚠ 실주문 · {String(d.params?.["mode"] ?? "")}
+        </div>
       )}
       <div className={styles.label}>{d.label}</div>
       <div className={styles.type}>{d.type}</div>

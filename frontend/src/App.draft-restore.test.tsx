@@ -28,6 +28,16 @@ vi.mock("./api", () => ({
   getNodes: () => Promise.resolve([]),
   getCacheCoverage: () => Promise.resolve(null),
   runPipelineStream: () => ({ cancel: () => {} }),
+  // 헤더 자동매매 배지가 폴링한다 (감사 마찰 #6·#10). 거절로 두면 "연결 끊김"
+  // 배지가 뜨므로, 이 파일의 관심사와 무관하게 조용한 기본값을 준다.
+  getAutotradeStatus: () =>
+    Promise.resolve({
+      active: false,
+      stopped: false,
+      stopped_reason: null,
+      last_processed_trade_day: null,
+      has_active_spec: false,
+    }),
 }));
 
 vi.mock("./workspaces", () => ({

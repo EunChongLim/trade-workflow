@@ -28,6 +28,29 @@
   cursor: not-allowed;
 }
 
+/* 실주문 배너 — Trade `mode`가 실테스트·실운영일 때 (감사 마찰 #3).
+   우회 배너(점선·회색)와 달리 채운 빨강이다: 되돌릴 수 있는 편집 상태가
+   아니라 **돈이 나가는 실행**을 예고하는 자리라서. */
+.orderBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--danger-border-strong);
+  border-left: 3px solid var(--negative);
+  border-radius: 4px;
+  background: var(--danger-tint);
+  color: var(--danger-fg-deep);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.orderBanner code {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 10px;
+}
+
 .bypassBanner {
   display: flex;
   align-items: center;
