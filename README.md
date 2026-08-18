@@ -48,6 +48,32 @@ pnpm dev
 
 브라우저로 **http://localhost:5173** 접속.
 
+### Windows: `run.ps1` 한 방에 실행 / 재실행
+
+위 3단계를 대신 해 주는 실행 스크립트가 있습니다. **실행과 재실행이 같은 명령**입니다 —
+이미 떠 있는 서버가 있으면 먼저 정리하고 새로 띄웁니다.
+
+```powershell
+.\run.ps1
+```
+
+탐색기에서 **`run.cmd` 더블클릭**해도 됩니다.
+
+하는 일: 기존 :8000 / :5173 프로세스 정리(uvicorn 리로더·concurrently 같은 감싸는 부모까지)
+→ `uv` / `node>=20` / `pnpm` 확인 → `backend/.env` 없으면 `.env.example` 에서 생성 →
+의존성 미설치면 `pnpm install` · `uv sync` → 두 서버 기동 → 준비되면 브라우저 자동 오픈.
+
+| 옵션 | 설명 |
+|---|---|
+| `.\run.ps1` | 실행 (또는 재실행). `Ctrl+C` 로 종료 |
+| `.\run.ps1 -Stop` | 띄워둔 서버만 정리 |
+| `.\run.ps1 -Only backend` | 백엔드만 (`frontend` 도 가능) |
+| `.\run.ps1 -Install` | 의존성 강제 재설치 후 실행 |
+| `.\run.ps1 -NoBrowser` | 브라우저 자동 오픈 끄기 |
+| `.\run.ps1 -BackendPort 8001` | 포트 변경 (`-FrontendPort` 도 가능) |
+
+> macOS/Linux 에서는 `pnpm dev` 를 그대로 쓰세요.
+
 ## 개인 설정 (필수)
 
 이 도구의 모든 개인 설정은 **`backend/.env` 파일 하나**에 모입니다.
