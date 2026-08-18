@@ -3,6 +3,7 @@
  */
 
 import type { PipelineSpec } from "./types";
+import { checkAuthAfterFailedHandshake } from "./auth";
 
 const API_BASE = "/api";
 
@@ -160,7 +161,10 @@ export function subscribeWorkspaces(
     const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${scheme}//${window.location.host}/ws/workspaces?prefix=${prefix}`;
     ws = new WebSocket(url);
+    // 핸드셰이크가 성립했는지 — 성립 전 close는 인증 거부일 수 있다 (이슈 13).
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       attempt = 0; // 성공 — backoff 초기화
     };
     ws.onmessage = (e) => {
@@ -173,6 +177,8 @@ export function subscribeWorkspaces(
     };
     ws.onclose = () => {
       if (closed) return;
+      // onopen 없이 닫혔다 = 핸드셰이크 거부 → 인증 상태 재확인 (이슈 13).
+      if (!opened) checkAuthAfterFailedHandshake();
       const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
       attempt += 1;
       retryTimer = setTimeout(connect, delay);

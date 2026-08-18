@@ -20,7 +20,7 @@ import re
 import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
-from starlette.routing import Route, WebSocketRoute
+from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
 from swing_trader.accounts.gate import (
@@ -43,23 +43,40 @@ def _concrete(path: str) -> str:
     return _PARAM.sub("gate-probe", path)
 
 
+def _walk(routes, prefix: str = ""):
+    """라우트 트리를 재귀 순회한다 — ``Mount``(서브앱·StaticFiles) 안까지.
+
+    게이트는 미들웨어라 mount 아래도 이미 덮지만(라우팅 이전에 돌기 때문),
+    "전수"라는 이름값을 하려면 열거도 거기까지 가야 한다. 서브앱을 마운트해
+    데이터 경로를 늘리는 일은 실제로 일어난다.
+    """
+    for route in routes:
+        if isinstance(route, Mount):
+            child = getattr(route, "routes", None)
+            if child is None:
+                child = getattr(getattr(route, "app", None), "routes", []) or []
+            yield from _walk(child, prefix + route.path.rstrip("/"))
+            continue
+        yield prefix, route
+
+
 def _http_routes() -> list[tuple[str, str]]:
     """앱에 실제로 등록된 모든 (HTTP 메서드, 경로 템플릿)."""
     found: list[tuple[str, str]] = []
-    for route in app.routes:
+    for prefix, route in _walk(app.routes):
         if isinstance(route, (APIRoute, Route)):
             for method in sorted(route.methods or set()):
                 if method == "OPTIONS":
                     continue  # CORS preflight — 자격도 본문도 없다(게이트가 통과시킴)
-                found.append((method, route.path))
+                found.append((method, prefix + route.path))
     return sorted(set(found))
 
 
 def _ws_routes() -> list[str]:
     return sorted(
         {
-            route.path
-            for route in app.routes
+            prefix + route.path
+            for prefix, route in _walk(app.routes)
             if isinstance(route, (APIWebSocketRoute, WebSocketRoute))
         }
     )
@@ -118,6 +135,7 @@ def test_public_routes_are_exactly_the_four_documented_exceptions():
     assert PUBLIC_ROUTES == frozenset(
         {
             ("GET", "/health"),
+            ("HEAD", "/health"),  # Starlette이 GET에 자동 추가 — 헬스체크 도구 호환
             ("GET", "/auth/state"),
             ("POST", "/auth/bootstrap"),
             ("POST", "/auth/login"),
@@ -130,13 +148,19 @@ def test_public_routes_are_reachable_without_a_session(anonymous):
     for method, path in sorted(PUBLIC_ROUTES):
         res = client.request(method, path, json={})
         assert res.status_code != 401, f"{method} {path} → 401 (공개여야 함)"
+    # HEAD /health: 게이트는 통과시킨다(401 아님). 라우트가 GET 전용이라 라우팅이
+    # 405로 답하는 건 게이트 밖의 일 — 헬스체크 도구가 "인증 필요"로 오해하지
+    # 않는 것이 여기서 보장하려는 바다.
+    assert anonymous(TestClient(app)).head("/health").status_code == 405
 
 
 def test_whitelisted_paths_all_exist_as_real_routes():
     """오타난 화이트리스트 항목이 조용히 남아 있지 않게."""
     registered = set(_http_routes())
-    for entry in PUBLIC_ROUTES | OWNER_ONLY_ROUTES:
-        assert entry in registered, f"등록되지 않은 경로가 화이트리스트에 있다: {entry}"
+    for method, path in PUBLIC_ROUTES | OWNER_ONLY_ROUTES:
+        # HEAD는 GET 라우트의 짝이라 별도 등록이 없다 — GET으로 대조한다.
+        probe = ("GET", path) if method == "HEAD" else (method, path)
+        assert probe in registered, f"등록되지 않은 경로가 화이트리스트에 있다: {method} {path}"
     for method, prefix in OWNER_ONLY_PREFIXES:
         assert any(
             m == method and p.startswith(prefix) for m, p in registered
@@ -244,3 +268,101 @@ def test_loopback_origins_on_other_ports_are_allowed():
 
 def test_ws_method_marker_is_used_consistently():
     assert WS_METHOD not in {m for m, _ in _http_routes()}
+
+
+# ── root_path (서브패스 배포) 회귀 ──
+#
+# 보안 리뷰에서 실제로 샌 자리다. 게이트가 ``scope["path"]`` 원문으로 소유자 전용을
+# 대조하던 시절, 리버스 프록시 뒤 ``root_path="/app"``에서는 경로가 ``/app/auth/users``가
+# 되어 목록에 매칭되지 않았고 **멤버가 사용자 목록을 전량 읽었다**(200).
+# 인증은 fail-closed인데 인가만 fail-open이 되는 최악의 비대칭이라 여기서 못 박는다.
+
+ROOT_PATH = "/app"
+
+
+def _rooted(**kw) -> TestClient:
+    return TestClient(app, root_path=ROOT_PATH, **kw)
+
+
+def test_root_path_still_rejects_unauthenticated_requests(anonymous):
+    client = anonymous(_rooted())
+    for method, template in _http_routes():
+        if (method, template) in PUBLIC_ROUTES:
+            continue
+        res = client.request(method, ROOT_PATH + _concrete(template), json={})
+        assert res.status_code == 401, f"{method} {ROOT_PATH}{template} → {res.status_code}"
+
+
+def test_root_path_public_routes_stay_public(anonymous):
+    client = anonymous(_rooted())
+    assert client.get(ROOT_PATH + "/health").status_code == 200
+    assert client.get(ROOT_PATH + "/auth/state").status_code == 200
+
+
+def test_root_path_owner_only_is_not_fail_open_for_members(as_member):
+    """서브패스 아래에서도 멤버는 소유자 전용 경로에 못 들어간다."""
+    member = as_member(_rooted())
+    leaks: list[str] = []
+    for method, template in sorted(OWNER_ONLY_ROUTES):
+        res = member.request(method, ROOT_PATH + _concrete(template), json={})
+        if res.status_code != 403:
+            leaks.append(f"{method} {template} → {res.status_code}")
+    for method, prefix in OWNER_ONLY_PREFIXES:
+        res = member.request(method, ROOT_PATH + prefix + "testowner", json={})
+        if res.status_code != 403:
+            leaks.append(f"{method} {prefix}* → {res.status_code}")
+    assert leaks == [], "root_path 아래에서 소유자 전용이 뚫린다:\n" + "\n".join(leaks)
+
+
+def test_root_path_owner_still_gets_through():
+    owner = _rooted()
+    assert owner.get(ROOT_PATH + "/auth/users").status_code == 200
+    assert owner.get(ROOT_PATH + "/nodes").status_code == 200
+
+
+def test_user_listing_does_not_leak_to_members_under_root_path(as_member):
+    """리뷰가 실측한 정확한 유출 경로 — 사용자 목록 전량."""
+    member = as_member(_rooted())
+    res = member.get(ROOT_PATH + "/auth/users")
+    assert res.status_code == 403
+    assert "testmember" not in res.text
+
+
+# ── 인가의 2차 방어선 (라우터 의존성) ──
+
+
+def test_owner_only_is_enforced_by_the_router_not_only_by_the_path_list(as_member):
+    """게이트의 경로 목록을 비워도 라우터가 막는다 — 경로가 옮겨져도 따라온다.
+
+    ``require_owner``가 배선되지 않으면(= 게이트 목록이 유일한 방어면) 이 테스트가
+    200을 받고 깨진다.
+    """
+    import swing_trader.accounts.gate as gate
+
+    original_routes, original_prefixes = gate.OWNER_ONLY_ROUTES, gate.OWNER_ONLY_PREFIXES
+    gate.OWNER_ONLY_ROUTES = frozenset()
+    gate.OWNER_ONLY_PREFIXES = ()
+    try:
+        member = as_member(TestClient(app))
+        assert member.get("/auth/users").status_code == 403
+        assert member.post("/auth/users", json={"username": "x", "password": "yyyyyyyy"}).status_code == 403
+        assert member.delete("/auth/users/testowner").status_code == 403
+        assert member.patch("/auth/users/testowner", json={"disabled": True}).status_code == 403
+    finally:
+        gate.OWNER_ONLY_ROUTES = original_routes
+        gate.OWNER_ONLY_PREFIXES = original_prefixes
+
+
+# ── Claude 자격 조작은 소유자 전용 (프로세스 전역 env를 바꾼다) ──
+
+
+def test_claude_auth_token_write_and_clear_are_owner_only(as_member):
+    member = as_member(TestClient(app))
+    assert member.post("/chat/claude-auth/token", json={"token": "x"}).status_code == 403
+    assert member.delete("/chat/claude-auth/token").status_code == 403
+
+
+def test_claude_auth_token_routes_are_locked_for_anonymous(anonymous):
+    anon = anonymous(TestClient(app))
+    assert anon.post("/chat/claude-auth/token", json={"token": "x"}).status_code == 401
+    assert anon.delete("/chat/claude-auth/token").status_code == 401

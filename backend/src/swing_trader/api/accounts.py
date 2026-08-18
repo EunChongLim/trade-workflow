@@ -24,9 +24,18 @@ from ..accounts.store import (
     PublicUser,
     UsernameTakenError,
 )
-from ..dependencies import get_accounts, get_current_user
+from ..dependencies import get_accounts, get_current_user, require_owner
 
 router = APIRouter()
+
+# 소유자 전용 라우트용 서브 라우터 — **인가의 진짜 판정점**.
+#
+# 게이트(`accounts/gate.py`)도 같은 경로를 소유자 전용으로 알고 있지만, 그건
+# 라우팅 이전에 도는 경로 문자열 대조라 "경로가 바뀌면 따라오지 못한다"는 약점이
+# 구조적으로 있다(실제로 root_path 아래에서 fail-open으로 새는 사고가 있었다).
+# 그래서 판정을 **라우터에 붙여** 경로가 어디로 옮겨가든 함께 움직이게 한다.
+# 게이트 쪽 목록은 이제 "중복이지만 무해한 1차 필터"다.
+owner_router = APIRouter(dependencies=[Depends(require_owner)])
 
 
 class Credentials(BaseModel):
@@ -139,12 +148,12 @@ def me(user: PublicUser = Depends(get_current_user)) -> dict:
 # ── 소유자 전용 (게이트의 OWNER_ONLY_ROUTES가 role을 강제) ──
 
 
-@router.get("/auth/users")
+@owner_router.get("/auth/users")
 def list_users(accounts: AccountService = Depends(get_accounts)) -> list[dict]:
     return [u.model_dump(mode="json") for u in accounts.users.list()]
 
 
-@router.post("/auth/users", status_code=201)
+@owner_router.post("/auth/users", status_code=201)
 def create_user(
     body: Credentials, accounts: AccountService = Depends(get_accounts)
 ) -> dict:
@@ -157,7 +166,7 @@ def create_user(
     return user.model_dump(mode="json")
 
 
-@router.delete("/auth/users/{user_id}", status_code=204)
+@owner_router.delete("/auth/users/{user_id}", status_code=204)
 def delete_user(
     user_id: str, accounts: AccountService = Depends(get_accounts)
 ) -> Response:
@@ -172,7 +181,7 @@ def delete_user(
     return Response(status_code=204)
 
 
-@router.patch("/auth/users/{user_id}")
+@owner_router.patch("/auth/users/{user_id}")
 def patch_user(
     user_id: str, body: UserPatch, accounts: AccountService = Depends(get_accounts)
 ) -> dict:
@@ -189,3 +198,7 @@ def patch_user(
     if user is None:
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
     return PublicUser.of(user).model_dump(mode="json")
+
+
+# 소유자 전용 라우트를 같은 prefix로 합류시킨다 — main.py는 router 하나만 include한다.
+router.include_router(owner_router)

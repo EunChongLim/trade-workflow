@@ -30,6 +30,10 @@ Role = Literal["owner", "member"]
 
 # username 규약 — 정규화하면 그대로 id가 된다. 3~32자, 첫 글자는 영숫자.
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$")
+# 사용자 부재/비활성 시 타이밍을 맞추기 위한 고정 salt. 어떤 계정과도 무관하고
+# 결과를 버리므로 비밀이 아니다 — 목적은 "scrypt를 한 번 돌았다"는 시간뿐.
+_DUMMY_SALT = bytes(range(16))
+
 # 사람이 외우는 비밀번호의 하한. 형태 규칙(대문자/기호 강제)은 두지 않는다 —
 # 길이 외 규칙은 사용자를 예측 가능한 패턴으로 몰아 오히려 약하게 만든다.
 MIN_PASSWORD_LENGTH = 8
@@ -277,10 +281,17 @@ class UserStore:
 
         "사용자 없음"과 "비밀번호 불일치"를 구분해 돌려주지 않는다 —
         사용자명 열거를 막기 위해서다.
+
+        **응답 시간도 구분되면 안 된다.** 사용자가 없을 때 그냥 None을 돌려주면
+        scrypt를 아예 돌지 않아 즉시 반환되고, 존재하는 사용자는 수백 ms가 걸린다.
+        메시지가 같아도 그 시간 차이가 사용자 존재를 완벽하게 알려 준다(실측
+        212ms vs 0.00ms). 그래서 부재/비활성 경로에서도 더미 salt로 해시를
+        **1회 돌려** 비용을 맞춘다.
         """
         self._guard_corrupt()
         rec = self.get(username)
         if rec is None or rec.disabled:
+            hash_password(password, _DUMMY_SALT)  # 타이밍 균등화 — 결과는 버린다
             return None
         if not verify_password(password, rec.salt, rec.password_hash):
             return None

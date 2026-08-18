@@ -1,5 +1,7 @@
 /** AI 패널 클라이언트 — REST(history/reset/restore) + WS(/ws/chat) (ADR 0010) */
 
+import { checkAuthAfterFailedHandshake } from "./auth";
+
 const API_BASE = "/api";
 
 const VALID_EVENT_TYPES = new Set([
@@ -312,7 +314,10 @@ export function connectChat(
     if (closed) return;
     const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${scheme}//${window.location.host}/ws/chat`);
+    // 핸드셰이크가 성립했는지 — 성립 전 close는 인증 거부일 수 있다 (이슈 13).
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       attempt = 0; // 성공 — backoff 초기화
       onStatus?.(true);
     };
@@ -325,6 +330,9 @@ export function connectChat(
     ws.onclose = () => {
       if (closed) return;
       onStatus?.(false);
+      // onopen 없이 닫혔다 = 핸드셰이크 거부. 세션 만료라면 무한 재연결만 보게
+      // 되므로 인증 상태를 되물어 로그인 화면으로 넘긴다 (이슈 13).
+      if (!opened) checkAuthAfterFailedHandshake();
       const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
       attempt += 1;
       retryTimer = setTimeout(connect, delay);

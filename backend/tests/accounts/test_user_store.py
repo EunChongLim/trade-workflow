@@ -202,3 +202,43 @@ def test_list_is_sorted_by_id_and_hides_secrets(tmp_path):
     listed = s.list()
     assert [u.id for u in listed] == ["alpha", "owner"]
     assert not hasattr(listed[0], "password_hash")
+
+
+def test_login_timing_does_not_reveal_whether_a_user_exists(tmp_path):
+    """응답 시간이 사용자 존재를 알려 주면 안 된다 (보안 리뷰 지적 1).
+
+    고치기 전 실측은 존재 212ms / 부재 0.00ms(=56000배)였다. 메시지가 같아도
+    시간이 완벽한 오라클이 된다. 여기선 "부재 경로도 scrypt를 한 번은 돈다"만
+    확인한다 — CI 부하에 흔들리지 않도록 배수 임계는 넉넉히 잡는다.
+    """
+    import time
+
+    s = _store(tmp_path)
+    s.create_owner("owner", "hunter2!!")
+
+    def elapsed(username: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            s.authenticate(username, "wrong-password")
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    existing = elapsed("owner")
+    missing = elapsed("ghost")
+    assert existing > 0
+    # 부재 경로가 존재 경로의 1/5보다 빠르면 타이밍만으로 구분된다
+    assert missing > existing / 5, f"존재={existing:.4f}s 부재={missing:.4f}s"
+
+
+def test_disabled_user_also_pays_the_hash_cost(tmp_path):
+    import time
+
+    s = _store(tmp_path)
+    s.create_owner("owner", "hunter2!!")
+    s.create_member("mate", "hunter2!!")
+    s.set_disabled("mate", True)
+
+    start = time.perf_counter()
+    assert s.authenticate("mate", "hunter2!!") is None
+    assert time.perf_counter() - start > 0.005

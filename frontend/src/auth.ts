@@ -85,3 +85,28 @@ export async function logout(): Promise<void> {
   // 실패해도 화면은 로그아웃으로 넘어간다 — 서버 세션이 이미 죽은 경우가 401이다.
   await fetch(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => undefined);
 }
+
+/** WS 핸드셰이크가 ``onopen`` 없이 닫혔을 때 호출 — 미인증이면 로그인 화면을 띄운다.
+ *
+ *  **close code로 분기하지 않는 이유**: 라이브(uvicorn)에서 게이트는 accept 전에
+ *  거부하므로 브라우저 입장에서는 핸드셰이크가 HTTP 403으로 실패한 것이고, 이때
+ *  `CloseEvent.code`는 **1006(비정상 종료)** 뿐이다. 게이트가 보내는 1008은
+ *  TestClient(ASGI 직결)에서만 관측된다. 그래서 코드를 읽는 대신 "인증 상태를 다시
+ *  물어본다". 미인증이 아니면(서버 재기동·일시 장애) 아무 일도 하지 않고 기존
+ *  백오프 재연결에 맡긴다.
+ *
+ *  소켓이 여러 개(채팅 + 워크스페이스 2개)라 재연결 주기마다 호출되므로,
+ *  in-flight 1건으로 눌러 ``/auth/state`` 폭주를 막는다. */
+let handshakeCheck: Promise<void> | null = null;
+
+export function checkAuthAfterFailedHandshake(): void {
+  if (handshakeCheck !== null) return;
+  handshakeCheck = getAuthState()
+    .then((state) => {
+      if (!state.authenticated) notifyUnauthorized();
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      handshakeCheck = null;
+    });
+}

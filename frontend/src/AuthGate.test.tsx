@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuthGate } from "./AuthGate";
 import { notifyUnauthorized, type AuthState } from "./auth";
+import { UserMenu } from "./UserMenu";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -43,7 +44,12 @@ function withBackend(state: AuthState, routes: Record<string, () => Response> = 
 }
 
 function Child() {
-  return <div data-testid="app">앱 본문</div>;
+  return (
+    <div data-testid="app">
+      앱 본문
+      <UserMenu />
+    </div>
+  );
 }
 
 afterEach(() => {
@@ -195,5 +201,41 @@ describe("AuthGate", () => {
     await screen.findByRole("dialog", { name: "다시 로그인" });
     expect(localStorage.getItem("swing-trader.draftCanvas")).toBe('{"nodes":[],"edges":[]}');
     localStorage.clear();
+  });
+
+  it("명시 로그아웃은 앱을 언마운트한다 (다음 사람에게 이전 캔버스가 비치면 안 된다)", async () => {
+    withBackend(READY, { "/auth/logout": () => json({ ok: true }) });
+    render(
+      <AuthGate>
+        <Child />
+      </AuthGate>,
+    );
+    await screen.findByTestId("app");
+    await userEvent.click(screen.getByRole("button", { name: "로그아웃" }));
+
+    await waitFor(() => expect(screen.queryByTestId("app")).not.toBeInTheDocument());
+    // 반투명 오버레이가 아니라 전체 화면 로그인이어야 한다
+    expect(screen.queryByRole("dialog", { name: "다시 로그인" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "로그인" })).toBeInTheDocument();
+  });
+
+  it("로그아웃 후 재로그인하면 앱이 다시 뜬다", async () => {
+    withBackend(READY, {
+      "/auth/logout": () => json({ ok: true }),
+      "/auth/login": () => json({ id: "o", username: "o", role: "owner" }),
+    });
+    render(
+      <AuthGate>
+        <Child />
+      </AuthGate>,
+    );
+    await screen.findByTestId("app");
+    await userEvent.click(screen.getByRole("button", { name: "로그아웃" }));
+    await screen.findByRole("heading", { name: "로그인" });
+
+    await userEvent.type(screen.getByLabelText("사용자명"), "owner");
+    await userEvent.type(screen.getByLabelText("비밀번호"), "hunter2!!");
+    await userEvent.click(screen.getByRole("button", { name: "로그인" }));
+    expect(await screen.findByTestId("app")).toBeInTheDocument();
   });
 });

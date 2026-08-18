@@ -133,7 +133,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [lockedReason, setLockedReason] = useState<string | null>(null);
-  /** 한 번이라도 앱을 그렸는가 — 그렸다면 다시는 언마운트하지 않는다. */
+  /** 앱을 그려도 되는가. 401 세션 만료로는 내려가지 않고(오버레이만 덮는다),
+   *  **명시 로그아웃일 때만** false로 되돌려 화면을 비운다. */
   const [mountedApp, setMountedApp] = useState(false);
   /** 세션이 도중에 끊김 → children 위에 오버레이 */
   const [sessionLost, setSessionLost] = useState(false);
@@ -181,8 +182,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const handleLogout = useCallback(async () => {
     await logoutRequest();
     setUser(null);
-    setSessionLost(true);
+    setSessionLost(false);
     setPhase("login");
+    // **명시 로그아웃은 세션 만료와 다르다.** "캔버스를 잃지 않게"는 401로 세션이
+    // 끊긴 경우의 요구였다. 로그아웃은 사용자가 자리를 비우겠다는 뜻이므로 앱을
+    // 언마운트해 화면에서 지운다 — 오버레이(--scrim)는 반투명이라 그대로 두면
+    // 다음 사람에게 이전 사용자의 캔버스가 비친다.
+    setMountedApp(false);
   }, []);
 
   const contextValue = useMemo(

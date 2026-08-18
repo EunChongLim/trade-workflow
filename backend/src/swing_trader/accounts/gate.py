@@ -44,6 +44,9 @@ WS_METHOD = "WEBSOCKET"
 PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/health"),
+        # Starlette이 GET 라우트에 HEAD를 자동 추가한다. HEAD로 찌르는 헬스체크
+        # 도구(로드밸런서·감시 스크립트)가 401을 받지 않도록 같이 공개한다.
+        ("HEAD", "/health"),
         ("GET", "/auth/state"),
         ("POST", "/auth/bootstrap"),
         ("POST", "/auth/login"),
@@ -55,6 +58,12 @@ OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # 서버 머신에 콘솔 창을 띄운다(subprocess, shell=True) — 소유자의 데스크톱.
         ("POST", "/chat/claude-auth/open-login"),
+        # oauth_token.json을 덮어쓰고 os.environ["CLAUDE_CODE_OAUTH_TOKEN"]을
+        # **프로세스 전역**으로 바꾼다(clear는 pop). 즉 멤버 한 명이 소유자의
+        # Claude 장기 토큰을 갈아치우거나 지워 전원의 AI 패널을 죽일 수 있다 —
+        # 창 하나 띄우는 open-login보다 파급이 크다.
+        ("POST", "/chat/claude-auth/token"),
+        ("DELETE", "/chat/claude-auth/token"),
         # 사용자 관리
         ("GET", "/auth/users"),
         ("POST", "/auth/users"),
@@ -93,6 +102,23 @@ def is_allowed_origin(origin: str) -> bool:
     if parts.scheme not in ("http", "https"):
         return False
     return (parts.hostname or "") in _LOOPBACK_HOSTS
+
+
+def route_path(scope: Scope) -> str:
+    """``scope["path"]``에서 ``root_path`` 접두사를 뗀 **라우팅 경로**.
+
+    ASGI의 ``scope["path"]``는 root_path를 포함한다(리버스 프록시 뒤 서브패스
+    배포). 원문 문자열로 화이트리스트를 대조하면 ``/app/auth/users``가
+    ``/auth/users``에 매칭되지 않아 **소유자 전용 판정이 조용히 빠진다** —
+    인증은 fail-closed인데 인가만 fail-open이 되는 최악의 비대칭이다.
+    라우터가 보는 경로와 같은 값을 여기서도 본다.
+    """
+    path = scope.get("path", "")
+    root = scope.get("root_path", "") or ""
+    if root and path.startswith(root):
+        stripped = path[len(root):]
+        return stripped if stripped.startswith("/") else "/" + stripped
+    return path
 
 
 def _headers(scope: Scope) -> dict[str, str]:
@@ -141,7 +167,7 @@ class AuthGateMiddleware:
     def _authorize(self, scope: Scope) -> None:
         is_ws = scope["type"] == "websocket"
         method = WS_METHOD if is_ws else scope["method"].upper()
-        path = scope.get("path", "")
+        path = route_path(scope)
         headers = _headers(scope)
 
         # CORS preflight는 자격도 본문도 없다 — 통과시키지 않으면 브라우저가
@@ -176,10 +202,18 @@ class AuthGateMiddleware:
         scope[SCOPE_TOKEN_KEY] = token
 
     def _check_origin(self, method: str, is_ws: bool, headers: dict[str, str]) -> None:
-        """CSRF 방어 — Origin 검증 (SameSite=Lax와 이중).
+        """CSRF 방어 — Origin 검증. 쿠키의 ``SameSite=Lax``와 **부분적으로** 이중.
 
         WS 핸드셰이크와 상태 변경 메서드가 대상이다. WS를 포함하는 게 핵심인데,
         ``SameSite``는 WebSocket 핸드셰이크의 쿠키를 막아 주지 않기 때문이다.
+
+        ⚠️ "이중"이 성립하지 않는 구간이 하나 있다. ``SameSite``는 *site* 단위이고
+        **포트는 site에 포함되지 않는다** — ``http://localhost:9999`` → ``:8000``은
+        same-site라 Lax가 아무것도 막지 않는다. 그런데 그 자리가 바로 아래
+        ``is_allowed_origin``이 루프백을 포트 무관으로 허용하는 구간이라, 두 방어가
+        **동시에 꺼진다**. 즉 같은 머신에서 임의 포트로 뜬 페이지는 CSRF를 걸 수
+        있다. 이 앱은 기본 바인드가 127.0.0.1이라 "같은 머신"이 이미 신뢰 경계
+        안이라고 보고 받아들인 트레이드오프다(외부 노출은 이슈 17).
 
         Origin이 **없으면** 통과시킨다: 브라우저는 교차 출처 POST/PUT/DELETE와
         WS 핸드셰이크에 Origin을 항상 붙인다. 즉 Origin 없는 요청은 브라우저가
