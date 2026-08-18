@@ -378,6 +378,15 @@ export function ChatPanel({
         </span>
       </header>
 
+      {/* 소유자 구독 공유 고지 (이슈 14 E항 · PRD 요구).
+          대화 내용은 사용자별로 갈리지만 **Claude 자격은 하나**다 — 사용자별
+          자격 주입 지점이 설계상 없고(ADR 0010 ①: API 키 비용 0원), 그 사실을
+          모르면 "내 계정으로 쓰는 줄" 알게 된다. 그래서 패널 안에 상시로 둔다. */}
+      <p className={styles.subscriptionNotice}>
+        이 조수는 <strong>소유자의 Claude 구독</strong>으로 동작합니다 — 사용량이
+        소유자 계정에 함께 잡힙니다. 대화 내용은 사용자별로 분리됩니다.
+      </p>
+
       {/* 대화 목록 바 — 목록/새대화/삭제 (캔버스 스코프) */}
       <div className={styles.convBar}>
         <select

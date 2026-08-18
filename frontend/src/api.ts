@@ -38,6 +38,9 @@ export interface AppSettings {
   chat_model?: string;
   /** AI 턴 타임아웃(초) — 변경은 다음 턴부터 반영. */
   chat_turn_timeout_sec?: number;
+  /** 공유 자원 정책(max_inflight)을 이 사용자가 바꿀 수 있는가 = 소유자인가.
+   *  (이슈 14 C항 — 서버가 403으로 막지만, UI는 먼저 잠가서 알려 준다) */
+  max_inflight_editable?: boolean;
 }
 
 export async function getSettings(): Promise<AppSettings> {

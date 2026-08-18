@@ -179,3 +179,26 @@ describe("ChatPanel — 401을 만난 자리에서 복구 안내 (C)", () => {
     expect(screen.queryByText("Claude 연결이 만료됐습니다")).toBeNull();
   });
 });
+
+describe("ChatPanel — 소유자 구독 공유 고지 (이슈 14 E항 · PRD 요구)", () => {
+  beforeEach(() => {
+    captured.onEvent = undefined;
+    getClaudeAuthStatus.mockReset();
+  });
+
+  it("Claude가 소유자 구독으로 동작한다는 사실이 패널에 상시로 보인다", async () => {
+    // 대화는 사용자별로 갈리지만 자격은 하나다 — 모르면 "내 계정으로 쓰는 줄"
+    // 알게 되므로, 배너가 아니라 패널에 늘 붙어 있는 각주여야 한다.
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+    expect(screen.getByText(/소유자의 Claude 구독/)).toBeInTheDocument();
+  });
+
+  it("연결이 끊긴 상태에서도 고지는 사라지지 않는다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_OUT);
+    renderPanel();
+    await screen.findByRole("status", { name: "Claude 연결 안내" });
+    expect(screen.getByText(/소유자의 Claude 구독/)).toBeInTheDocument();
+  });
+});

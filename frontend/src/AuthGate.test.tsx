@@ -166,8 +166,11 @@ describe("AuthGate", () => {
   });
 
   it("재로그인하면 오버레이가 사라지고 작업이 그 자리에 남는다", async () => {
+    // **같은 사용자**가 다시 로그인하는 경우다 — id가 READY와 같아야 한다.
+    // 다른 id를 돌려주면 그건 "다른 사람이 로그인했다"는 뜻이고, 이슈 14 E항이
+    // 요구하는 대로 앱이 리마운트된다(그 경로는 AuthGate.switch.test.tsx).
     withBackend(READY, {
-      "/auth/login": () => json({ id: "o", username: "o", role: "owner" }),
+      "/auth/login": () => json(READY.user),
     });
     render(
       <AuthGate>

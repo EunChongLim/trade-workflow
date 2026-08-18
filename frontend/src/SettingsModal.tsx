@@ -38,6 +38,8 @@ export function SettingsModal({
   const [chatModel, setChatModel] = useState("");
   const [turnTimeout, setTurnTimeout] = useState("");
   const [loaded, setLoaded] = useState(false);
+  /** 동시 요청 한도는 **공유 자원 정책**이라 소유자만 바꾼다 (이슈 14 C항). */
+  const [inflightEditable, setInflightEditable] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Claude 연결 (이슈 04 → 12).
@@ -67,6 +69,7 @@ export function SettingsModal({
       .then((s) => {
         if (!cancelled) {
           setValue(String(s.max_inflight));
+          setInflightEditable(s.max_inflight_editable !== false);
           setChatModel(s.chat_model ?? "");
           setTurnTimeout(String(s.chat_turn_timeout_sec ?? 600));
           setLoaded(true);
@@ -81,6 +84,7 @@ export function SettingsModal({
       setLoaded(false);
       setError(null);
       setValue("");
+      setInflightEditable(true);
       setChatModel("");
       setTurnTimeout("");
       setAuthStatus(null);
@@ -203,7 +207,9 @@ export function SettingsModal({
     setError(null);
     try {
       const saved = await putSettings({
-        max_inflight: Number(value),
+        // 멤버는 아예 보내지 않는다 — 보내면 서버가 403으로 막고 개인 설정
+        // 저장까지 통째로 실패한다(바꾸지도 않은 값 때문에).
+        max_inflight: inflightEditable ? Number(value) : undefined,
         chat_model: chatModel || undefined,
         chat_turn_timeout_sec: Number(turnTimeout),
       });
@@ -274,6 +280,13 @@ export function SettingsModal({
             전체시장 스캔 필터를 병렬 실행할 때 동시에 KIS로 보낼 수 있는
             요청 수의 상한입니다. 클수록 빠르지만 KIS 동시 세션 한도에
             걸릴 수 있습니다.
+            {!inflightEditable && (
+              <>
+                {" "}
+                이 값은 <strong>모든 사용자가 함께 쓰는 KIS 연결</strong>에 걸리는
+                정책이라 소유자만 변경할 수 있습니다.
+              </>
+            )}
           </p>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="max-inflight">
@@ -286,7 +299,7 @@ export function SettingsModal({
               min={1}
               step={1}
               value={value}
-              disabled={loading || saving}
+              disabled={loading || saving || !inflightEditable}
               onChange={(e) => setValue(e.target.value)}
             />
           </div>

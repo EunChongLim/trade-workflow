@@ -62,6 +62,21 @@ export async function idbPut(key: string, value: unknown): Promise<void> {
   }
 }
 
+/** 저장된 키 전체 — 로그아웃 시 그 사용자 몫만 골라 지우기 위해 (이슈 14 E항). */
+export async function idbKeys(): Promise<string[]> {
+  try {
+    const db = await openDb();
+    return await new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(STORE, "readonly");
+      const req = tx.objectStore(STORE).getAllKeys();
+      req.onsuccess = () => resolve((req.result as IDBValidKey[]).map(String));
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function idbDelete(key: string): Promise<void> {
   try {
     const db = await openDb();

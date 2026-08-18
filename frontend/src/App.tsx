@@ -71,6 +71,7 @@ import {
 } from "./panel-layout";
 import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
+import { scopedKey } from "./user-scope";
 import type {
   DailyNodeCountsEntry,
   NodeMeta,
@@ -90,30 +91,35 @@ import {
   type WorkspaceEvent,
 } from "./workspaces";
 
-const RUN_RESULT_STORAGE_KEY = "swing-trader.runResult";
+/** 실행 결과 캐시 — 사용자별로 갈린다 (이슈 14 E항). 내 백테스트 산출물이다. */
+const RUN_RESULT_STORAGE_BASE = "swing-trader.runResult";
+
+function runResultKey(): string {
+  return scopedKey(RUN_RESULT_STORAGE_BASE);
+}
 
 /** 복제·붙여넣기 오프셋 — 원본 위에 정확히 겹쳐 안 보이는 일을 막는다. */
 const DUPLICATE_OFFSET = { x: 40, y: 40 };
 
 function loadStoredRunResult(): PipelineResult | null {
   try {
-    const raw = sessionStorage.getItem(RUN_RESULT_STORAGE_KEY);
+    const raw = sessionStorage.getItem(runResultKey());
     if (!raw) return null;
     return JSON.parse(raw) as PipelineResult;
   } catch {
-    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    sessionStorage.removeItem(runResultKey());
     return null;
   }
 }
 
 function persistRunResult(result: PipelineResult | null): void {
   if (result === null) {
-    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    sessionStorage.removeItem(runResultKey());
     return;
   }
   try {
     sessionStorage.setItem(
-      RUN_RESULT_STORAGE_KEY,
+      runResultKey(),
       JSON.stringify(stripHeavyColumns(result)),
     );
   } catch (e) {
@@ -123,7 +129,7 @@ function persistRunResult(result: PipelineResult | null): void {
       "[run-result] sessionStorage 캐시 저장 실패 — 이번 결과는 새로고침 시 사라집니다.",
       e,
     );
-    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    sessionStorage.removeItem(runResultKey());
   }
 }
 
@@ -655,7 +661,7 @@ export default function App() {
   // 결과 렌더가 throw하면 손상 가능한 결과를 캐시·상태에서 비워 새로고침마다
   // 재크래시하는 루프를 끊는다. 사용자에겐 배너로 안내.
   const onResultError = useCallback(() => {
-    sessionStorage.removeItem(RUN_RESULT_STORAGE_KEY);
+    sessionStorage.removeItem(runResultKey());
     setRunResult(null);
     setRunError(
       "결과를 표시하는 중 오류가 발생해 캐시를 비웠습니다. 다시 실행해 주세요.",

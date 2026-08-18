@@ -1,19 +1,26 @@
 import type { Edge, Node } from "@xyflow/react";
 
+import { scopedKey } from "./user-scope";
+
 export interface DraftCanvas {
   nodes: Node[];
   edges: Edge[];
 }
 
-const DRAFT_CANVAS_STORAGE_KEY = "swing-trader.draftCanvas";
+/** 사용자별로 갈린다 (이슈 14 E항) — 미저장 작업 데이터라 계정이 바뀌면 남으면 안 된다. */
+const DRAFT_CANVAS_STORAGE_BASE = "swing-trader.draftCanvas";
+
+function storageKey(): string {
+  return scopedKey(DRAFT_CANVAS_STORAGE_BASE);
+}
 
 export function loadDraftCanvas(): DraftCanvas | null {
   try {
-    const raw = localStorage.getItem(DRAFT_CANVAS_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey());
     if (!raw) return null;
     return JSON.parse(raw) as DraftCanvas;
   } catch {
-    localStorage.removeItem(DRAFT_CANVAS_STORAGE_KEY);
+    localStorage.removeItem(storageKey());
     return null;
   }
 }
@@ -40,14 +47,14 @@ function sanitizeEdge(e: Edge): Edge {
 
 export function persistDraftCanvas(graph: DraftCanvas | null): void {
   if (graph === null) {
-    localStorage.removeItem(DRAFT_CANVAS_STORAGE_KEY);
+    localStorage.removeItem(storageKey());
     return;
   }
   const semantic: DraftCanvas = {
     nodes: graph.nodes.map(sanitizeNode),
     edges: graph.edges.map(sanitizeEdge),
   };
-  localStorage.setItem(DRAFT_CANVAS_STORAGE_KEY, JSON.stringify(semantic));
+  localStorage.setItem(storageKey(), JSON.stringify(semantic));
 }
 
 export function makeDebouncedDraftPersist(

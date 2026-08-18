@@ -11,7 +11,7 @@
  *  차지한다 — 그때는 잃을 것이 없다.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import styles from "./AuthGate.module.css";
 import {
@@ -24,6 +24,7 @@ import {
   type AuthUser,
 } from "./auth";
 import { AuthContext } from "./auth-context";
+import { clearScopedStorage, setScopedUser } from "./user-scope";
 
 type Phase = "loading" | "locked" | "bootstrap" | "login" | "ready";
 
@@ -138,6 +139,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [mountedApp, setMountedApp] = useState(false);
   /** 세션이 도중에 끊김 → children 위에 오버레이 */
   const [sessionLost, setSessionLost] = useState(false);
+  /** 지금 마운트된 앱이 **누구의 것인가** (이슈 14 E항).
+   *
+   *  세션 만료(401)로는 비우지 않는다 — 비우면 리마운트가 일어나 이슈 13이
+   *  지키기로 한 "편집 중이던 캔버스"가 날아간다. 같은 사람이 다시 로그인하면
+   *  key가 그대로라 화면이 보존되고, **다른 사람**이 로그인하면 key가 바뀌어
+   *  App이 통째로 리마운트된다 = 이전 사용자의 메모리 상태가 남지 않는다. */
+  const [appUserId, setAppUserId] = useState<string | null>(null);
 
   // 첫 진입 1회: 서버에 현재 상태를 묻는다. setState는 전부 응답 콜백 안에서만
   // 일어난다 — 이펙트 본문에서 동기 setState를 하지 않기 위한 형태.
@@ -149,7 +157,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
         setLockedReason(state.locked_reason);
         setUser(state.user);
         setPhase(phaseOf(state));
-        if (state.authenticated) {
+        if (state.authenticated && state.user) {
+          // 저장소 스코프를 **앱을 그리기 전에** 심는다 — App이 마운트하며
+          // 초안·결과 캐시를 읽는데, 그때 이미 내 키를 봐야 한다.
+          setScopedUser(state.user.id);
+          setAppUserId(state.user.id);
           setMountedApp(true);
           setSessionLost(false);
         }
@@ -173,7 +185,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, []);
 
   const handleAuthenticated = useCallback((next: AuthUser) => {
+    setScopedUser(next.id);
     setUser(next);
+    setAppUserId(next.id);
     setPhase("ready");
     setMountedApp(true);
     setSessionLost(false);
@@ -181,6 +195,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const handleLogout = useCallback(async () => {
     await logoutRequest();
+    // 떠나는 사용자의 브라우저 흔적(초안 캔버스·결과 캐시·거래 모니터 슬롯)을
+    // 지운다. 서버 쪽은 이미 사용자별로 갈려 있으니 여기서 남는 건 이 셋뿐이다.
+    if (appUserId !== null) clearScopedStorage(appUserId);
+    setScopedUser(null);
+    setAppUserId(null);
     setUser(null);
     setSessionLost(false);
     setPhase("login");
@@ -189,7 +208,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     // 언마운트해 화면에서 지운다 — 오버레이(--scrim)는 반투명이라 그대로 두면
     // 다음 사람에게 이전 사용자의 캔버스가 비친다.
     setMountedApp(false);
-  }, []);
+  }, [appUserId]);
 
   const contextValue = useMemo(
     () => ({ user, onLogout: () => void handleLogout() }),
@@ -235,7 +254,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider value={contextValue}>
-      {children}
+      {/* key = 현재 사용자 — 계정이 바뀌면 App이 통째로 리마운트돼 이전
+          사용자의 메모리 상태(캔버스·결과·선택)가 남지 않는다 (이슈 14 E항).
+          같은 사용자의 재로그인에서는 key가 그대로라 작업이 보존된다. */}
+      <Fragment key={appUserId ?? "anonymous"}>{children}</Fragment>
       {sessionLost && (
         <div className={styles.overlay} role="dialog" aria-modal="true" aria-label="다시 로그인">
           <div className={styles.card}>

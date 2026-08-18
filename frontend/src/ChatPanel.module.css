@@ -327,6 +327,18 @@
 }
 
 /* Claude 연결 게이트 배너 + 복구 카드 (이슈 12 C·D) */
+/* 소유자 Claude 구독 공유 고지 (이슈 14 E항) — 배너가 아니라 상시 각주라
+   경고색을 쓰지 않는다. 색은 tokens.css 변수만 사용. */
+.subscriptionNotice {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
 .authBanner {
   display: flex;
   align-items: center;
