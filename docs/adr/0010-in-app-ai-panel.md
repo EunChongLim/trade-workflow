@@ -191,3 +191,32 @@ StreamSets UI/기능 비교 분석(갭 분석 + 8영역 설계 중재 워크플�
   read-only 미니 캔버스로 렌더). 재실행으로 라이브 슬롯이 덮여도 런별 데이터는 이력에서 재열람.
 - **불변**: 라이브 슬롯 영속·소유권 가드(trade-monitor-state, 캔버스 스코프화)와
   LLM read-time 투영(daily_node_counts도 strip)은 그대로.
+
+## 개정 — 다중 사용자 (2026-08-18)
+
+앱이 여러 사람이 쓰는 형태로 가면서([ADR 0012](0012-two-plane-multi-user-boundary.md))
+본 ADR이 명문화한 **단일 사용자 전제**를 개정한다. 가드 3종(②④)·백테스트 실행=사용자·
+새 노드=백로그 기안(⑤)은 **불변**이다.
+
+- **"단일 세션 한계(1인 로컬 도구)" 함의 폐기 → 사용자별로 갈린다.** 대화 로그·SDK resume
+  세션·스냅샷·실행 이력이 전부 `.cache/users/<user_id>/` 아래로 내려간다
+  (`chat/{캔버스 키}/conversations/{conv_id}/` 구조는 사용자 안에서 그대로).
+  턴 직렬화 `asyncio.Lock`도 `ChatSessionManager`가 사용자별이라 **한 사용자의 긴 턴이
+  다른 사용자를 막지 않는다**. "동시 턴 전역 1개"는 이제 "**사용자당** 동시 턴 1개"다.
+- **자격은 여전히 소유자 것 한 벌이다 — ①은 불변.** `CLAUDE_CODE_OAUTH_TOKEN`은 프로세스
+  env 단일 슬롯이고 `.cache/chat/oauth_token.json`은 이관에서 제외돼 전역에 남는다.
+  즉 **멤버의 대화도 소유자 구독으로 돌고 소유자 계정에 과금·집계된다.** Agent SDK가 호출
+  단위로 자격을 받는지는 **미확인**이라(감사 §6) 사용자별 구독은 시도하지 않았다 —
+  대신 그 사실을 UI가 고지한다. 토큰을 갈아 끼우거나 지우는 경로
+  (`POST|DELETE /chat/claude-auth/token`)와 서버 데스크톱에 창을 띄우는
+  `POST /chat/claude-auth/open-login`은 **소유자 전용**이다(멤버가 전원의 AI 패널을 죽일 수
+  있어서다).
+- **모델·턴 타임아웃은 개인 설정으로 갈렸다.** `chat_model`·`chat_turn_timeout_sec`은
+  `.cache/users/<id>/settings.json`이고, 전역에 남는 것은 공유 자원 정책(`max_inflight`,
+  소유자 전용)뿐이다. "한 사람이 바꾸면 전원에게 적용"되던 상태가 해소됐다.
+- **AI가 보는 워크스페이스는 그 사용자의 것뿐이다.** `list_workspaces`·`read_workspace`·
+  `write_workspace`·`restore-snapshot`이 요청 사용자의 스토어를 보므로 "AI에게 남의 캔버스가
+  보인다"가 성립하지 않는다. ⑥의 `read_backtest_result`도 그 사용자의 `RunHistory`를 읽는다.
+- **`create_dev_issue`만 공유로 남긴다.** 백로그(`.scratch/ai-panel-backlog/issues/`)는 제품
+  데이터가 아니라 **저장소의 개발 산출물**이다. 사용자별로 쪼개면 저장소에 남지 않는 이슈가
+  생긴다.

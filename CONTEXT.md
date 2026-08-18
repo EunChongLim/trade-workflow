@@ -1,6 +1,6 @@
 # swing-trader
 
-AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매 분석 도구. 사용자가 노드 조합으로 본인만의 매매 분석/기법을 직접 정의할 수 있는 메타 빌더.
+AlphaForge에 영감을 받은 한국 주식 시장 대상 시각 매매 분석 도구. 사용자가 노드 조합으로 본인만의 매매 분석/기법을 직접 정의할 수 있는 메타 빌더. 기본 형태는 로컬 1인 사용이지만, 소유자가 계정을 만들어 주면 **분석 평면은 사용자별로 격리**되고 **거래 평면(증권 자격·자동매매)은 소유자 전용**으로 운영된다 ([ADR 0012](docs/adr/0012-two-plane-multi-user-boundary.md)).
 
 **관련 문서**:
 - [구현 계획](docs/implementation-plan.md) — MVP 단계별 작업 가이드, 다음 세션 시작점
@@ -15,6 +15,8 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 1인용 시각 매매
 - [ADR 0008](docs/adr/0008-rule-pipelines-and-watchlist-state.md) — 규칙 파이프라인 + watchlist 상태 엔진 (4역할·진단 계측)
 - [ADR 0009](docs/adr/0009-llm-issue-node-cached-nondeterminism.md) — LLM 이슈 노드 — 비결정 외부 판단을 캐시로 결정화
 - [ADR 0010](docs/adr/0010-in-app-ai-panel.md) — 앱 내 AI 패널 — 에이전트 권한·스냅샷·OAuth 강제·활성 스펙 가드
+- [ADR 0011](docs/adr/0011-backtest-metrics-v2-daily-mtm.md) — 백테스트 지표 v2 — 일별 MTM 자산곡선을 진실원본으로
+- [ADR 0012](docs/adr/0012-two-plane-multi-user-boundary.md) — 두 평면 경계 — 분석 평면은 사용자별, 거래 평면은 소유자 전용
 
 ## Language
 
