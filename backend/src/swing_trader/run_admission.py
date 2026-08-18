@@ -47,6 +47,10 @@ MAX_CONCURRENT_RUNS_PER_USER = 1
 RUN_HTTP_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/pipeline/run")})
 RUN_WS_ROUTES: frozenset[str] = frozenset({"/ws/pipeline/run"})
 
+# 실행 이벤트 스트림의 종료 신호 (프론트 types.ts ``PipelineRunEvent``와 같은 어휘).
+# 이 중 하나가 나가면 그 실행은 끝났고 슬롯을 더 잡고 있을 이유가 없다.
+TERMINAL_EVENT_TYPES = frozenset({"done", "cancelled", "fatal"})
+
 BUSY_CODE = "run_slot_busy"
 BUSY_MESSAGE = (
     "이미 실행 중인 파이프라인이 있습니다. "
@@ -84,6 +88,50 @@ class RunSlots:
             return self._active.get(user_id, 0)
 
 
+class _OnceRelease:
+    """정확히 한 번만 도는 해제. 종료 이벤트와 ``finally``가 둘 다 불러도 안전하다."""
+
+    def __init__(self, slots: RunSlots, user_id: str) -> None:
+        self._slots = slots
+        self._user_id = user_id
+        self._done = False
+
+    def __call__(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._slots.release(self._user_id)
+
+
+def _is_terminal_event(text: str | None) -> bool:
+    """실행 이벤트 스트림의 **마지막** 이벤트인가.
+
+    프론트가 그리는 이벤트 타입과 같은 어휘를 쓴다(types.ts ``PipelineRunEvent``).
+    파싱에 실패하면 종료로 보지 않는다 — 슬롯을 일찍 놓느니 늦게 놓는 쪽이 안전하다.
+    """
+    if not text:
+        return False
+    try:
+        event = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(event, dict) and event.get("type") in TERMINAL_EVENT_TYPES
+
+
+def _release_on_terminal_event(send: Send, release: _OnceRelease) -> Send:
+    """``send``를 감싸 종료 이벤트가 나가는 순간 슬롯을 놓는다."""
+
+    async def wrapped(message) -> None:
+        await send(message)
+        kind = message.get("type")
+        if kind == "websocket.close" or (
+            kind == "websocket.send" and _is_terminal_event(message.get("text"))
+        ):
+            release()
+
+    return wrapped
+
+
 class RunAdmissionMiddleware:
     """실행 진입점에서만 도는 얇은 입장 통제.
 
@@ -116,10 +164,20 @@ class RunAdmissionMiddleware:
         if user_id is None or not self.slots.try_acquire(user_id):
             await self._busy(scope, receive, send)
             return
+        # 슬롯을 **실행이 끝나는 순간** 놓는다. WS에서 ``self.app(...)``은 소켓이
+        # 닫힐 때까지 반환하지 않으므로, 여기에만 기대면 슬롯이 "실행 시간"이
+        # 아니라 "소켓 수명" 동안 잡힌다 — 프론트가 실행 후 소켓을 열어 두면
+        # **자기 다음 실행이 429**가 된다 (이슈 17 리뷰 N-4).
+        # 그래서 종료 이벤트(done/fatal/cancelled)가 나가는 즉시 놓고, 그 이벤트가
+        # 영영 오지 않는 경우(에러·강제 종료)를 위해 finally를 안전망으로 남긴다.
+        release = _OnceRelease(self.slots, user_id)
         try:
-            await self.app(scope, receive, send)
+            if kind == "websocket":
+                await self.app(scope, receive, _release_on_terminal_event(send, release))
+            else:
+                await self.app(scope, receive, send)
         finally:
-            self.slots.release(user_id)
+            release()
 
     async def _busy(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":

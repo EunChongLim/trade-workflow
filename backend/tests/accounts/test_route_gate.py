@@ -31,6 +31,7 @@ from swing_trader.accounts.gate import (
     WS_METHOD,
     backend_owned_segments,
     is_public_static,
+    is_same_origin,
 )
 from swing_trader.main import app
 
@@ -207,10 +208,10 @@ def test_public_routes_are_reachable_without_a_session(anonymous):
     for method, path in sorted(PUBLIC_ROUTES):
         res = client.request(method, path, json={})
         assert res.status_code != 401, f"{method} {path} → 401 (공개여야 함)"
-    # HEAD /health: 게이트는 통과시킨다(401 아님). 라우트가 GET 전용이라 라우팅이
-    # 405로 답하는 건 게이트 밖의 일 — 헬스체크 도구가 "인증 필요"로 오해하지
-    # 않는 것이 여기서 보장하려는 바다.
-    assert anonymous(TestClient(app)).head("/health").status_code == 405
+    # HEAD /health: 게이트만 열어 두면 부족하다. FastAPI의 ``APIRoute``는
+    # Starlette과 달리 GET에 HEAD를 자동으로 붙이지 않아 예전에는 405였고,
+    # HEAD로 찌르는 헬스체크 도구에는 여전히 실패로 보였다 (이슈 17 리뷰 N-2).
+    assert anonymous(TestClient(app)).head("/health").status_code == 200
 
 
 def test_whitelisted_paths_all_exist_as_real_routes():
@@ -295,6 +296,34 @@ def test_backend_owned_segments_follow_late_registered_routers():
 
     assert not is_public_static("GET", "/late-arrival/thing", probe)
     assert not is_public_static("GET", "/late-arrival", probe)
+
+
+def test_segment_cache_survives_a_one_for_one_route_swap():
+    """라우트 **개수는 그대로인데 경로가 바뀐** 경우에도 캐시가 낡지 않는다.
+
+    개수만 세면 이 상황에서 옛 세그먼트 집합이 그대로 쓰이고, 새 라우터가 정적
+    예외로 새어 나간다 — "자가 치유"라는 주장의 유일한 빈틈이었다 (이슈 17 N-7).
+    """
+    from fastapi import FastAPI
+
+    from swing_trader.static_site import register_frontend_routes
+
+    probe = FastAPI()
+    register_frontend_routes(probe)
+
+    @probe.get("/first")
+    def _first() -> dict:
+        return {}
+
+    assert "first" in backend_owned_segments(probe)
+    assert not is_public_static("GET", "/first", probe)
+
+    # 1:1 교체 — 개수는 그대로, 경로 공간만 달라진다.
+    probe.routes[-1] = probe.routes[-1].__class__(
+        "/second", endpoint=_first, methods=["GET"]
+    )
+    assert "second" in backend_owned_segments(probe)
+    assert not is_public_static("GET", "/second", probe)
 
 
 def test_login_shell_is_reachable_without_a_session(anonymous, frontend_build):
@@ -419,6 +448,107 @@ def test_cross_site_origin_is_rejected_on_websocket_handshake():
         ):
             pass
     assert exc.value.code == 1008
+
+
+# ── 비루프백 노출에서의 same-origin (이슈 17 B-1 회귀) ─────────────────────
+#
+# 리뷰가 실측한 사고: ``-BindHost 0.0.0.0``으로 열면 **로그인 화면은 정상적으로
+# 뜨는데 아이디를 넣는 순간 403 "허용되지 않은 Origin"**이었다. 브라우저는
+# same-origin이어도 비-GET·WS에 ``Origin``을 붙이는데(Fetch 표준) 게이트가
+# 루프백 목록만 봤기 때문이다. 이 트랙의 존재 이유가 비루프백 접속이라
+# **완료 기준 자체가 localhost에서만 참**이었다.
+#
+# 근본 원인은 테스트에 있었다: ``bad_origin`` 검증이 ``evil.example`` 하나뿐이라
+# LAN Origin 시나리오가 어디에도 없었다. 그래서 아래 세 갈래를 모두 고정한다.
+
+LAN_HOST = "192.168.1.50:8000"
+LAN_ORIGIN = f"http://{LAN_HOST}"
+
+
+def test_lan_origin_with_matching_host_can_log_in(anonymous):
+    """LAN IP로 접속한 사용자의 로그인이 통과한다 — 설정 없이."""
+    from tests.conftest import TEST_OWNER_USERNAME, TEST_PASSWORD
+
+    client = anonymous(TestClient(app))
+    res = client.post(
+        "/auth/login",
+        json={"username": TEST_OWNER_USERNAME, "password": TEST_PASSWORD},
+        headers={"origin": LAN_ORIGIN, "host": LAN_HOST},
+    )
+    assert res.status_code == 200, res.text
+
+
+def test_lan_origin_with_matching_host_passes_on_every_unsafe_method():
+    """게이트를 지나면 그 뒤 라우트가 무엇을 하든 상관없다 — Origin만 본다.
+
+    (``raise_server_exceptions=False``: ``/settings``는 lifespan이 세팅하는 저장소를
+    필요로 한다. 여기서 보려는 것은 게이트 판정이므로 그 뒤 실패는 응답으로 받는다.)
+    """
+    client = TestClient(app, raise_server_exceptions=False)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        res = client.request(
+            method, "/settings", json={}, headers={"origin": LAN_ORIGIN, "host": LAN_HOST}
+        )
+        assert res.status_code != 403, f"{method} → {res.status_code} {res.text[:200]}"
+
+
+def test_lan_origin_with_matching_host_can_open_websockets():
+    with TestClient(app).websocket_connect(
+        "/ws/workspaces?prefix=user", headers={"origin": LAN_ORIGIN, "host": LAN_HOST}
+    ) as ws:
+        assert ws is not None
+
+
+def test_same_origin_relaxation_does_not_punch_a_csrf_hole():
+    """Origin은 브라우저가 채운다 — 우리 Host와 다르면 여전히 403."""
+    client = TestClient(app)
+    res = client.post(
+        "/settings", json={}, headers={"origin": LAN_ORIGIN, "host": "other.example"}
+    )
+    assert res.status_code == 403
+    assert res.json()["code"] == "bad_origin"
+
+    res = client.post(
+        "/settings", json={}, headers={"origin": "https://evil.example", "host": LAN_HOST}
+    )
+    assert res.status_code == 403
+    assert res.json()["code"] == "bad_origin"
+
+
+def test_same_origin_rejects_a_hostless_or_odd_scheme_origin():
+    for origin in ("null", "file://", "javascript:alert(1)", "ftp://192.168.1.50:8000"):
+        assert not is_same_origin(origin, LAN_HOST), origin
+    assert not is_same_origin(LAN_ORIGIN, None)
+    assert not is_same_origin(LAN_ORIGIN, "")
+
+
+def test_same_origin_normalizes_default_ports_and_case():
+    """TLS 종단 프록시 뒤: Origin은 https(443 생략), Host는 호스트명만 온다."""
+    assert is_same_origin("https://App.Example.com", "app.example.com")
+    assert is_same_origin("https://app.example.com", "app.example.com:443")
+    assert is_same_origin("http://app.example.com", "app.example.com:80")
+    # 포트가 실제로 다르면 same-origin이 아니다.
+    assert not is_same_origin("https://app.example.com:8443", "app.example.com")
+
+
+def test_explicit_allowlist_still_works_for_genuinely_cross_origin_setups(monkeypatch):
+    """프록시가 Host를 자기 값으로 바꿔 넘기는 배포 — 명시 목록이 탈출구다."""
+    monkeypatch.setenv("SWING_TRADER_ALLOWED_ORIGINS", "https://app.example.com")
+    client = TestClient(app, raise_server_exceptions=False)
+    res = client.post(
+        "/settings",
+        json={},
+        headers={"origin": "https://app.example.com", "host": "localhost:8000"},
+    )
+    assert res.status_code != 403, res.text
+    # 목록에 없는 교차 오리진은 그대로 막힌다.
+    blocked = client.post(
+        "/settings",
+        json={},
+        headers={"origin": "https://other.example", "host": "localhost:8000"},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["code"] == "bad_origin"
 
 
 def test_safe_methods_are_not_blocked_by_origin():

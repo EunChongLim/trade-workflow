@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from swing_trader.run_admission import (
     BUSY_CODE,
+    TERMINAL_EVENT_TYPES,
+    _is_terminal_event,
     BUSY_MESSAGE,
     MAX_CONCURRENT_RUNS_PER_USER,
     RUN_HTTP_ROUTES,
@@ -153,3 +155,46 @@ def test_non_run_routes_are_not_metered():
 
     assert TestClient(app).get("/nodes").status_code == 200
     assert app.state.run_slots._active == {}
+
+
+# ── 슬롯 수명 = 소켓 수명이 아니라 실행 구간 (이슈 17 리뷰 N-4) ──
+
+
+def test_terminal_event_detection():
+    assert TERMINAL_EVENT_TYPES == frozenset({"done", "cancelled", "fatal"})
+    assert _is_terminal_event('{"type": "done", "result": {}}') is True
+    assert _is_terminal_event('{"type": "cancelled"}') is True
+    assert _is_terminal_event('{"type": "fatal", "message": "x"}') is True
+    # 중간 이벤트로 슬롯을 일찍 놓아 버리면 상한이 무의미해진다.
+    assert _is_terminal_event('{"type": "node_progress", "done": 1}') is False
+    assert _is_terminal_event('{"type": "started"}') is False
+    # 파싱 불가는 종료로 보지 않는다(일찍 놓느니 늦게 놓는다).
+    assert _is_terminal_event("not json") is False
+    assert _is_terminal_event(None) is False
+    assert _is_terminal_event('["done"]') is False
+
+
+def test_slot_is_released_when_the_run_ends_not_when_the_socket_closes(monkeypatch):
+    """프론트가 실행 후 소켓을 열어 둬도 자기 다음 실행이 429가 되면 안 된다.
+
+    빈 스펙이라 시장 데이터에 손대지 않지만, 핸들러가 조립 시점에 lifespan 자원을
+    읽으므로 자리만 채워 준다(테스트는 lifespan 없이 돈다).
+    """
+    from swing_trader.main import app
+
+    for attr in ("data_source", "trade_client", "ledger", "disclosure_source",
+                 "issue_judge", "settings"):
+        if not hasattr(app.state, attr):
+            monkeypatch.setattr(app.state, attr, None, raising=False)
+    slots = app.state.run_slots
+    with TestClient(app).websocket_connect("/ws/pipeline/run") as ws:
+        ws.send_json({"spec": EMPTY_SPEC, "workspace": "draft"})
+        # 종료 이벤트를 받을 때까지 읽는다.
+        for _ in range(20):
+            event = json.loads(ws.receive_text())
+            if event["type"] in TERMINAL_EVENT_TYPES:
+                break
+        else:  # pragma: no cover - 종료 이벤트가 안 오면 그 자체가 회귀다
+            raise AssertionError("실행 종료 이벤트가 오지 않았다")
+        # 소켓은 아직 열려 있는데 슬롯은 이미 풀려 있어야 한다.
+        assert slots._active == {}, slots._active

@@ -417,6 +417,9 @@ if ($Prod) {
         Write-Note "외부 노출 바인드($BindHost) — 이 앱은 HTTPS를 자체 종단하지 않습니다."
         Write-Note 'nginx/Caddy 같은 리버스 프록시 뒤에 두고 프록시에서 TLS를 끝내세요.'
         Write-Note 'https 로 서비스한다면 SWING_TRADER_COOKIE_SECURE=1 도 함께 켜세요.'
+        Write-Note '프록시를 쓴다면 원래 Host 헤더를 보존하세요 (proxy_set_header Host $host).'
+        Write-Note '  바꿔 넘기면 로그인 화면은 뜨는데 로그인만 403 이 됩니다 — 그때는'
+        Write-Note '  SWING_TRADER_ALLOWED_ORIGINS 에 도메인을 명시하세요.'
     }
     else {
         Write-Ok "바인드 $BindHost — 이 머신에서만 접속 가능합니다."

@@ -104,6 +104,35 @@ def test_api_prefix_reaches_the_same_routes(frontend_build):
     assert client.get(API_PREFIX + "/auth/me").json()["role"] == "owner"
 
 
+def test_missing_api_paths_answer_in_json_not_html(frontend_build):
+    """오타난 엔드포인트가 200 HTML로 돌아오면 원인이 "서버가 이상하다"로 보인다.
+
+    프론트의 ``readError``는 응답을 JSON으로 읽는다. SPA 셸을 받으면 파싱 에러가
+    나면서 진짜 원인(경로 오타)이 지워진다 (이슈 17 리뷰 N-1).
+    """
+    client = TestClient(app)
+    for path in ("/api/does-not-exist", "/api/nodes/typo", "/api/api/health"):
+        res = client.get(path)
+        assert res.status_code == 404, f"{path} → {res.status_code}"
+        assert res.json()["code"] == "not_found", path
+        assert "text/html" not in res.headers["content-type"]
+
+
+def test_the_spa_shell_still_wins_for_non_api_paths(frontend_build):
+    """404 JSON 규칙이 화면 폴백까지 삼키면 안 된다."""
+    res = TestClient(app).get("/some/deep/link")
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]
+
+
+def test_head_works_for_the_shell_and_assets(frontend_build):
+    """헬스체크·프리페치 도구가 HEAD로 찔러도 405가 아니다 (이슈 17 리뷰 N-2)."""
+    client = TestClient(app)
+    assert client.head("/").status_code == 200
+    assert client.head("/assets/index-deadbeef.js").status_code == 200
+    assert client.head("/health").status_code == 200
+
+
 def test_api_prefix_preserves_root_path():
     """리버스 프록시 서브패스 배포 — ``/app/api/nodes`` → ``/app/nodes``."""
     client = TestClient(app, root_path="/app")
@@ -111,10 +140,10 @@ def test_api_prefix_preserves_root_path():
 
 
 def test_bare_api_prefix_is_not_a_route(frontend_build):
-    """``/api`` 단독은 ``/``가 된다 — SPA 셸(백엔드 라우트 아님)."""
+    """``/api`` 단독은 어느 라우트도 아니다 — SPA 셸이 아니라 404 JSON."""
     res = TestClient(app).get(API_PREFIX)
-    assert res.status_code == 200
-    assert "swing-trader" in res.text
+    assert res.status_code == 404
+    assert res.json()["code"] == "not_found"
 
 
 def test_websocket_paths_are_untouched_by_the_rewrite():

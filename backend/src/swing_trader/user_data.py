@@ -37,6 +37,7 @@ import re
 import shutil
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -229,9 +230,14 @@ def prune_ledger_tables(user_db: Path, global_db: Path) -> dict[str, int]:
 
     try:
         return _prune_verified(user_db, global_db, LEDGER_TABLES)
-    except sqlite3.DatabaseError:
+    except sqlite3.Error:
         # SQLite가 아닌 파일(옛 잔재·손상)일 수 있다. 정리는 부수적 작업이라
         # 여기서 이관 전체를 넘어뜨리면 안 된다 — 사본은 그대로 남는다.
+        #
+        # ``DatabaseError``가 아니라 **``sqlite3.Error`` 전체**를 잡는다: 이관
+        # 호출부(`migrate_global_to_owner`)의 바깥은 ``(MigrationError, OSError)``만
+        # 흡수하므로, ``InterfaceError``·``ProgrammingError`` 계열이 새면 부수
+        # 작업 하나 때문에 **이관 전체가 500으로 샌다** (이슈 17 리뷰 N-3).
         logger.warning("원장 사본 정리 건너뜀(DB로 열 수 없음): %s", user_db)
         return {}
 
@@ -241,7 +247,10 @@ def _prune_verified(
 ) -> dict[str, int]:
     """`prune_ledger_tables`의 알맹이 — 검증 → DROP. 예외는 호출자가 흡수한다."""
     dropped: dict[str, int] = {}
-    with sqlite3.connect(user_db) as ucon:
+    # ``closing`` + ``with con`` 두 겹인 이유: ``with sqlite3.connect(...)``는
+    # **트랜잭션** 컨텍스트일 뿐 커넥션을 닫지 않는다. Windows에서는 닫히지 않은
+    # 핸들이 GC까지 파일을 붙들어 이후 복사·삭제가 실패한다 (이슈 17 리뷰 N-3).
+    with closing(sqlite3.connect(user_db)) as ucon:
         present = [t for t in ledger_tables if _table_exists(ucon, t)]
         if not present:
             return {}
@@ -253,7 +262,7 @@ def _prune_verified(
                 "원장 사본 정리 보류 — 전역 원장 없음: %s (사본 %s)", global_db, counts
             )
             return {}
-        with sqlite3.connect(global_db) as gcon:
+        with closing(sqlite3.connect(global_db)) as gcon:
             for table, n in counts.items():
                 if not _table_exists(gcon, table) or _row_count(gcon, table) < n:
                     logger.error(
@@ -261,9 +270,10 @@ def _prune_verified(
                         global_db, user_db, n, table,
                     )
                     return {}
-        for table in present:
-            ucon.execute(f"DROP TABLE {table}")
-            dropped[table] = counts[table]
+        with ucon:  # DROP을 한 트랜잭션으로 커밋
+            for table in present:
+                ucon.execute(f"DROP TABLE {table}")
+                dropped[table] = counts[table]
     if dropped:
         logger.info("원장 사본 정리 완료: %s → %s", user_db, dropped)
     return dropped

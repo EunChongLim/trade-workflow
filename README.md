@@ -223,7 +223,7 @@ AI 조수는 Claude Code 구독 인증(API 키 비용 0원)을 씁니다. 토큰
 |---|---|---|
 | `SWING_TRADER_SESSION_TTL_DAYS` | `30` | 세션 만료 일수 |
 | `SWING_TRADER_COOKIE_SECURE` | *off* | `1`이면 세션 쿠키에 `Secure` 부여(**https 전용**). 기본 개발 환경은 `http://localhost`라 꺼져 있습니다 — 켜면 로그인이 되지 않습니다 |
-| `SWING_TRADER_ALLOWED_ORIGINS` | *비어 있음* | 허용 Origin 목록(쉼표 구분). **CSRF 판정과 CORS가 이 변수 하나를 공유합니다.** 루프백(`localhost`/`127.0.0.1`)은 포트와 무관하게 항상 허용되므로 보통 비워 둡니다 |
+| `SWING_TRADER_ALLOWED_ORIGINS` | *비어 있음* | **교차 오리진** 허용 목록(쉼표 구분). **CSRF 판정과 CORS가 이 변수 하나를 공유합니다.** 자기 자신(same-origin)과 루프백(`localhost`/`127.0.0.1`, 포트 무관)은 항상 허용되므로, 프론트를 **다른 오리진에서 따로 서빙**하거나 리버스 프록시가 `Host`를 바꿔 넘길 때만 채우면 됩니다 |
 
 > 기본 바인드는 `127.0.0.1`(이 머신에서만 접속 가능)입니다. 다른 사람도 접속하게 하려면 아래 [프로덕션 실행](#프로덕션-실행-여러-사람이-쓰는-경우)을 보세요.
 
@@ -267,6 +267,23 @@ pnpm start          # backend/ 에서 단일 워커 기동
   (`mode=실테스트`)·자동매매는 막혀 있습니다. 이 경계를 왜 이렇게 그었는지는
   [ADR 0012](docs/adr/0012-two-plane-multi-user-boundary.md).
 
+### 리버스 프록시 뒤에 둘 때 — `Host` 헤더를 보존하세요
+
+앱은 상태를 바꾸는 요청과 WebSocket 핸드셰이크에 대해 **`Origin`이 자기 자신인지**를
+`Host` 헤더와 대조해 판정합니다(CSRF 방어). 그래서 바인드 주소나 도메인이 무엇이든
+**설정 없이** 동작하지만, 프록시가 `Host`를 자기 값으로 바꿔 넘기면 그 대조가
+어긋나 로그인이 403이 됩니다. 원래 호스트를 그대로 넘기세요:
+
+```nginx
+proxy_set_header Host $host;                    # ← 이 줄이 핵심
+proxy_set_header Upgrade $http_upgrade;         # WebSocket
+proxy_set_header Connection "upgrade";
+proxy_pass http://127.0.0.1:8000;
+```
+
+바꿀 수 없는 프록시라면 `SWING_TRADER_ALLOWED_ORIGINS=https://내도메인`으로
+명시하세요. 증상은 항상 같습니다 — **로그인 화면은 뜨는데 로그인 버튼만 403**.
+
 **배포 관련 환경변수**
 
 | 변수 | 기본값 | 설명 |
@@ -274,6 +291,8 @@ pnpm start          # backend/ 에서 단일 워커 기동
 | `SWING_TRADER_HOST` | `127.0.0.1` | 바인드 주소. 비루프백으로 바꾸는 것이 곧 "외부에 연다"는 결정입니다 |
 | `SWING_TRADER_PORT` | `8000` | 바인드 포트 |
 | `SWING_TRADER_FRONTEND_DIST` | `frontend/dist` | 서빙할 프론트 빌드 디렉토리 |
+| `SWING_TRADER_ALLOWED_ORIGINS` | *비어 있음* | 교차 오리진 허용 목록. same-origin·루프백은 항상 허용되므로 **보통 필요 없습니다** — 프록시가 `Host`를 바꿔 넘기는 배포에서만 채웁니다 |
+| `SWING_TRADER_COOKIE_SECURE` | *off* | https로 서비스할 때 `1`. 켜면 브라우저가 http에서 쿠키를 보내지 않습니다 |
 
 ## 주요 개념 더 알아보기
 

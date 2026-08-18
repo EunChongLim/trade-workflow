@@ -33,7 +33,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -57,6 +57,11 @@ BUILD_MISSING_DETAIL = (
 
 # ``/api`` 접두사 — Vite 프록시의 rewrite 규칙과 같은 문자열.
 API_PREFIX = "/api"
+
+# 접두사를 벗기기 **전의** 경로를 담는 scope 키. 벗기고 나면 흔적이 남지 않아
+# "이 요청은 원래 API 호출이었다"를 폴백 핸들러에 전할 방법이 이것뿐이고,
+# 404 메시지에 사용자가 실제로 친 경로를 그대로 돌려주는 데도 쓴다.
+API_PREFIX_SCOPE_KEY = "swing_trader_api_original_path"
 
 
 def frontend_dist() -> Path:
@@ -101,8 +106,31 @@ def register_frontend_routes(app) -> None:
     """
     router = APIRouter()
 
-    @router.get("/{spa_path:path}", include_in_schema=False)
-    def serve_frontend(spa_path: str = "") -> Response:
+    @router.api_route(
+        "/{spa_path:path}", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    def serve_frontend(request: Request, spa_path: str = "") -> Response:
+        # 없는 API 경로에 HTML을 돌려주지 않는다 (이슈 17 리뷰 N-1).
+        #
+        # ``/api/oops``는 접두사가 벗겨진 뒤 어느 백엔드 라우트에도 매칭되지 않아
+        # 이 폴백까지 온다. 그때 SPA 셸(200 text/html)을 주면 프론트의
+        # ``res.json()``이 파싱 에러로 터지고, 원인이 "오타난 엔드포인트"가 아니라
+        # "서버가 이상하다"로 보인다. **데이터 경로였던 요청은 데이터 형식으로** 답한다.
+        #
+        # 판정 근거가 ``spa_path``가 아니라 scope 표식인 이유: 접두사는 게이트보다
+        # 바깥에서 이미 벗겨져 여기 도달할 땐 ``/api``가 남아 있지 않다.
+        # (``/api/api/x``처럼 겹쳐 쓴 경우만 문자열로도 남으므로 둘 다 본다.)
+        bare_prefix = API_PREFIX.lstrip("/")
+        original = request.scope.get(API_PREFIX_SCOPE_KEY)
+        if original or spa_path == bare_prefix or spa_path.startswith(bare_prefix + "/"):
+            asked = original or f"/{spa_path}"
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "detail": f"그런 API 경로가 없습니다: {asked}",
+                    "code": "not_found",
+                },
+            )
         dist = frontend_dist()
         asset = resolve_within(dist, spa_path)
         if asset is not None:
@@ -147,6 +175,7 @@ class ApiPrefixMiddleware:
                 rest = body[len(API_PREFIX):] or "/"
                 scope = dict(scope)
                 scope["path"] = root + rest
+                scope[API_PREFIX_SCOPE_KEY] = body
                 # raw_path는 바이트 원문 — 남겨 두면 일부 미들웨어가 옛 경로를
                 # 다시 읽는다. 재작성한 경로와 어긋나지 않도록 함께 지운다.
                 scope.pop("raw_path", None)

@@ -176,8 +176,16 @@ app.include_router(run_history_router)
 app.include_router(chat_router)
 
 
+# HEAD도 함께 등록한다 — FastAPI의 ``APIRoute``는 Starlette과 달리 GET에 HEAD를
+# 자동으로 붙이지 않는다. 게이트가 ``("HEAD", "/health")``를 공개해도 라우트가
+# 없으면 405라, HEAD로 찌르는 헬스체크 도구에는 여전히 실패로 보인다 (이슈 17 N-2).
 @app.get("/health")
 def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.head("/health", include_in_schema=False)
+def health_head() -> dict[str, str]:
     return {"status": "ok"}
 
 
