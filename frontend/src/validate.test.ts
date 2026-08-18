@@ -5,6 +5,7 @@ import type { CanvasNodeData } from "./CanvasNode";
 import type { NodeCategory, NodeMeta } from "./types";
 import {
   bypassBlockedReason,
+  dateRangeIssue,
   isBypassAllowed,
   isConnectionAllowed,
   isEmptyParamValue,
@@ -194,5 +195,70 @@ describe("isBypassAllowed", () => {
   it("금지 카테고리는 사람이 읽을 이유를 준다", () => {
     expect(bypassBlockedReason("source")).toBeTruthy();
     expect(bypassBlockedReason("filter")).toBeNull();
+  });
+});
+
+describe("dateRangeIssue — 기간 역전", () => {
+  it("end < start 면 사유를 낸다", () => {
+    expect(dateRangeIssue({ start_date: "2024-06-01", end_date: "2024-01-31" })).toBe(
+      "기간이 거꾸로입니다 — 시작 2024-06-01 → 종료 2024-01-31",
+    );
+  });
+
+  it("같은 날은 허용한다 (백엔드 검증도 end >= start)", () => {
+    expect(dateRangeIssue({ start_date: "2024-01-01", end_date: "2024-01-01" })).toBeNull();
+  });
+
+  it("정상 기간은 null", () => {
+    expect(dateRangeIssue({ start_date: "2024-01-01", end_date: "2024-03-31" })).toBeNull();
+  });
+
+  it("한쪽이 비었으면 건너뛴다 — 필수 누락 검사의 몫", () => {
+    expect(dateRangeIssue({ start_date: "2024-01-01" })).toBeNull();
+    expect(dateRangeIssue({ start_date: "2024-01-01", end_date: "" })).toBeNull();
+    expect(dateRangeIssue({ start_date: null, end_date: "2024-01-01" })).toBeNull();
+  });
+
+  it("날짜 파라미터가 없는 노드는 무관", () => {
+    expect(dateRangeIssue({ period: 20 })).toBeNull();
+  });
+
+  it("연도를 넘겨도 문자열 비교가 시간순과 일치한다", () => {
+    expect(dateRangeIssue({ start_date: "2025-01-01", end_date: "2024-12-31" })).not.toBeNull();
+    expect(dateRangeIssue({ start_date: "2024-12-31", end_date: "2025-01-01" })).toBeNull();
+  });
+});
+
+describe("validatePipelineForRun — 기간 역전 배선", () => {
+  const META_LIB: NodeMeta[] = [makeMeta("source"), makeMeta("meta")];
+
+  it("역전된 meta 노드를 실행 전에 잡는다", () => {
+    const nodes = [
+      makeNode("src", "source"),
+      makeNode("bt", "meta", { start_date: "2024-06-01", end_date: "2024-01-31" }),
+    ];
+    const issues = validatePipelineForRun(nodes, [makeEdge("src", "bt")], META_LIB);
+    expect(issues).toEqual([
+      { nodeId: "bt", reason: "기간이 거꾸로입니다 — 시작 2024-06-01 → 종료 2024-01-31" },
+    ]);
+  });
+
+  it("정상 기간이면 통과한다", () => {
+    const nodes = [
+      makeNode("src", "source"),
+      makeNode("bt", "meta", { start_date: "2024-01-01", end_date: "2024-03-31" }),
+    ];
+    expect(validatePipelineForRun(nodes, [makeEdge("src", "bt")], META_LIB)).toEqual([]);
+  });
+
+  it("필수 누락이 먼저면 기간 사유를 중복으로 쌓지 않는다", () => {
+    const lib = [makeMeta("source"), makeMeta("meta", ["max_positions"])];
+    const nodes = [
+      makeNode("src", "source"),
+      makeNode("bt", "meta", { start_date: "2024-06-01", end_date: "2024-01-31" }),
+    ];
+    const issues = validatePipelineForRun(nodes, [makeEdge("src", "bt")], lib);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].reason).toContain("필수 파라미터 누락");
   });
 });

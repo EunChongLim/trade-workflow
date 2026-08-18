@@ -56,6 +56,24 @@ export function isEmptyParamValue(v: unknown): boolean {
   return v === undefined || v === null || v === "";
 }
 
+/** 기간 파라미터 쌍의 역전 검사 — `end_date < start_date`.
+ *
+ *  백엔드 `TradeParams`/`BacktestParams`의 model_validator 미러.
+ *  거기서만 잡히면 사용자는 **긴 백테스트를 실행한 뒤에야** pydantic
+ *  덤프를 보게 된다. 실행 전에 해당 노드를 빨갛게 만드는 편이 낫다.
+ *
+ *  날짜는 `YYYY-MM-DD` 고정폭이라 문자열 비교 = 시간순 비교다
+ *  (Date 파싱 없이 타임존 함정도 피한다). 둘 중 하나라도 비어 있으면
+ *  "필수 파라미터 누락" 검사가 따로 처리하므로 여기선 건너뛴다. */
+export function dateRangeIssue(params: Record<string, unknown>): string | null {
+  const start = params["start_date"];
+  const end = params["end_date"];
+  if (typeof start !== "string" || typeof end !== "string") return null;
+  if (start === "" || end === "") return null;
+  if (end >= start) return null;
+  return `기간이 거꾸로입니다 — 시작 ${start} → 종료 ${end}`;
+}
+
 /** 연결 드래그 시점 차단 (React Flow isValidConnection) — 싼 구조 검사만.
  *
  *  max_inputs=1 카테고리(filter/score/output)의 중복 입력, 중복 엣지,
@@ -139,6 +157,12 @@ export function validatePipelineForRun(
         nodeId: node.id,
         reason: `필수 파라미터 누락: ${missing.join(", ")}`,
       });
+      continue;
+    }
+
+    const badRange = dateRangeIssue(data.params);
+    if (badRange) {
+      issues.push({ nodeId: node.id, reason: badRange });
     }
   }
 

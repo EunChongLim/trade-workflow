@@ -24,6 +24,41 @@ from .registry import get_node_class
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
+
+def format_param_error(exc: Exception) -> str:
+    """파라미터 검증 실패를 사람이 읽을 한 줄로.
+
+    pydantic ValidationError 를 그대로 문자열화하면 입력값 dict 덤프와
+    errors.pydantic.dev URL 까지 화면에 쏟아진다. 사용자가 알아야 하는 것은
+    "어느 필드가 왜 틀렸나" 뿐이므로 그것만 추린다.
+
+    - 필드 오류      → ``interval: 1 이상이어야 합니다``
+    - 모델 검증 오류 → ``end_date는 start_date 이상``  (loc 이 비어 있음)
+    """
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return str(exc)
+    try:
+        details = errors()
+    except Exception:  # pragma: no cover - pydantic 외 객체 방어
+        return str(exc)
+
+    messages: list[str] = []
+    for detail in details:
+        message = str(detail.get("msg", "")).strip()
+        # model_validator 가 ValueError 를 던지면 pydantic 이 접두를 붙인다.
+        if message.startswith("Value error, "):
+            message = message[len("Value error, ") :]
+        location = ".".join(str(part) for part in detail.get("loc", ()))
+        if location:
+            messages.append(f"{location}: {message}")
+        else:
+            messages.append(message)
+
+    if not messages:
+        return str(exc)
+    return " / ".join(messages)
+
 # 같은 레벨(상호 비의존) 노드 동시 실행 상한. pykrx는 네트워크 I/O 바운드라
 # 스레드가 GIL에도 효과적.
 _MAX_WORKERS = 4
@@ -176,7 +211,8 @@ class Pipeline:
                 params = cls.Params(**node_spec.params)
             except Exception as e:
                 raise PipelineValidationError(
-                    f"Invalid params for node {node_spec.id} ({node_spec.type}): {e}"
+                    f"{node_spec.id} ({node_spec.type}) 파라미터 오류: "
+                    f"{format_param_error(e)}"
                 ) from e
             incoming_count = len(self._reverse_adjacency[node_spec.id])
             if incoming_count < cls.min_inputs:

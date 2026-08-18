@@ -147,8 +147,15 @@ def test_validation_invalid_params():
         ],
         edges=[],
     )
-    with pytest.raises(PipelineValidationError, match="Invalid params"):
+    with pytest.raises(PipelineValidationError) as excinfo:
         Pipeline(spec)
+    message = str(excinfo.value)
+    # 사람이 읽을 한 줄이어야 한다 — 노드 식별 + 필드 + 사유.
+    assert "n1 (dummy_drop_rows) 파라미터 오류:" in message
+    assert "keep_top_n" in message
+    # pydantic 원본 덤프(입력값 dict·문서 URL)가 새어 나오면 안 된다.
+    assert "errors.pydantic.dev" not in message
+    assert "input_value" not in message
 
 
 def test_validation_output_rejects_two_inputs():
