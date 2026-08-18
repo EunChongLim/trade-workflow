@@ -86,6 +86,52 @@ export async function logout(): Promise<void> {
   await fetch(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => undefined);
 }
 
+// ── 사용자 관리 (소유자 전용, 감사 D3) ──────────────────────────────────────
+//
+// 인가 판정은 **서버**가 한다 (`accounts.py`의 owner_router + require_owner).
+// 프론트의 `isOwner(user)`는 화면을 그릴지 말지의 판정일 뿐, 그것만으로
+// 안전하다고 여기지 않는다 — 멤버가 이 함수를 직접 불러도 403이다.
+//
+// 응답에는 비밀번호가 **없다**(`PublicUser`). 여기서도 비밀번호는 요청 본문으로만
+// 흐르고, 어떤 상태에도 남기지 않는다.
+
+async function authJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, init);
+  if (!res.ok) {
+    throw new AuthError(res.status, await readDetail(res, `HTTP ${res.status}`));
+  }
+  return res.json() as Promise<T>;
+}
+
+export function listUsers(): Promise<AuthUser[]> {
+  return authJson<AuthUser[]>("/auth/users");
+}
+
+export function createMember(username: string, password: string): Promise<AuthUser> {
+  return authJson<AuthUser>("/auth/users", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function setUserDisabled(userId: string, disabled: boolean): Promise<AuthUser> {
+  return authJson<AuthUser>(`/auth/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ disabled }),
+  });
+}
+
+export async function deleteUser(userId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/users/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    throw new AuthError(res.status, await readDetail(res, `HTTP ${res.status}`));
+  }
+}
+
 /** WS 핸드셰이크가 ``onopen`` 없이 닫혔을 때 호출 — 미인증이면 로그인 화면을 띄운다.
  *
  *  **close code로 분기하지 않는 이유**: 라이브(uvicorn)에서 게이트는 accept 전에

@@ -63,12 +63,19 @@
   gap: 8px;
 }
 
+/* 히트 타깃 24×24 최소 보장 — 16px짜리 글리프 버튼은 조금만 겹쳐도(D4)
+   중앙 클릭이 옆 요소로 새어 나간다. 대비도 faint → muted로 올린다. */
 .collapseButton {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   background: transparent;
   border: none;
-  color: var(--text-faint);
-  font-size: 12px;
+  color: var(--text-muted);
+  font-size: 13px;
   line-height: 1;
   padding: 2px 4px;
   border-radius: 4px;
@@ -280,12 +287,21 @@
   color: var(--text);
 }
 
+/* 라이브러리 — 헤더(제목+접기)는 고정, 목록만 스크롤 (사이드바와 같은 골격).
+   aside 자체를 스크롤 상자로 두면 헤더가 스크롤 컨텐츠와 같은 상자에 갇혀
+   sticky 검색바에 덮인다 (D4). overflow는 여기서 끊고 목록에 넘긴다. */
 .library {
   grid-area: library;
   border-right: 1px solid var(--border);
   background: var(--bg-surface);
-  overflow-y: auto;
-  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.libraryHeader {
+  flex: 0 0 auto;
+  padding: 12px 12px 8px 12px;
 }
 
 .canvas {

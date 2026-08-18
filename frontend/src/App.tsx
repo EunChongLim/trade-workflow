@@ -56,6 +56,7 @@ import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { UserMenu } from "./UserMenu";
+import { UsersModal } from "./UsersModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { isOwner, useAuth } from "./auth-context";
 import { RunHistoryModal } from "./RunHistoryModal";
@@ -92,6 +93,7 @@ import { validatePipelineForRun } from "./validate";
 import { WorkspaceMenu, type WorkspaceRef } from "./WorkspaceMenu";
 import { WorkspaceToast, type ToastVariant } from "./WorkspaceToast";
 import {
+  deleteWorkspace,
   getWorkspace,
   listWorkspaces,
   nextAvailableName,
@@ -742,6 +744,8 @@ export default function App() {
   const [settingsFocusAuth, setSettingsFocusAuth] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // 사용자 관리 — 소유자 전용 (감사 D3)
+  const [usersOpen, setUsersOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
 
   // ── 자동매매 생존·상태 (감사 마찰 #10 · #6) ──────────────────────────────
@@ -1104,7 +1108,7 @@ export default function App() {
 
   // 전역 단축키 — 입력 포커스·모달 열림 중에는 동작하지 않는다.
   const modalOpen =
-    settingsOpen || autotradeOpen || tradeMonitorOpen || shortcutsOpen;
+    settingsOpen || autotradeOpen || tradeMonitorOpen || shortcutsOpen || usersOpen;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (modalOpen || isTypingTarget(e.target)) return;
@@ -1209,6 +1213,49 @@ export default function App() {
       }
     },
     [running, nodes, edges],
+  );
+
+  // 워크스페이스 삭제 (감사 D2 — 백엔드 DELETE는 있었는데 호출부가 없었다).
+  //
+  // **열려 있는 캔버스를 지웠을 때**: 화면도 비우고 드래프트(빈 캔버스)로
+  // 돌아간다. 근거 셋 —
+  //  1. 외부 삭제 경로(handleWorkspaceEvent의 workspace_deleted·isCurrent)가
+  //     이미 정확히 그렇게 한다. 내 삭제만 다르게 만들려면 "내가 낸 이벤트"를
+  //     억제해야 하고, DELETE 응답과 WS 이벤트 사이에 경쟁 상태가 생겨 결과가
+  //     비결정적이 된다. 같은 결말로 모으면 어느 쪽이 먼저 와도 같다.
+  //  2. 그래프를 화면에 남기면 currentWorkspace===null인 draft 미러가 그 내용을
+  //     서버 draft로 되밀어, 지운 것이 되살아난 것처럼 보인다.
+  //  3. 확인 대화상자가 "화면의 캔버스도 함께 비워집니다"를 미리 말한다.
+  const handleDeleteWorkspace = useCallback(
+    async (ref: WorkspaceRef) => {
+      if (running) {
+        window.alert(
+          "실행 중에는 캔버스를 삭제할 수 없습니다. 먼저 중지해 주세요.",
+        );
+        return;
+      }
+      try {
+        await deleteWorkspace(ref.namespace, ref.name);
+      } catch (e) {
+        setRunError(`워크스페이스 삭제 실패: ${(e as Error).message}`);
+        return;
+      }
+      setWorkspaceRefreshKey((k) => k + 1);
+      const isCurrent =
+        currentWorkspace?.namespace === ref.namespace &&
+        currentWorkspace?.name === ref.name;
+      if (isCurrent) {
+        resetHistory();
+        setNodes([]);
+        setEdges([]);
+        setSelectedId(null);
+        setRunResult(null);
+        setNodeStatus({});
+        setNodeRows({});
+        setCurrentWorkspace(null);
+      }
+    },
+    [running, currentWorkspace, resetHistory],
   );
 
   // ── slice 3: 워크스페이스 실시간 push (ADR 0007 결정 5번) ──
@@ -1457,6 +1504,12 @@ export default function App() {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+      {/* 사용자 관리 — 소유자 전용 (감사 D3). 자동매매 모달과 같은 규칙으로
+          **멤버에겐 아예 마운트하지 않는다**: 권한을 요청해서 열리는 화면이
+          아니라 소유자의 것이다. 인가의 진짜 판정은 서버가 한다. */}
+      {owner && (
+        <UsersModal open={usersOpen} onClose={() => setUsersOpen(false)} />
+      )}
       {/* 실행 이력은 임의의 과거 JSONL을 그리는 **최저신뢰 입력**이다 — 옛 스키마의
           런 하나가 throw하면 전역 폴백까지 내려가 캔버스째 사라진다. 여기서 끊는다.
           resetKeys에 open을 넣어 닫았다 열면 다시 시도한다. */}
@@ -1539,6 +1592,7 @@ export default function App() {
             currentWorkspace={currentWorkspace}
             onLoad={handleLoadWorkspace}
             onSave={handleSaveDraft}
+            onDelete={handleDeleteWorkspace}
             refreshKey={workspaceRefreshKey}
           />
           {aiModifiedBadge && (
@@ -1600,6 +1654,17 @@ export default function App() {
                 </span>
               )}
             </>
+          )}
+          {owner && (
+            <button
+              type="button"
+              className={styles.settingsButton}
+              onClick={() => setUsersOpen(true)}
+              title="사용자 관리 — 멤버 계정 추가·비활성화·삭제 (소유자 전용)"
+              aria-label="사용자 관리"
+            >
+              👥
+            </button>
           )}
           <button
             type="button"
@@ -1717,7 +1782,7 @@ export default function App() {
           </button>
         ) : (
           <>
-            <div className={styles.panelHeader}>
+            <div className={`${styles.libraryHeader} ${styles.panelHeader}`}>
               <h2 className={styles.sectionTitle}>노드 라이브러리</h2>
               <button
                 type="button"

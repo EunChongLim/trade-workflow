@@ -1,10 +1,23 @@
-/* 검색창 — 패널 최상단 sticky. 부모 aside의 12px 패딩을 음수 마진으로 덮어
-   스크롤 시 카드가 검색창 뒤로 지나가게 한다. */
+/* 노드 목록 = **스크롤 컨테이너**. 패널 제목·접기 버튼은 이 밖(App의
+   .libraryHeader)에 있다 — 접기 버튼이 sticky 검색바에 덮여 클릭이 먹히던
+   사고(D4)의 뿌리가 "둘이 같은 스크롤 상자 안에 있었다"는 것이라, 겹칠 수
+   있는 구조 자체를 없앤다. */
+.panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 12px 12px;
+}
+
+/* 검색창 — 스크롤 컨테이너 최상단 sticky. 좌우 음수 마진으로 패널 패딩까지
+   덮어 카드가 검색창 뒤로 지나가게 한다.
+   **top·margin-top은 음수 금지** — 음수면 앞 형제(헤더) 위로 올라타 클릭을
+   가로챈다. 이게 정확히 D4의 실패 모드였다(-12px가 접기 버튼 아래 8px를 덮음). */
 .searchBar {
   position: sticky;
-  top: -12px;
+  top: 0;
   z-index: 2;
-  margin: -12px -12px 10px -12px;
+  margin: 0 -12px 10px -12px;
   padding: 10px 12px 8px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-soft);

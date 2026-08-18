@@ -30,6 +30,30 @@
   background: var(--bg-hover);
 }
 
+/* 파괴적 조작 — 저장 버튼과 같은 골격이되 hover에서만 위험색을 띤다.
+   평소엔 조용히, 손이 닿으면 무엇인지 분명하게. */
+.deleteButton {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.deleteButton:hover:not(:disabled) {
+  background: var(--danger-tint);
+  border-color: var(--negative);
+  color: var(--negative);
+}
+
+.deleteButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .error {
   color: var(--warning);
   font-size: 14px;

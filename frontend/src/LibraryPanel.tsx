@@ -28,13 +28,17 @@ export function LibraryPanel() {
   );
 
   if (error) {
-    return <p className={styles.error}>라이브러리 로드 실패: {error}</p>;
+    return (
+      <div className={styles.panel}>
+        <p className={styles.error}>라이브러리 로드 실패: {error}</p>
+      </div>
+    );
   }
 
   const searching = query.trim() !== "";
 
   return (
-    <div>
+    <div className={styles.panel}>
       <div className={styles.searchBar}>
         <input
           type="search"
