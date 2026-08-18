@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import "./tokens.css";
 import App from "./App";
 import { AppErrorBoundary } from "./AppErrorBoundary";
+import { AuthGate } from "./AuthGate";
 import { initTheme } from "./theme";
 
 // 저장된 테마 선호를 첫 페인트 전에 <html data-theme>로 찍는다.
@@ -13,7 +14,12 @@ initTheme();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <App />
+      {/* 인증 게이트가 앱을 감싼다 (이슈 13 E항) — 로그인 전에는 App을 아예
+          마운트하지 않고, 도중에 세션이 끊기면 App은 그대로 둔 채 오버레이만
+          덮어 편집 중이던 캔버스를 잃지 않는다. */}
+      <AuthGate>
+        <App />
+      </AuthGate>
     </AppErrorBoundary>
   </StrictMode>,
 );

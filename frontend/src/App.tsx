@@ -48,6 +48,7 @@ import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
 import { ResultErrorBoundary } from "./ResultErrorBoundary";
 import { SettingsModal } from "./SettingsModal";
 import { ShortcutsModal } from "./ShortcutsModal";
+import { UserMenu } from "./UserMenu";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { ResultPanel } from "./ResultPanel";
@@ -1410,6 +1411,8 @@ export default function App() {
           </div>
         )}
         <div className={styles.headerActions}>
+          {/* 현재 사용자 + 로그아웃 (이슈 13 E항) */}
+          <UserMenu />
           <WorkspaceMenu
             currentWorkspace={currentWorkspace}
             onLoad={handleLoadWorkspace}

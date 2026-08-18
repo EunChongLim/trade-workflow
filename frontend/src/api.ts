@@ -9,6 +9,7 @@ import type {
   RecentFill,
   RecentOrder,
 } from "./types";
+import { notifyUnauthorized } from "./auth";
 
 const API_BASE = "/api";
 const WS_BASE = "/ws";
@@ -66,6 +67,9 @@ export async function putSettings(patch: {
 }
 
 async function readError(res: Response): Promise<ApiCallError> {
+  // 세션이 끊기면 AuthGate가 로그인 오버레이를 띄운다 (이슈 13 E항).
+  // 모든 REST 호출이 이 한 곳을 지나므로 호출부마다 401을 다루지 않아도 된다.
+  if (res.status === 401) notifyUnauthorized();
   let payload: ApiError = { detail: `HTTP ${res.status}` };
   try {
     payload = await res.json();

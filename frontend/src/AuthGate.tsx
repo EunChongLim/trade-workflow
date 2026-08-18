@@ -1,0 +1,246 @@
+/** 로그인 · 최초 소유자 부트스트랩 화면 (이슈 13 E항).
+ *
+ *  ## 캔버스를 잃지 않는 방법
+ *
+ *  세션이 도중에 끊겼을 때(만료·로그아웃·서버 재기동) 앱을 언마운트하고 로그인
+ *  화면으로 "전환"하면 편집 중이던 캔버스가 메모리에서 사라진다. 그래서 여기선
+ *  **children을 마운트한 채로 오버레이만 덮는다** — 재로그인하면 오버레이가
+ *  사라지고 작업이 그 자리에 그대로 있다. localStorage draft도 건드리지 않는다.
+ *
+ *  첫 진입에서 인증이 없을 때만(아직 아무것도 그리지 않은 상태) 화면 전체를
+ *  차지한다 — 그때는 잃을 것이 없다.
+ */
+
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+
+import styles from "./AuthGate.module.css";
+import {
+  bootstrapOwner,
+  getAuthState,
+  login as loginRequest,
+  logout as logoutRequest,
+  UNAUTHORIZED_EVENT,
+  type AuthState,
+  type AuthUser,
+} from "./auth";
+import { AuthContext } from "./auth-context";
+
+type Phase = "loading" | "locked" | "bootstrap" | "login" | "ready";
+
+function phaseOf(state: AuthState): Phase {
+  if (state.locked_reason) return "locked";
+  if (state.authenticated) return "ready";
+  return state.bootstrap_required ? "bootstrap" : "login";
+}
+
+interface FormProps {
+  mode: "login" | "bootstrap";
+  onSubmit: (username: string, password: string) => Promise<void>;
+}
+
+function CredentialsForm({ mode, onSubmit }: FormProps) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isBootstrap = mode === "bootstrap";
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (isBootstrap && password !== confirm) {
+      setError("비밀번호 확인이 일치하지 않습니다.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(username, password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "요청에 실패했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className={styles.form} onSubmit={handleSubmit}>
+      <h1 className={styles.title}>{isBootstrap ? "소유자 계정 만들기" : "로그인"}</h1>
+      <p className={styles.lead}>
+        {isBootstrap
+          ? "이 앱을 처음 실행했습니다. 관리 권한을 가질 소유자 계정을 만드세요. 이 화면은 한 번만 나타납니다."
+          : "swing-trader 계정으로 로그인하세요."}
+      </p>
+
+      <label className={styles.field}>
+        <span className={styles.label}>사용자명</span>
+        <input
+          className={styles.input}
+          name="username"
+          autoComplete="username"
+          autoFocus
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+      </label>
+
+      <label className={styles.field}>
+        <span className={styles.label}>비밀번호</span>
+        <input
+          className={styles.input}
+          name="password"
+          type="password"
+          autoComplete={isBootstrap ? "new-password" : "current-password"}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </label>
+
+      {isBootstrap && (
+        <label className={styles.field}>
+          <span className={styles.label}>비밀번호 확인</span>
+          <input
+            className={styles.input}
+            name="confirm"
+            type="password"
+            autoComplete="new-password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+          />
+        </label>
+      )}
+
+      {isBootstrap && (
+        <p className={styles.hint}>
+          사용자명은 영문/숫자로 시작하는 3~32자, 비밀번호는 8자 이상입니다.
+        </p>
+      )}
+
+      {error && (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      )}
+
+      <button className={styles.submit} type="submit" disabled={busy}>
+        {busy ? "처리 중…" : isBootstrap ? "소유자 계정 만들기" : "로그인"}
+      </button>
+    </form>
+  );
+}
+
+export function AuthGate({ children }: { children: ReactNode }) {
+  const [phase, setPhase] = useState<Phase>("loading");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [lockedReason, setLockedReason] = useState<string | null>(null);
+  /** 한 번이라도 앱을 그렸는가 — 그렸다면 다시는 언마운트하지 않는다. */
+  const [mountedApp, setMountedApp] = useState(false);
+  /** 세션이 도중에 끊김 → children 위에 오버레이 */
+  const [sessionLost, setSessionLost] = useState(false);
+
+  // 첫 진입 1회: 서버에 현재 상태를 묻는다. setState는 전부 응답 콜백 안에서만
+  // 일어난다 — 이펙트 본문에서 동기 setState를 하지 않기 위한 형태.
+  useEffect(() => {
+    let alive = true;
+    getAuthState()
+      .then((state) => {
+        if (!alive) return;
+        setLockedReason(state.locked_reason);
+        setUser(state.user);
+        setPhase(phaseOf(state));
+        if (state.authenticated) {
+          setMountedApp(true);
+          setSessionLost(false);
+        }
+      })
+      .catch(() => {
+        // 백엔드가 아직 안 떴을 수 있다 — 로그인 화면을 보여 주고 재시도에 맡긴다.
+        if (alive) setPhase("login");
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setSessionLost(true);
+      setUser(null);
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  const handleAuthenticated = useCallback((next: AuthUser) => {
+    setUser(next);
+    setPhase("ready");
+    setMountedApp(true);
+    setSessionLost(false);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await logoutRequest();
+    setUser(null);
+    setSessionLost(true);
+    setPhase("login");
+  }, []);
+
+  const contextValue = useMemo(
+    () => ({ user, onLogout: () => void handleLogout() }),
+    [user, handleLogout],
+  );
+
+  if (phase === "loading") {
+    return <div className={styles.screen}>확인 중…</div>;
+  }
+
+  if (phase === "locked") {
+    return (
+      <div className={styles.screen}>
+        <div className={styles.card}>
+          <h1 className={styles.title}>앱이 잠겼습니다</h1>
+          <p className={styles.error} role="alert">
+            {lockedReason}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const formMode = phase === "bootstrap" ? "bootstrap" : "login";
+  const submit = async (username: string, password: string) => {
+    const next =
+      formMode === "bootstrap"
+        ? await bootstrapOwner(username, password)
+        : await loginRequest(username, password);
+    handleAuthenticated(next);
+  };
+
+  // 아직 앱을 한 번도 그린 적이 없다 → 전체 화면 로그인(잃을 작업이 없다)
+  if (!mountedApp) {
+    return (
+      <div className={styles.screen}>
+        <div className={styles.card}>
+          <CredentialsForm mode={formMode} onSubmit={submit} />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <AuthContext.Provider value={contextValue}>
+      {children}
+      {sessionLost && (
+        <div className={styles.overlay} role="dialog" aria-modal="true" aria-label="다시 로그인">
+          <div className={styles.card}>
+            <p className={styles.notice}>
+              세션이 만료됐습니다. 다시 로그인하면 <strong>작업 중이던 캔버스가 그대로</strong>{" "}
+              돌아옵니다.
+            </p>
+            <CredentialsForm mode={formMode} onSubmit={submit} />
+          </div>
+        </div>
+      )}
+    </AuthContext.Provider>
+  );
+}
