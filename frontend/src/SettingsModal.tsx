@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ApiCallError, getSettings, putSettings } from "./api";
+import {
+  ApiCallError,
+  getSettings,
+  putSettings,
+  testAutotradeNotify,
+  type AutotradeNotifyState,
+  type NotifyTestResult,
+} from "./api";
+import { isOwner, useAuth } from "./auth-context";
 import { chatModelOptions } from "./chat-models";
 import { authTone } from "./claude-auth-tone";
 import {
@@ -35,6 +43,9 @@ export function SettingsModal({
 }: SettingsModalProps) {
   // 테마는 서버 설정이 아니라 브라우저 로컬 상태 — [저장]과 무관하게 즉시 적용된다.
   const themePref = useThemePref();
+  // 소유자 전용 UI의 **단일 판정점**(auth-context). 서버는 별개로 403/None을 낸다.
+  const { user } = useAuth();
+  const owner = isOwner(user);
   const [value, setValue] = useState("");
   const [chatModel, setChatModel] = useState("");
   const [turnTimeout, setTurnTimeout] = useState("");
@@ -43,6 +54,13 @@ export function SettingsModal({
   const [inflightEditable, setInflightEditable] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 자동매매 알림 (이슈 D). `notify`는 서버가 말해 주는 **현재 실상**(어디로
+  // 가는가·토큰이 있는가)이고, `chatId`는 편집 중인 입력값이다. 둘을 섞으면
+  // "저장 안 한 값"이 "지금 알림이 켜졌다"로 보인다.
+  const [notify, setNotify] = useState<AutotradeNotifyState | null>(null);
+  const [chatId, setChatId] = useState("");
+  const [notifyTest, setNotifyTest] = useState<NotifyTestResult | null>(null);
+  const [notifyTesting, setNotifyTesting] = useState(false);
   // Claude 연결 (이슈 04 → 12).
   // 이슈 04 당시 "상태는 버튼 클릭 시만"이었던 이유는 확인이 `claude -p` 실호출
   // (60초·토큰)이었기 때문이다. 이슈 12에서 조회가 `auth status --json`으로
@@ -73,6 +91,8 @@ export function SettingsModal({
           setInflightEditable(s.max_inflight_editable !== false);
           setChatModel(s.chat_model ?? "");
           setTurnTimeout(String(s.chat_turn_timeout_sec ?? 600));
+          setNotify(s.autotrade_notify ?? null);
+          setChatId(s.autotrade_notify?.chat_id ?? "");
           setLoaded(true);
         }
       })
@@ -88,6 +108,9 @@ export function SettingsModal({
       setInflightEditable(true);
       setChatModel("");
       setTurnTimeout("");
+      setNotify(null);
+      setChatId("");
+      setNotifyTest(null);
       setAuthStatus(null);
       setAuthMsg(null);
       setTokenInput("");
@@ -213,14 +236,22 @@ export function SettingsModal({
         max_inflight: inflightEditable ? Number(value) : undefined,
         chat_model: chatModel || undefined,
         chat_turn_timeout_sec: Number(turnTimeout),
+        // 멤버는 아예 보내지 않는다(403이 개인 설정 저장까지 통째로 깬다).
+        // 빈 문자열은 "알림 끄기"라 정상 값이므로 `undefined`로 접지 않는다.
+        autotrade_notify_chat_id: owner ? chatId.trim() : undefined,
       });
       setValue(String(saved.max_inflight));
       setChatModel(saved.chat_model ?? "");
       setTurnTimeout(String(saved.chat_turn_timeout_sec ?? 600));
+      setNotify(saved.autotrade_notify ?? null);
+      setChatId(saved.autotrade_notify?.chat_id ?? "");
       onClose();
     } catch (e) {
       if (e instanceof ApiCallError && e.status === 422) {
-        setError("입력 값을 확인해 주세요 (정수만 — 동시 요청 ≥1, 타임아웃 30~3600초).");
+        setError(
+          "입력 값을 확인해 주세요 — 동시 요청은 1 이상 정수, 타임아웃은 30~3600초, " +
+            "알림 chat_id는 숫자(예: 123456789, 그룹은 -1001234567890) 또는 @공개채널이름입니다.",
+        );
       } else {
         setError((e as Error).message);
       }
@@ -228,6 +259,30 @@ export function SettingsModal({
       setSaving(false);
     }
   };
+
+  /** [테스트 전송] — 실제로 텔레그램에 한 줄 보낸다. **자동 호출 지점 없음.** */
+  const onNotifyTest = async () => {
+    setNotifyTesting(true);
+    setNotifyTest(null);
+    try {
+      setNotifyTest(await testAutotradeNotify());
+    } catch (e) {
+      setNotifyTest({
+        ok: false,
+        reason: "request_failed",
+        detail: `서버에 요청하지 못했습니다 — ${(e as Error).message}`,
+        chat_id: "",
+      });
+    } finally {
+      setNotifyTesting(false);
+    }
+  };
+
+  // 저장되지 않은 편집이 남아 있으면 [테스트 전송]은 **저장된 값**으로 나간다.
+  // 그걸 모르면 "고쳤는데 왜 옛날 채널로 가지?"가 된다 — 미리 말한다.
+  const chatIdDirty = owner && notify !== null && chatId.trim() !== notify.chat_id;
+  // 알림이 실제로 살아 있으려면 대상과 토큰이 **둘 다** 있어야 한다.
+  const notifyOff = notify !== null && (!notify.effective_chat_id || !notify.bot_token_set);
 
   return (
     <div className={styles.backdrop} onClick={onClose} role="presentation">
@@ -309,6 +364,96 @@ export function SettingsModal({
             있습니다. 이 값은 안전 상한일 뿐 별도 제약은 없습니다 —
             무리하게 올리면 일부 조회가 실패할 수 있습니다.
           </p>
+
+          {/* 자동매매 알림 (이슈 D) — 거래 평면이라 소유자에게만 그린다.
+              chat_id는 **비밀이 아니라** 마스킹하지 않는다. 봇 토큰은 여전히
+              backend/.env 전용이고 값이 이 화면에 오지 않는다(존재 여부만). */}
+          {owner && notify && (
+            <>
+              <h4 className={styles.sectionTitle}>자동매매 알림 (텔레그램)</h4>
+              <p className={styles.hint}>
+                무인 실행 결과·주문 거부·자동매매 중지를 받을 텔레그램 대상입니다.
+                숫자 chat_id(예: <code>123456789</code>, 그룹·채널은{" "}
+                <code>-1001234567890</code>) 또는 <code>@공개채널이름</code>을 넣고
+                [저장]하세요. 비워 두면 알림이 꺼집니다.
+              </p>
+
+              {/* "지금 알림이 켜져 있는가" — 조용히 아무것도 안 가던 것이 이 이슈다. */}
+              {notifyOff ? (
+                <p className={styles.warning} role="status">
+                  ⚠️ 알림이 꺼져 있습니다 —{" "}
+                  {!notify.effective_chat_id && !notify.bot_token_set
+                    ? "받을 대상(chat_id)도 봇 토큰도 없습니다."
+                    : !notify.effective_chat_id
+                      ? "받을 대상(chat_id)이 비어 있습니다."
+                      : `봇 토큰이 없습니다 (backend/.env의 TELEGRAM_BOT_TOKEN — 설정 후 백엔드 재시작).`}{" "}
+                  이 상태에서는 자동매매가 실행되거나 실패해도 아무 메시지도 가지 않습니다.
+                </p>
+              ) : (
+                <p className={styles.notifyOn} role="status">
+                  ✅ 알림 켜짐 — <code>{notify.effective_chat_id}</code>
+                  {notify.source === "env" && ` (환경변수 ${notify.env_var})`}로 갑니다.
+                </p>
+              )}
+
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="autotrade-notify-chat-id">
+                  알림 chat_id
+                </label>
+                <input
+                  id="autotrade-notify-chat-id"
+                  className={`${styles.input} ${styles.inputWide}`}
+                  type="text"
+                  inputMode="text"
+                  placeholder="비워 두면 알림 꺼짐"
+                  value={chatId}
+                  disabled={loading || saving}
+                  onChange={(e) => setChatId(e.target.value)}
+                />
+              </div>
+
+              {/* 설정과 env가 다를 때 "왜 저기로 가지?"를 화면만 보고 풀 수 있게 한다. */}
+              {notify.env_chat_id && (
+                <p className={styles.hint}>
+                  환경변수 <code>{notify.env_var}</code>에 <code>{notify.env_chat_id}</code>이(가)
+                  있습니다 — 화면 없이 켜 두기 위한 <strong>폴백</strong>이라, 위 입력란에
+                  값이 있으면 <strong>항상 이 화면의 값이 이깁니다</strong>.
+                </p>
+              )}
+
+              {chatIdDirty && (
+                <p className={styles.hint}>
+                  ✏️ 입력란을 고쳤지만 아직 저장하지 않았습니다 — [테스트 전송]은{" "}
+                  <strong>저장된 값</strong>으로 나갑니다.
+                </p>
+              )}
+
+              <div className={styles.authRow}>
+                <button
+                  type="button"
+                  className={styles.authButton}
+                  onClick={() => void onNotifyTest()}
+                  disabled={notifyTesting || loading || saving}
+                  title="저장된 대상으로 텔레그램 메시지를 실제로 1건 보냅니다"
+                >
+                  {notifyTesting ? "보내는 중…" : "테스트 전송"}
+                </button>
+              </div>
+              <p className={styles.hint}>
+                실제 메시지 1건이 나갑니다. 이 버튼을 누를 때만 전송되며, 설정을
+                열거나 저장하는 것으로는 아무것도 보내지 않습니다.
+              </p>
+              {notifyTest && (
+                <p
+                  className={notifyTest.ok ? styles.authOk : styles.authBad}
+                  role="status"
+                >
+                  {notifyTest.ok ? "✅ 전송 성공" : "❌ 전송 실패"}
+                  {notifyTest.chat_id && ` (→ ${notifyTest.chat_id})`} — {notifyTest.detail}
+                </p>
+              )}
+            </>
+          )}
 
           <h4 className={styles.sectionTitle}>AI 조수 모델</h4>
           <p className={styles.hint}>

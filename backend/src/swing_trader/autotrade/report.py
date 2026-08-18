@@ -11,15 +11,20 @@
   운영 알림이 끊기는 것은 사고다.
 - 전역 `.cache/settings.json`은 활성 스펙·트레이딩 중지가 이미 사는 곳이고
   거래 평면은 소유자 전용(이슈 15 D항)이라 소유권·수명이 정확히 맞는다.
-- 설정 UI가 아직 없어 그 키를 넣을 화면이 없으므로, 봇 토큰과 같은
-  `backend/.env`에서 한 번에 끝낼 수 있도록 ``TELEGRAM_NOTIFY_CHAT_ID``
-  폴백을 둔다. 설정 키가 있으면 그쪽이 항상 이긴다.
+
+**설정 UI가 정본, env는 부팅용 폴백** (이슈 D):
+설정 모달 › 자동매매 알림에서 소유자가 chat_id를 넣는다(값이 비밀이 아니라
+마스킹하지 않는다 — 봇 **토큰**만 여전히 env 전용이고 화면에 나오지 않는다).
+``TELEGRAM_NOTIFY_CHAT_ID`` 환경변수는 화면 없이(헤드리스·최초 부팅) 알림을
+켜야 할 때를 위한 **폴백**으로 남는다. 둘 다 있으면 **설정 키가 항상 이긴다**
+— 사용자가 방금 화면에서 만진 값이 조용히 무시되는 것이 최악이기 때문이다.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -110,8 +115,38 @@ def should_notify_execution(outcome: Any) -> bool:
     return outcome.touched > 0
 
 
-def resolve_chat_id(settings: Any) -> str | None:
-    """알림 대상 chat_id — 전역 설정 우선, ``TELEGRAM_NOTIFY_CHAT_ID`` 폴백."""
+# 텔레그램 chat_id의 두 형태. 숫자(유저·그룹·채널 내부 ID, 그룹은 음수)이거나
+# ``@publicchannel``. 이 밖의 값은 전송 시점에 400으로 튕기므로, 저장 시점에
+# 막아 "설정은 했는데 조용히 아무것도 안 감"을 만들지 않는다.
+_CHAT_ID_NUMERIC = re.compile(r"^-?\d{1,32}$")
+_CHAT_ID_USERNAME = re.compile(r"^@[A-Za-z0-9_]{4,32}$")
+
+CHAT_ID_FORMAT_HINT = (
+    "chat_id는 숫자(예: 123456789, 그룹은 -1001234567890) 또는 "
+    "@공개채널이름 형식이어야 합니다."
+)
+
+
+def normalize_chat_id(raw: str | None) -> str:
+    """저장 전 정규화 — 앞뒤 공백 제거 + 형식 검증. 빈 값은 **알림 끄기**로 허용.
+
+    형식이 틀리면 ``ValueError``. 경계(설정 API)가 422로 옮긴다.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if _CHAT_ID_NUMERIC.match(value) or _CHAT_ID_USERNAME.match(value):
+        return value
+    raise ValueError(CHAT_ID_FORMAT_HINT)
+
+
+def env_chat_id() -> str:
+    """``TELEGRAM_NOTIFY_CHAT_ID`` 폴백 값 — 없으면 빈 문자열. 비밀이 아니다."""
+    return os.environ.get(ENV_CHAT_ID, "").strip()
+
+
+def setting_chat_id(settings: Any) -> str:
+    """전역 설정에 저장된 chat_id — 없거나 조회 실패면 빈 문자열."""
     raw = None
     if settings is not None:
         try:
@@ -119,9 +154,12 @@ def resolve_chat_id(settings: Any) -> str | None:
         except Exception:  # noqa: BLE001 — 알림이 트레이딩 틱을 깨선 안 된다
             _logger.exception("알림 chat_id 설정 조회 실패")
             raw = None
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return os.environ.get(ENV_CHAT_ID, "").strip() or None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def resolve_chat_id(settings: Any) -> str | None:
+    """알림 대상 chat_id — **설정 UI가 정본**, ``TELEGRAM_NOTIFY_CHAT_ID`` 폴백."""
+    return setting_chat_id(settings) or env_chat_id() or None
 
 
 def format_report(outcome: EodOutcome) -> str:

@@ -221,3 +221,27 @@
   padding: 5px 8px;
   user-select: all;
 }
+
+/* 자동매매 알림 (이슈 D) — chat_id는 88px 숫자 입력보다 길다(그룹은 -100…). */
+.inputWide {
+  width: 100%;
+  max-width: 260px;
+  flex: 1 1 auto;
+}
+
+/* "지금 알림이 켜져 있다" — 경고(.warning)의 짝. 조용한 실패의 반대말이라
+   눈에 걸려야 하지만 경고만큼 시끄러울 필요는 없다. */
+.notifyOn {
+  margin: 0 0 12px 0;
+  font-size: 12px;
+  color: var(--positive-fg);
+  line-height: 1.5;
+}
+
+.notifyOn code,
+.hint code {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  background: var(--bg-subtle);
+  border-radius: 4px;
+  padding: 1px 4px;
+}

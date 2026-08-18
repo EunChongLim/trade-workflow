@@ -31,6 +31,32 @@ export async function getNodes(): Promise<NodeMeta[]> {
   return res.json();
 }
 
+/** 자동매매 알림 채널의 **현재 실상** — 소유자 응답에만 실린다 (이슈 D).
+ *
+ *  `chat_id`(설정)와 `env_chat_id`(폴백)를 따로 주는 이유는 둘이 다를 때
+ *  "왜 저기로 가지?"가 화면만 보고 풀려야 하기 때문이다. `source`가 승자다.
+ *  봇 **토큰**은 값이 아니라 존재 여부(`bot_token_set`)만 온다.
+ */
+export interface AutotradeNotifyState {
+  /** 설정에 저장된 값. "" = 미설정. 비밀이 아니라 마스킹하지 않는다. */
+  chat_id: string;
+  /** TELEGRAM_NOTIFY_CHAT_ID 폴백 값. "" = 미설정. */
+  env_chat_id: string;
+  /** 지금 실제로 알림이 날아갈 대상. "" = **알림 꺼짐**. */
+  effective_chat_id: string;
+  source: "setting" | "env" | null;
+  bot_token_set: boolean;
+  env_var: string;
+}
+
+/** [테스트 전송] 결과 — 성공/실패 + 사람이 읽는 사유. */
+export interface NotifyTestResult {
+  ok: boolean;
+  reason: string;
+  detail: string;
+  chat_id: string;
+}
+
 /** 동시 in-flight KIS 요청 캡 (ADR 0004 "추가"). */
 export interface AppSettings {
   max_inflight: number;
@@ -41,6 +67,8 @@ export interface AppSettings {
   /** 공유 자원 정책(max_inflight)을 이 사용자가 바꿀 수 있는가 = 소유자인가.
    *  (이슈 14 C항 — 서버가 403으로 막지만, UI는 먼저 잠가서 알려 준다) */
   max_inflight_editable?: boolean;
+  /** 거래 평면이라 **멤버에게는 null** — 화면에 섹션 자체가 그려지지 않는다. */
+  autotrade_notify?: AutotradeNotifyState | null;
 }
 
 export async function getSettings(): Promise<AppSettings> {
@@ -53,6 +81,8 @@ export async function putSettings(patch: {
   max_inflight?: number;
   chat_model?: string;
   chat_turn_timeout_sec?: number;
+  /** "" = 알림 끄기(정상 값) — chat_model과 달리 빈 문자열을 걸러내면 안 된다. */
+  autotrade_notify_chat_id?: string;
 }): Promise<AppSettings> {
   const body: Record<string, unknown> = {};
   if (patch.max_inflight !== undefined) body.max_inflight = patch.max_inflight;
@@ -60,10 +90,26 @@ export async function putSettings(patch: {
     body.chat_model = patch.chat_model;
   if (patch.chat_turn_timeout_sec !== undefined)
     body.chat_turn_timeout_sec = patch.chat_turn_timeout_sec;
+  if (patch.autotrade_notify_chat_id !== undefined)
+    body.autotrade_notify_chat_id = patch.autotrade_notify_chat_id;
   const res = await fetch(`${API_BASE}/settings`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+/** 자동매매 알림 채널로 **실제 텔레그램 메시지 1건**을 보낸다 (이슈 D).
+ *
+ *  ⚠️ 진짜 전송이다 — 호출 지점은 설정 모달의 [테스트 전송] 버튼 **하나뿐**이고,
+ *  자동으로(열 때·저장할 때) 부르지 않는다. 설정만 해 두고 되는지 모르면
+ *  의미가 없어서 넣은 확인 수단이다.
+ */
+export async function testAutotradeNotify(): Promise<NotifyTestResult> {
+  const res = await fetch(`${API_BASE}/settings/autotrade-notify/test`, {
+    method: "POST",
   });
   if (!res.ok) throw await readError(res);
   return res.json();

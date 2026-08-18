@@ -5,12 +5,28 @@
 | `max_inflight` | 전역(`.cache/settings.json`) · **소유자만 변경** | KIS 동시 in-flight 캡은 공유 KisClient 하나에 걸리는 공유 자원 정책이다. 멤버가 바꾸면 남의 실행 속도·레이트 한도에 영향을 준다 (ADR 0004 "추가") |
 | `chat_model` | 개인(`.cache/users/<id>/settings.json`) | 자기 대화에만 적용. 비용도 소유자 구독 공유라 정책 차이가 없다 |
 | `chat_turn_timeout_sec` | 개인 | 턴 락이 사용자별이라(이슈 14 A항) 남의 턴을 늘리지 않는다 |
+| `autotrade_notify_chat_id` | 전역 · **소유자 전용** | 무인 자동매매 결과가 날아갈 채널. 거래 평면이라 소유자만(이슈 15 D항) — 멤버에게는 응답에 아예 담기지 않는다 |
 
 GET: 현재 설정 + `max_inflight_editable`(소유자 여부 — UI가 잠금 표시에 쓴다).
 PUT: 검증 → 저장소 영속 → (max_inflight만) 공유 KisClient에 라이브 적용.
-잘못된 값은 422, 멤버의 `max_inflight` 변경 시도는 403(저장·적용 모두 없음).
+잘못된 값은 422, 멤버의 `max_inflight`·`autotrade_notify_chat_id` 변경 시도는
+403(저장·적용 모두 없음).
 
 chat_model·chat_turn_timeout_sec은 다음 턴부터 반영(어댑터가 매 턴 재조회).
+
+## 자동매매 알림 (이슈 D)
+
+리뷰어 실측으로 드러난 구멍: chat_id를 넣을 **화면이 없어** 모든 알림이
+"생략 — chat_id 미설정" 한 줄로 끝나고 있었다. 이 저장소의 기록된 선호는
+"설정 노브는 env가 아니라 UI 모달"이므로 여기서 세 가지를 준다.
+
+1. `autotrade_notify_chat_id` 읽기/쓰기 — **마스킹하지 않는다**. chat_id는
+   채널 식별자이지 비밀이 아니다. 봇 **토큰**은 여전히 env 전용이고 값이
+   응답에 실리지 않는다(`bot_token_set` 불리언만).
+2. 지금 알림이 실제로 켜져 있는지 — `effective_chat_id`·`source`. 화면이
+   "설정했다"가 아니라 "**지금 어디로 간다**"를 말할 수 있어야 한다.
+3. `POST /settings/autotrade-notify/test` — 실제로 한 줄 보내 본다.
+   **자동으로 절대 보내지 않는다**(명시적 버튼만). 소유자 전용.
 """
 
 from __future__ import annotations
@@ -18,11 +34,20 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictInt, field_validator
 
+from ..autotrade.report import (
+    ENV_CHAT_ID,
+    SETTING_KEY_CHAT_ID,
+    env_chat_id,
+    normalize_chat_id,
+    resolve_chat_id,
+    setting_chat_id,
+)
 from ..dependencies import (
     get_current_user,
     get_kis_client,
     get_settings,
     get_user_settings,
+    require_owner,
 )
 from ..settings import DEFAULT_MAX_INFLIGHT, DEFAULT_CHAT_MODEL, DEFAULT_CHAT_TURN_TIMEOUT_SEC, SettingsStore
 
@@ -31,6 +56,34 @@ router = APIRouter()
 _KEY_INFLIGHT = "max_inflight"
 _KEY_CHAT_MODEL = "chat_model"
 _KEY_TURN_TIMEOUT = "chat_turn_timeout_sec"
+
+# [테스트 전송]이 실제로 보내는 한 줄. 자동매매 알림과 같은 봇·같은 채널이라
+# 사용자가 "이 채널로 온다"를 눈으로 확인하는 것이 이 기능의 전부다.
+TEST_MESSAGE = (
+    "[자동매매·알림 테스트] 이 메시지가 보이면 알림 채널이 살아 있습니다.\n"
+    "실행 결과·주문 거부·중지 알림이 이 채널로 옵니다."
+)
+
+
+class AutotradeNotifyState(BaseModel):
+    """자동매매 알림 채널의 **현재 실상** — 소유자에게만 실린다.
+
+    `chat_id`(설정)와 `env_chat_id`(폴백)를 따로 보여주는 이유: 둘이 다를 때
+    "왜 저기로 가지?"가 화면만 보고 풀려야 한다. `source`가 승자를 말한다.
+    """
+
+    # 설정에 저장된 값. "" = 미설정. 비밀이 아니라 마스킹하지 않는다.
+    chat_id: str
+    # TELEGRAM_NOTIFY_CHAT_ID 폴백 값. "" = 미설정.
+    env_chat_id: str
+    # 지금 실제로 알림이 날아갈 대상. "" = **알림 꺼짐**.
+    effective_chat_id: str
+    # 누가 이겼나 — "setting" | "env" | None(둘 다 없음).
+    source: str | None
+    # 봇 토큰 존재 여부만. 값은 어떤 경로로도 응답에 싣지 않는다.
+    bot_token_set: bool
+    # 폴백 환경변수 이름 — 화면 안내가 문자열을 하드코딩하지 않도록.
+    env_var: str = ENV_CHAT_ID
 
 
 class SettingsState(BaseModel):
@@ -41,6 +94,8 @@ class SettingsState(BaseModel):
     chat_turn_timeout_sec: int
     # 이 사용자가 공유 자원 정책을 바꿀 수 있는가 (= 소유자인가).
     max_inflight_editable: bool = True
+    # 거래 평면이라 **멤버에게는 None** — 화면에 섹션 자체가 안 그려진다.
+    autotrade_notify: AutotradeNotifyState | None = None
 
 
 class SettingsPatch(BaseModel):
@@ -50,6 +105,9 @@ class SettingsPatch(BaseModel):
     chat_model: str | None = None
     # 30초 미만은 정상 턴도 끊는다 — 하한 30, 상한 1시간
     chat_turn_timeout_sec: StrictInt = Field(default=None, ge=30, le=3600)  # type: ignore[assignment]
+    # None=미변경. **빈 문자열은 "알림 끄기"라 정상 값**이다 — 되돌릴 길이
+    # 없으면 한 번 켠 알림을 화면에서 끌 수 없다.
+    autotrade_notify_chat_id: str | None = None
 
     @field_validator("chat_model")
     @classmethod
@@ -58,6 +116,40 @@ class SettingsPatch(BaseModel):
             raise ValueError("chat_model은 빈 문자열이 허용되지 않는다")
         return v
 
+    @field_validator("autotrade_notify_chat_id")
+    @classmethod
+    def _valid_chat_id(cls, v: str | None) -> str | None:
+        # 형식 검증을 저장 시점에 한다 — 틀린 값을 받아 두면 사고 당일에야
+        # "텔레그램 400"으로 알게 된다. 여기서 막으면 화면에서 바로 안다.
+        return None if v is None else normalize_chat_id(v)
+
+
+class NotifyTestResult(BaseModel):
+    """[테스트 전송] 결과 — 성공/실패와 **사람이 읽는 사유**."""
+
+    ok: bool
+    reason: str
+    detail: str
+    # 어디로 보내려 했는지. 비밀이 아니라 그대로 보여 준다("" = 대상 없음).
+    chat_id: str = ""
+
+
+def _notify_state(global_store: SettingsStore) -> AutotradeNotifyState:
+    # 지연 import — 노드 라이브러리(pandas·httpx)를 설정 라우터가 import 시점에
+    # 끌어오지 않게 한다. 나머지 이유는 없다.
+    from ..nodes.library.notify import bot_token_is_set
+
+    stored = setting_chat_id(global_store)
+    from_env = env_chat_id()
+    effective = stored or from_env
+    return AutotradeNotifyState(
+        chat_id=stored,
+        env_chat_id=from_env,
+        effective_chat_id=effective,
+        source=("setting" if stored else ("env" if from_env else None)),
+        bot_token_set=bot_token_is_set(),
+    )
+
 
 def _state(global_store: SettingsStore, mine: SettingsStore, is_owner: bool) -> SettingsState:
     return SettingsState(
@@ -65,6 +157,7 @@ def _state(global_store: SettingsStore, mine: SettingsStore, is_owner: bool) -> 
         chat_model=mine.get(_KEY_CHAT_MODEL, DEFAULT_CHAT_MODEL),
         chat_turn_timeout_sec=mine.get(_KEY_TURN_TIMEOUT, DEFAULT_CHAT_TURN_TIMEOUT_SEC),
         max_inflight_editable=is_owner,
+        autotrade_notify=_notify_state(global_store) if is_owner else None,
     )
 
 
@@ -100,4 +193,42 @@ def put_settings_state(
         mine.set(_KEY_CHAT_MODEL, patch.chat_model)
     if patch.chat_turn_timeout_sec is not None:
         mine.set(_KEY_TURN_TIMEOUT, patch.chat_turn_timeout_sec)
+    if patch.autotrade_notify_chat_id is not None:
+        if not is_owner:
+            # max_inflight와 같은 이유로 조용히 무시하지 않는다 — 거래 평면은
+            # 소유자 전용이고, "바꾼 줄 알고 있는" 상태가 더 나쁘다.
+            raise HTTPException(
+                status_code=403,
+                detail="자동매매 알림 대상은 거래 평면 설정이라 소유자만 변경할 수 있습니다.",
+            )
+        store.set(SETTING_KEY_CHAT_ID, patch.autotrade_notify_chat_id)
     return _state(store, mine, is_owner)
+
+
+@router.post("/settings/autotrade-notify/test", response_model=NotifyTestResult)
+def post_autotrade_notify_test(
+    store: SettingsStore = Depends(get_settings),
+    _owner=Depends(require_owner),
+) -> NotifyTestResult:
+    """실제로 텔레그램 한 줄을 보내 본다 — **명시적 버튼에서만** 호출된다.
+
+    설정만 해 두고 되는지 모르면 의미가 없다는 것이 이 엔드포인트의 전부다.
+    자동 호출 지점은 하나도 없다(저장 시에도 보내지 않는다) — 설정 화면을
+    열었다는 이유로 사용자 채널에 메시지가 쌓이면 그게 사고다.
+    """
+    chat_id = resolve_chat_id(store)
+    if not chat_id:
+        return NotifyTestResult(
+            ok=False,
+            reason="no_chat_id",
+            detail=(
+                "알림 대상 chat_id가 비어 있어 보낼 곳이 없습니다 — 위 입력란에 "
+                f"채우고 [저장]한 뒤 다시 시도하세요(또는 {ENV_CHAT_ID} 환경변수)."
+            ),
+        )
+    from ..nodes.library.notify import send_telegram_message_detailed
+
+    result = send_telegram_message_detailed(chat_id, TEST_MESSAGE)
+    return NotifyTestResult(
+        ok=result.ok, reason=result.reason, detail=result.detail, chat_id=chat_id
+    )

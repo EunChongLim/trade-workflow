@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from swing_trader.autotrade import report as rp
 from swing_trader.autotrade.report import (
     ENV_CHAT_ID,
@@ -234,3 +236,55 @@ def test_notify_execution_never_raises(tmp_path, monkeypatch):
     st = SettingsStore(tmp_path / "settings.json")
     st.set(SETTING_KEY_CHAT_ID, "owner-chat")
     assert notify_execution(st, _exec(submitted=1)) is False
+
+
+# ── chat_id 정규화·출처 (이슈 D) ─────────────────────────────────────────────
+#
+# 설정 UI가 생기면서 "저장 시점에 형식을 막는다"가 새 규약이 됐다. 틀린 값을
+# 받아 두면 사고 당일 텔레그램 400으로야 알게 되는데, 그때는 이미 알림이 없다.
+
+
+def test_normalize_chat_id_accepts_the_two_real_shapes():
+    from swing_trader.autotrade.report import normalize_chat_id
+
+    assert normalize_chat_id("  123456789  ") == "123456789"
+    assert normalize_chat_id("-1001234567890") == "-1001234567890"
+    assert normalize_chat_id("@my_channel") == "@my_channel"
+
+
+def test_normalize_chat_id_empty_means_notifications_off():
+    from swing_trader.autotrade.report import normalize_chat_id
+
+    # 되돌릴 길이 없으면 한 번 켠 알림을 화면에서 끌 수 없다 — 빈 값은 정상.
+    assert normalize_chat_id("") == ""
+    assert normalize_chat_id("   ") == ""
+    assert normalize_chat_id(None) == ""
+
+
+@pytest.mark.parametrize(
+    "bad", ["abc", "12 34", "@ab", "@bad-name", "123abc", "+8210", "12345678901234567890" * 3]
+)
+def test_normalize_chat_id_rejects_junk(bad):
+    from swing_trader.autotrade.report import normalize_chat_id
+
+    with pytest.raises(ValueError):
+        normalize_chat_id(bad)
+
+
+def test_setting_and_env_sources_are_separately_readable(tmp_path, monkeypatch):
+    """화면이 "왜 저기로 가지?"를 답하려면 승자만이 아니라 **양쪽**을 알아야 한다."""
+    from swing_trader.autotrade.report import env_chat_id, setting_chat_id
+
+    st = SettingsStore(tmp_path / "settings.json")
+    monkeypatch.setenv(ENV_CHAT_ID, "env-777")
+    assert (setting_chat_id(st), env_chat_id()) == ("", "env-777")
+    st.set(SETTING_KEY_CHAT_ID, " 42 ")
+    assert (setting_chat_id(st), env_chat_id()) == ("42", "env-777")
+    assert resolve_chat_id(st) == "42"  # 설정이 정본
+
+
+def test_setting_chat_id_survives_broken_store():
+    from swing_trader.autotrade.report import setting_chat_id
+
+    assert setting_chat_id(_Boom()) == ""
+    assert setting_chat_id(None) == ""

@@ -173,6 +173,10 @@ OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # 사용자 관리
         ("GET", "/auth/users"),
         ("POST", "/auth/users"),
+        # 자동매매 알림 [테스트 전송] — 소유자의 텔레그램 채널로 **실제 메시지**를
+        # 쏜다. 거래 평면 설정(이슈 15 D항)이라 소유자 전용이고, `/settings`는
+        # 멤버도 쓰는 라우터라 서브트리가 아닌 이 한 경로만 잠근다.
+        ("POST", "/settings/autotrade-notify/test"),
     }
 )
 # path 파라미터가 있는 소유자 전용 경로는 접두사로 판정(경로 템플릿 매칭 불가 —
