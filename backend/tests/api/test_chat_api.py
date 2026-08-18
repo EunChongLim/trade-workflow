@@ -223,10 +223,28 @@ class FakeAuth:
         self.saved: list[str] = []
         self.cleared = 0
         self.opened: list[str] = []
+        self.verified = 0
         self._token = False
+        self.console_supported = True
+
+    def _base(self):
+        return {
+            "connected": True,
+            "detail": "로그인됨",
+            "token_saved": self._token,
+            "logged_in": True,
+            "verified": None,
+            "account": {"email": "me@example.com", "org_name": "org",
+                        "subscription_type": "max", "auth_method": "claude.ai"},
+            "console_supported": self.console_supported,
+        }
 
     def status(self):
-        return {"connected": True, "detail": "연결됨", "token_saved": self._token}
+        return self._base()
+
+    def verify(self):
+        self.verified += 1
+        return self._base() | {"verified": True, "detail": "연결됨 — 실제 호출 확인"}
 
     def save_token(self, token):
         if " " in token:
@@ -241,6 +259,8 @@ class FakeAuth:
     def open_login_window(self, mode):
         if mode not in ("login", "setup-token"):
             raise ValueError("bad mode")
+        if not self.console_supported:
+            raise RuntimeError("콘솔 미지원")
         self.opened.append(mode)
 
 
@@ -252,11 +272,36 @@ def auth_client(client):
 
 
 def test_claude_auth_status(auth_client):
+    fake: FakeAuth = auth_client.app.state.claude_auth
     res = auth_client.get("/chat/claude-auth/status")
     assert res.status_code == 200
-    assert res.json()["connected"] is True
+    body = res.json()
+    assert body["connected"] is True
     # 토큰 값 미노출 — boolean만
+    assert "token" not in body
+    # 이슈 12 A — 싼 조회는 실호출을 하지 않는다 + 계정 식별을 준다
+    assert fake.verified == 0
+    assert body["verified"] is None
+    assert body["account"]["email"] == "me@example.com"
+    assert body["console_supported"] is True
+
+
+def test_claude_auth_verify_is_separate_action(auth_client):
+    """비싼 실호출 검증은 별도 엔드포인트 — 기본 상태 조회를 느리게 만들지 않는다."""
+    fake: FakeAuth = auth_client.app.state.claude_auth
+    res = auth_client.post("/chat/claude-auth/verify")
+    assert res.status_code == 200
+    assert fake.verified == 1
+    assert res.json()["verified"] is True
     assert "token" not in res.json()
+
+
+
+def test_claude_auth_open_login_501_when_console_unsupported(auth_client):
+    """콘솔 창은 보조 수단 — 미지원이면 501, 웹 복구 흐름은 그대로 산다."""
+    auth_client.app.state.claude_auth.console_supported = False
+    res = auth_client.post("/chat/claude-auth/open-login", json={"mode": "setup-token"})
+    assert res.status_code == 501
 
 
 def test_claude_auth_token_save_and_delete(auth_client):

@@ -691,6 +691,8 @@ export default function App() {
   );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 채팅의 [연결 복구]로 연 경우 Claude 연결 섹션까지 스크롤 (이슈 12 C)
+  const [settingsFocusAuth, setSettingsFocusAuth] = useState(false);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(true);
@@ -1321,6 +1323,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        focusClaudeAuth={settingsFocusAuth}
       />
       <AutotradeModal
         open={autotradeOpen}
@@ -1456,7 +1459,10 @@ export default function App() {
           <button
             type="button"
             className={styles.settingsButton}
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setSettingsFocusAuth(false); // 일반 진입 — 맨 위부터
+              setSettingsOpen(true);
+            }}
             title="설정"
             aria-label="설정"
           >
@@ -1771,6 +1777,10 @@ export default function App() {
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}
             onWorkspaceWritten={handleWorkspaceWritten}
+            onOpenSettings={() => {
+              setSettingsFocusAuth(true);
+              setSettingsOpen(true);
+            }}
           />
         </div>
       )}

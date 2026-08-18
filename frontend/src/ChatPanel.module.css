@@ -325,3 +325,58 @@
   background: var(--accent-disabled);
   cursor: not-allowed;
 }
+
+/* Claude 연결 게이트 배너 + 복구 카드 (이슈 12 C·D) */
+.authBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--warning-tint);
+  border-bottom: 1px solid var(--warning-border);
+  font-size: 12px;
+  color: var(--warning-fg);
+  flex-shrink: 0;
+}
+
+.authCard {
+  align-self: flex-start;
+  max-width: 280px;
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.authCardTitle {
+  font-size: 12px;
+  color: var(--warning-fg);
+}
+
+.authCardBody {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.authRecoverButton {
+  align-self: flex-start;
+  flex-shrink: 0;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: none;
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.authRecoverButton:hover {
+  background: var(--accent-hover);
+}

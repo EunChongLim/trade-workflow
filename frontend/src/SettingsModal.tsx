@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ApiCallError, getSettings, putSettings } from "./api";
 import { chatModelOptions } from "./chat-models";
 import {
+  SETUP_TOKEN_COMMAND,
   deleteClaudeToken,
   getClaudeAuthStatus,
   openClaudeLogin,
   saveClaudeToken,
+  verifyClaudeConnection,
   type ClaudeAuthStatus,
 } from "./chat";
 import styles from "./SettingsModal.module.css";
@@ -21,9 +23,15 @@ import {
 export interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  /** 열자마자 Claude 연결 섹션으로 스크롤 — 채팅의 [연결 복구] 진입점 (이슈 12 C). */
+  focusClaudeAuth?: boolean;
 }
 
-export function SettingsModal({ open, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  open,
+  onClose,
+  focusClaudeAuth = false,
+}: SettingsModalProps) {
   // 테마는 서버 설정이 아니라 브라우저 로컬 상태 — [저장]과 무관하게 즉시 적용된다.
   const themePref = useThemePref();
   const [value, setValue] = useState("");
@@ -32,11 +40,16 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Claude 연결 (이슈 04) — 상태는 버튼 클릭 시만 확인 (사용자 확정)
+  // Claude 연결 (이슈 04 → 12).
+  // 이슈 04 당시 "상태는 버튼 클릭 시만"이었던 이유는 확인이 `claude -p` 실호출
+  // (60초·토큰)이었기 때문이다. 이슈 12에서 조회가 `auth status --json`으로
+  // 바뀌어 즉시·무료가 됐으므로, 열자마자 1회 조회해 계정을 보여준다.
+  // 비싼 실호출은 [호출 테스트]로 분리돼 여전히 명시 클릭에만 돈다.
   const [authStatus, setAuthStatus] = useState<ClaudeAuthStatus | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState("");
+  const authSectionRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -76,7 +89,29 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     };
   }, [open]);
 
-  // ── Claude 연결 핸들러 (이슈 04) ──────────────────────────────────────────
+  // ── Claude 연결 핸들러 (이슈 04 → 12) ─────────────────────────────────────
+
+  // 열자마자 싼 조회 1회 — 계정 식별을 즉시 띄운다 (모델 호출 없음).
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getClaudeAuthStatus()
+      .then((s) => {
+        if (!cancelled) setAuthStatus(s);
+      })
+      .catch(() => {
+        // 조회 실패는 조용히 — 사용자가 [연결 확인]으로 재시도할 수 있다
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  // 채팅의 [연결 복구]로 들어온 경우 해당 섹션까지 스크롤
+  useEffect(() => {
+    if (!open || !focusClaudeAuth) return;
+    authSectionRef.current?.scrollIntoView({ block: "start" });
+  }, [open, focusClaudeAuth, authStatus]);
 
   const onAuthCheck = async () => {
     setAuthBusy(true);
@@ -87,6 +122,30 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       setAuthMsg((e as Error).message);
     } finally {
       setAuthBusy(false);
+    }
+  };
+
+  /** 비싼 실호출 검증 — `auth status`가 loggedIn: true여도 토큰이 만료됐을 수 있다. */
+  const onAuthVerify = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      setAuthStatus(await verifyClaudeConnection());
+    } catch (e) {
+      setAuthMsg((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const onCopyCommand = async () => {
+    setAuthMsg(null);
+    try {
+      await navigator.clipboard.writeText(SETUP_TOKEN_COMMAND);
+      setAuthMsg("명령어를 복사했어요 — 터미널에 붙여넣어 실행하세요");
+    } catch {
+      // 클립보드 권한이 없는 브라우저 — 화면의 명령어를 직접 선택 복사하면 된다
+      setAuthMsg("복사에 실패했어요 — 위 명령어를 직접 선택해 복사하세요");
     }
   };
 
@@ -112,7 +171,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       const s = await saveClaudeToken(tokenInput.trim());
       setAuthStatus(s);
       setTokenInput("");
-      setAuthMsg(s.connected ? "토큰 저장 + 연결 확인 완료 ✓" : `토큰 저장됨 — 연결 실패: ${s.detail}`);
+      // 저장 응답은 싼 조회라 "실제로 통하는지"까지는 모른다 — 다음 행동을 알려준다.
+      setAuthMsg("토큰을 저장했어요 — [호출 테스트]로 실제 연결을 확인하세요");
     } catch (e) {
       setAuthMsg((e as Error).message);
     } finally {
@@ -278,45 +338,94 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             한 응답이 이 시간을 넘으면 끊습니다. 진행 중에는 ⏹ 중단 버튼으로 즉시 끊을 수 있습니다.
           </p>
 
-          <h4 className={styles.sectionTitle}>Claude 연결</h4>
+          <h4 className={styles.sectionTitle} ref={authSectionRef}>
+            Claude 연결
+          </h4>
           <p className={styles.hint}>
             AI 조수는 Claude Code 구독 인증(키 비용 0원)을 사용합니다. 401 에러가
             나면 여기서 재연결하세요.
           </p>
+
+          {/* 상태 — 열자마자 채워지는 싼 조회 결과 (계정 식별) */}
+          {authStatus && (
+            <p
+              className={
+                authStatus.logged_in ? styles.authOk : styles.authBad
+              }
+            >
+              {authStatus.logged_in ? "✅ " : "❌ "}
+              {authStatus.detail}
+              {authStatus.verified === true && " · 호출 확인 ✓"}
+              {authStatus.verified === false && " · 호출 실패 ✗"}
+              {authStatus.token_saved && " · 장기 토큰 저장됨 ✓"}
+            </p>
+          )}
+          {authStatus?.account && (
+            <p className={styles.authAccount}>
+              👤 {authStatus.account.email ?? "(이메일 없음)"}
+              {authStatus.account.subscription_type &&
+                ` · ${authStatus.account.subscription_type}`}
+              {authStatus.account.auth_method &&
+                ` · ${authStatus.account.auth_method}`}
+            </p>
+          )}
+
           <div className={styles.authRow}>
             <button
               type="button"
               className={styles.authButton}
               onClick={() => void onAuthCheck()}
               disabled={authBusy}
+              title="계정·로그인 여부만 다시 읽습니다 (즉시, 토큰 소모 없음)"
             >
               {authBusy ? "확인 중…" : "연결 확인"}
             </button>
             <button
               type="button"
               className={styles.authButton}
-              onClick={() => void onOpenLogin("login")}
+              onClick={() => void onAuthVerify()}
               disabled={authBusy}
-              title="데스크톱에 로그인 콘솔 창을 엽니다"
+              title="Claude를 실제로 1회 호출해 봅니다 — 로그인돼 보여도 토큰이 만료됐을 수 있어 확실한 검사지만 수십 초 걸립니다"
             >
-              로그인 창 열기
-            </button>
-            <button
-              type="button"
-              className={styles.authButton}
-              onClick={() => void onOpenLogin("setup-token")}
-              disabled={authBusy}
-              title="장기 토큰(만료 재발 방지) 발급 창을 엽니다"
-            >
-              장기 토큰 발급 창
+              호출 테스트
             </button>
           </div>
-          {authStatus && (
-            <p className={authStatus.connected ? styles.authOk : styles.authBad}>
-              {authStatus.connected ? "✅ 연결됨" : `❌ ${authStatus.detail}`}
-              {authStatus.token_saved && " · 장기 토큰 저장됨 ✓"}
-            </p>
-          )}
+
+          {/* 재연결 절차 — 콘솔 창 없이 브라우저 안에서 끝난다 (이슈 12 B).
+              `claude setup-token`은 raw-mode TTY를 요구해 서버가 대신 띄우고
+              URL을 흘려보낼 수 없다(backend chat/auth.py 독스트링에 실측 기록).
+              그래서 명령어를 복사해 사용자 터미널에서 실행하는 방식으로 마감했다. */}
+          <ol className={styles.authSteps}>
+            <li>
+              아래 명령어를 복사해 터미널에서 실행합니다.
+              <div className={styles.commandRow}>
+                <code className={styles.command}>{SETUP_TOKEN_COMMAND}</code>
+                <button
+                  type="button"
+                  className={styles.authButton}
+                  onClick={() => void onCopyCommand()}
+                  aria-label="명령어 복사"
+                >
+                  복사
+                </button>
+                {authStatus?.console_supported && (
+                  <button
+                    type="button"
+                    className={styles.authButton}
+                    onClick={() => void onOpenLogin("setup-token")}
+                    disabled={authBusy}
+                    aria-label="콘솔 창에서 실행"
+                    title="같은 PC라면 콘솔 창을 대신 띄워 드립니다 (편의 기능)"
+                  >
+                    콘솔 창에서 실행
+                  </button>
+                )}
+              </div>
+            </li>
+            <li>열린 브라우저에서 인증하고, 표시된 sk-ant-oat… 토큰을 복사합니다.</li>
+            <li>아래 입력란에 붙여넣고 [토큰 저장]을 누릅니다 — 저장 즉시 반영됩니다.</li>
+          </ol>
+
           <div className={styles.field}>
             <label className={styles.label} htmlFor="claude-token">
               장기 토큰 (sk-ant-oat…)
@@ -325,7 +434,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               id="claude-token"
               className={styles.input}
               type="password"
-              placeholder="발급 창에서 복사한 토큰 붙여넣기"
+              placeholder="발급된 토큰 붙여넣기"
               value={tokenInput}
               disabled={authBusy}
               onChange={(e) => setTokenInput(e.target.value)}
@@ -349,6 +458,17 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             >
               토큰 삭제
             </button>
+            {authStatus?.console_supported && (
+              <button
+                type="button"
+                className={styles.authButton}
+                onClick={() => void onOpenLogin("login")}
+                disabled={authBusy}
+                title="장기 토큰 대신 CLI 전역 로그인을 다시 하려면 (편의 기능)"
+              >
+                로그인 콘솔 창
+              </button>
+            )}
           </div>
           {authMsg && <p className={styles.hint}>{authMsg}</p>}
 

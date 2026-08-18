@@ -1,20 +1,22 @@
 /** AI 패널 — 캔버스 옆 도킹 채팅 (ADR 0010). 메시지 스트림·행동 카드·빠른 질문. */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import styles from "./ChatPanel.module.css";
 import {
-  authReconnectHint,
   connectChat,
   createConversation,
   deleteConversation,
   eventTargetsThread,
   getChatHistory,
+  getClaudeAuthStatus,
+  isAuthError,
   listConversations,
   restoreSnapshot,
   selectConversation,
   type ChatAction,
   type ChatSocket,
+  type ClaudeAuthStatus,
   type ConversationMeta,
 } from "./chat";
 
@@ -22,6 +24,8 @@ interface ChatMessage {
   role: "user" | "assistant" | "system";
   text: string;
   actions: ChatAction[];
+  /** 인증 실패 — 원문 대신 구조화된 복구 카드로 그린다 (이슈 12 C). */
+  authFailure?: boolean;
 }
 
 interface Props {
@@ -31,6 +35,8 @@ interface Props {
   onOpenWorkspace: (namespace: string, name: string) => void;
   /** AI 쓰기 → App 배지·새로고침 */
   onWorkspaceWritten: (namespace: string, name: string) => void;
+  /** [연결 복구] → 설정 모달의 Claude 연결 섹션으로 이동 (이슈 12 C) */
+  onOpenSettings: () => void;
 }
 
 const QUICK_QUESTIONS = [
@@ -42,6 +48,7 @@ export function ChatPanel({
   currentWorkspace,
   onOpenWorkspace,
   onWorkspaceWritten,
+  onOpenSettings,
 }: Props) {
   const threadKey = currentWorkspace ?? "draft";
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -62,6 +69,12 @@ export function ChatPanel({
     convState?.thread === threadKey ? convState.conversations : [];
   const activeConv = convState?.thread === threadKey ? convState.active : null;
 
+  // Claude 연결 상태 — `claude auth status --json` 기반이라 즉시·무료 (이슈 12 A).
+  // 조회 실패(null)는 "모름"으로 두고 채팅을 막지 않는다 — 게이트가 오작동해
+  // 멀쩡한 채팅을 잠그는 쪽이 401 왕복보다 나쁘다.
+  const [authStatus, setAuthStatus] = useState<ClaudeAuthStatus | null>(null);
+  const authBlocked = authStatus !== null && !authStatus.logged_in;
+
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   // 마운트 1회 소켓 핸들러가 현재 스레드를 항상 참조하도록
@@ -79,7 +92,17 @@ export function ChatPanel({
     onWorkspaceWrittenRef.current = onWorkspaceWritten;
   });
 
-  function openSocket(): void {
+  // setAuthStatus는 안정 참조 — deps 빈 useCallback이라 마운트 1회 소켓 핸들러가
+  // 잡아도 안전하다(참조가 바뀌지 않아 effect가 재실행되지 않는다).
+  const refreshAuthStatus = useCallback((): void => {
+    getClaudeAuthStatus()
+      .then(setAuthStatus)
+      .catch(() => {
+        // 조회 실패는 "모름" — 채팅을 막지 않는다
+      });
+  }, []);
+
+  const openSocket = useCallback((): void => {
     const sock = connectChat(
       (event) => {
         const mine = eventTargetsThread(
@@ -100,23 +123,23 @@ export function ChatPanel({
           // busyThread가 이미 null이라 무해 — 아래 로직 전부 멱등.
           setBusyThread(null);
           if (event.type === "error" && mine) {
-            setMessages((prev) => {
-              const base = event.message ?? "오류가 발생했습니다";
-              // 인증 실패 감지 — 에러 자체 또는 직전 어시스턴트 텍스트
-              // (실제 401은 "Failed to authenticate…"가 assistant_text로 온다)
-              const lastAssistant =
-                [...prev].reverse().find((m) => m.role === "assistant")?.text ?? "";
-              const hint =
-                authReconnectHint(base) ?? authReconnectHint(lastAssistant);
-              return [
+            // 인증 실패는 원문(“API Error: 401 …”) 대신 복구 카드로 (이슈 12 C).
+            // 판정은 백엔드가 실어 보낸 code — 문자열 파싱은 옛 서버용 폴백만.
+            // 401이 assistant_text로만 흐르던 경로도 백엔드가 done 직전에
+            // 코드 실린 error를 끼워 주므로 여기서 뒤늦게 훑을 필요가 없다.
+            if (isAuthError(event)) {
+              setMessages((prev) => [
                 ...prev,
-                {
-                  role: "assistant",
-                  text: `⚠️ ${base}${hint ? `\n${hint}` : ""}`,
-                  actions: [],
-                },
-              ];
-            });
+                { role: "system", text: "", actions: [], authFailure: true },
+              ]);
+              refreshAuthStatus(); // token_saved 최신화 → 재발 방지 안내 여부 결정
+            } else {
+              const base = event.message ?? "오류가 발생했습니다";
+              setMessages((prev) => [
+                ...prev,
+                { role: "assistant", text: `⚠️ ${base}`, actions: [] },
+              ]);
+            }
           }
           if (event.type === "cancelled" && mine) {
             setMessages((prev) => [
@@ -163,7 +186,7 @@ export function ChatPanel({
       },
     );
     socketRef.current = sock;
-  }
+  }, [refreshAuthStatus]);
 
   // 스레드(캔버스) 전환 시 대화 목록 + 활성 대화 히스토리 로드.
   // 도착 전 창의 stale 참조는 convState의 thread 태그 파생이 차단한다.
@@ -202,14 +225,21 @@ export function ChatPanel({
     };
   }, [threadKey]);
 
-  // WS 연결은 마운트 1회
+  // WS 연결은 마운트 1회 — openSocket/refreshAuthStatus는 안정 참조(useCallback)라
+  // deps에 넣어도 재연결이 일어나지 않는다.
   useEffect(() => {
     openSocket();
     return () => {
       socketRef.current?.close();
       socketRef.current = null;
     };
-  }, []);
+  }, [openSocket]);
+
+  // 채팅 첫 진입 시 Claude 연결 1회 확인 (이슈 12 D) — 싼 조회라 기동 비용 없음.
+  // 빈 채팅에 메시지를 쳤다가 401을 받는 왕복을 없앤다.
+  useEffect(() => {
+    refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   // 메시지 추가 시 자동 스크롤
   useEffect(() => {
@@ -218,7 +248,7 @@ export function ChatPanel({
 
   function handleSend(text: string): void {
     const trimmed = text.trim();
-    if (!trimmed || busy || !connected) return;
+    if (!trimmed || busy || !connected || authBlocked) return;
     setMessages((prev) => [
       ...prev,
       { role: "user", text: trimmed, actions: [] },
@@ -389,6 +419,27 @@ export function ChatPanel({
         </button>
       </div>
 
+      {/* Claude 연결 게이트 (이슈 12 D) — 401 왕복 전에 먼저 막고 안내 */}
+      {authBlocked && (
+        <div
+          className={styles.authBanner}
+          role="status"
+          aria-label="Claude 연결 안내"
+        >
+          <span>
+            🔌 Claude에 로그인돼 있지 않아요 — {authStatus?.detail}
+          </span>
+          <button
+            type="button"
+            className={styles.authRecoverButton}
+            onClick={onOpenSettings}
+            aria-label="Claude 연결 복구"
+          >
+            연결 복구
+          </button>
+        </div>
+      )}
+
       {/* 연결 끊김 배너 */}
       {!connected && (
         <div className={styles.reconnect}>
@@ -408,14 +459,22 @@ export function ChatPanel({
 
       {/* 메시지 목록 */}
       <div className={styles.messages}>
-        {messages.map((msg, i) => (
-          <MessageBubble
-            key={i}
-            message={msg}
-            onOpenWorkspace={onOpenWorkspace}
-            onRestore={handleRestore}
-          />
-        ))}
+        {messages.map((msg, i) =>
+          msg.authFailure ? (
+            <AuthRecoveryCard
+              key={i}
+              tokenSaved={authStatus?.token_saved ?? false}
+              onOpenSettings={onOpenSettings}
+            />
+          ) : (
+            <MessageBubble
+              key={i}
+              message={msg}
+              onOpenWorkspace={onOpenWorkspace}
+              onRestore={handleRestore}
+            />
+          ),
+        )}
         {busyThread === threadKey && (
           <div className={styles.busy}>
             생각 중…{" "}
@@ -440,7 +499,7 @@ export function ChatPanel({
             type="button"
             className={styles.quickButton}
             onClick={() => handleSend(q)}
-            disabled={busy}
+            disabled={busy || authBlocked}
           >
             {q}
           </button>
@@ -459,8 +518,12 @@ export function ChatPanel({
           className={styles.input}
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          placeholder="메시지를 입력하세요…"
-          disabled={busy}
+          placeholder={
+            authBlocked
+              ? "Claude 연결이 필요합니다 — [연결 복구]를 누르세요"
+              : "메시지를 입력하세요…"
+          }
+          disabled={busy || authBlocked}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -471,7 +534,7 @@ export function ChatPanel({
         <button
           type="submit"
           className={styles.sendButton}
-          disabled={busy || !inputText.trim()}
+          disabled={busy || authBlocked || !inputText.trim()}
         >
           전송
         </button>
@@ -519,6 +582,42 @@ function attachAction(prev: ChatMessage[], action: ChatAction): ChatMessage[] {
     ...prev,
     { role: "assistant", text: "", actions: [action] },
   ];
+}
+
+// ── 인증 실패 복구 카드 (이슈 12 C) ─────────────────────────────────────────
+
+/** 401을 만난 자리에서 다음 행동을 알려 준다 — 원문 스택 대신 제목·원인·버튼. */
+function AuthRecoveryCard({
+  tokenSaved,
+  onOpenSettings,
+}: {
+  tokenSaved: boolean;
+  onOpenSettings: () => void;
+}) {
+  return (
+    <div className={styles.authCard} role="alert">
+      <strong className={styles.authCardTitle}>
+        Claude 연결이 만료됐습니다
+      </strong>
+      <p className={styles.authCardBody}>
+        AI 조수가 Claude에 접속하지 못했어요. 로그인 자격이 만료됐거나 해지된
+        상태입니다.
+      </p>
+      {!tokenSaved && (
+        <p className={styles.authCardBody}>
+          장기 토큰을 저장하면 재발을 막습니다.
+        </p>
+      )}
+      <button
+        type="button"
+        className={styles.authRecoverButton}
+        onClick={onOpenSettings}
+        aria-label="Claude 연결 복구"
+      >
+        연결 복구
+      </button>
+    </div>
+  );
 }
 
 // ── 메시지 버블 ──────────────────────────────────────────────────────────────

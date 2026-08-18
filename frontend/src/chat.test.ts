@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  AUTH_ERROR_CODE,
+  SETUP_TOKEN_COMMAND,
   authReconnectHint,
   connectChat,
   createConversation,
@@ -12,8 +14,10 @@ import {
   listConversations,
   openClaudeLogin,
   parseChatEvent,
+  isAuthError,
   saveClaudeToken,
   selectConversation,
+  verifyClaudeConnection,
 } from "./chat";
 
 /** 자동 재연결 검증용 fake — 연결/끊김을 테스트가 수동 트리거한다. */
@@ -351,5 +355,75 @@ describe("send의 conversation 컨텍스트", () => {
       text: "안녕",
       context: { workspace: "draft", conversation: "c9" },
     });
+  });
+});
+
+
+describe("2단 상태 확인 (issues/12 A)", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        connected: true,
+        detail: "연결됨",
+        token_saved: false,
+        logged_in: true,
+        verified: true,
+        account: {
+          email: "me@example.com",
+          org_name: "org",
+          subscription_type: "max",
+          auth_method: "claude.ai",
+        },
+        console_supported: true,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("verifyClaudeConnection — POST /api/chat/claude-auth/verify (별도 동작)", async () => {
+    const s = await verifyClaudeConnection();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/chat/claude-auth/verify");
+    expect(init.method).toBe("POST");
+    expect(s.verified).toBe(true);
+  });
+
+  it("getClaudeAuthStatus — 계정 식별과 콘솔 지원 여부를 넘겨준다", async () => {
+    const s = await getClaudeAuthStatus();
+    expect(s.account?.email).toBe("me@example.com");
+    expect(s.logged_in).toBe(true);
+    expect(s.console_supported).toBe(true);
+  });
+});
+
+describe("isAuthError — 문자열 파싱 대신 분류 코드 우선 (issues/12 C)", () => {
+  it("백엔드가 실은 code로 판정한다", () => {
+    expect(
+      isAuthError({ type: "error", code: AUTH_ERROR_CODE, message: "무엇이든" }),
+    ).toBe(true);
+  });
+
+  it("코드 없는 에러는 메시지 모양으로 폴백 판정한다", () => {
+    expect(isAuthError({ type: "error", message: "API Error: 401 ..." })).toBe(true);
+    expect(isAuthError({ type: "error", message: "응답 시간 초과(600초)" })).toBe(false);
+  });
+
+  it("error가 아닌 이벤트는 인증 실패가 아니다", () => {
+    expect(isAuthError({ type: "assistant_text", text: "401" })).toBe(false);
+  });
+});
+
+describe("SETUP_TOKEN_COMMAND — 복사 붙여넣기용 한 줄", () => {
+  it("claude setup-token 한 줄이다", () => {
+    expect(SETUP_TOKEN_COMMAND).toBe("claude setup-token");
   });
 });

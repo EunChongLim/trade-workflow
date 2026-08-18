@@ -188,7 +188,18 @@ def _auth_or_503(auth):
 
 @router.get("/chat/claude-auth/status")
 def claude_auth_status(auth=Depends(get_claude_auth)) -> dict:
+    """싼 조회 — `claude auth status --json`. 즉시 응답, 토큰·시간 미소모."""
     return _auth_or_503(auth).status()
+
+
+@router.post("/chat/claude-auth/verify")
+def claude_auth_verify(auth=Depends(get_claude_auth)) -> dict:
+    """비싼 검증 — `claude -p` 1회. 액세스 토큰이 실제로 살아 있는지 확인한다.
+
+    POST인 이유: 실제 모델 호출(토큰 소비)을 일으키는 부작용 있는 동작이라
+    캐시·프리페치 대상이 되면 안 된다 (이슈 12 A — 상태 조회와 분리).
+    """
+    return _auth_or_503(auth).verify()
 
 
 class TokenBody(BaseModel):

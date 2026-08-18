@@ -1,0 +1,181 @@
+/** AI 패널의 Claude 연결 복구 UX (.scratch/product-benchmark/issues/12 C·D).
+ *
+ *  검증 지점:
+ *  - 로그인 안 된 상태로 채팅에 들어오면 **메시지를 보내기 전에** 막고 안내한다
+ *    (빈 채팅에 쳤다가 401을 받는 왕복 제거).
+ *  - 턴 중 인증 실패는 원문 대신 구조화된 복구 카드 + [연결 복구] 버튼으로 뜬다.
+ */
+
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ChatEvent } from "./chat";
+
+// jsdom에는 scrollIntoView가 없다 — 패널의 자동 스크롤 effect가 죽지 않게 shim.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
+
+const captured: { onEvent?: (e: ChatEvent) => void } = {};
+const getClaudeAuthStatus = vi.fn();
+
+vi.mock("./chat", async () => {
+  const actual = await vi.importActual<typeof import("./chat")>("./chat");
+  return {
+    ...actual,
+    getClaudeAuthStatus: () => getClaudeAuthStatus(),
+    getChatHistory: () => Promise.resolve([]),
+    listConversations: () =>
+      Promise.resolve({ active: null, conversations: [] }),
+    createConversation: () => Promise.resolve({ id: "c1" }),
+    selectConversation: () => Promise.resolve({ id: "c1" }),
+    deleteConversation: () => Promise.resolve(),
+    restoreSnapshot: () => Promise.resolve(true),
+    connectChat: (onEvent: (e: ChatEvent) => void) => {
+      captured.onEvent = onEvent;
+      return {
+        send: () => {},
+        cancel: () => {},
+        reconnectNow: () => {},
+        close: () => {},
+      };
+    },
+  };
+});
+
+const { ChatPanel } = await import("./ChatPanel");
+
+const LOGGED_OUT = {
+  connected: false,
+  detail: "로그인 필요 — 아래 안내로 재연결하세요",
+  token_saved: false,
+  logged_in: false,
+  verified: null,
+  account: null,
+  console_supported: true,
+};
+
+const LOGGED_IN = {
+  ...LOGGED_OUT,
+  connected: true,
+  detail: "로그인됨",
+  logged_in: true,
+  account: {
+    email: "me@example.com",
+    org_name: "org",
+    subscription_type: "max",
+    auth_method: "claude.ai",
+  },
+};
+
+function renderPanel(onOpenSettings = vi.fn()) {
+  render(
+    <ChatPanel
+      onOpenWorkspace={() => {}}
+      onWorkspaceWritten={() => {}}
+      onOpenSettings={onOpenSettings}
+    />,
+  );
+  return onOpenSettings;
+}
+
+describe("ChatPanel — Claude 연결 게이트 (D)", () => {
+  beforeEach(() => {
+    captured.onEvent = undefined;
+    getClaudeAuthStatus.mockReset();
+  });
+
+  it("로그인 안 된 상태면 입력을 막고 복구 안내를 먼저 보여준다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_OUT);
+    const onOpenSettings = renderPanel();
+
+    const banner = await screen.findByRole("status", { name: "Claude 연결 안내" });
+    expect(banner).toBeTruthy();
+    expect(screen.getByPlaceholderText(/Claude 연결/)).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claude 연결 복구" }),
+    );
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it("로그인돼 있으면 배너 없이 평소대로 입력할 수 있다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+    expect(
+      screen.queryByRole("status", { name: "Claude 연결 안내" }),
+    ).toBeNull();
+    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("상태 조회가 실패해도 채팅을 막지 않는다 (안전한 실패)", async () => {
+    getClaudeAuthStatus.mockRejectedValue(new Error("네트워크"));
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+});
+
+describe("ChatPanel — 401을 만난 자리에서 복구 안내 (C)", () => {
+  beforeEach(() => {
+    captured.onEvent = undefined;
+    getClaudeAuthStatus.mockReset();
+  });
+
+  it("분류 코드가 실린 에러는 원문 대신 복구 카드로 뜬다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    const onOpenSettings = renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+
+    getClaudeAuthStatus.mockResolvedValue({ ...LOGGED_IN, token_saved: false });
+    captured.onEvent?.({
+      type: "error",
+      code: "auth_expired",
+      message: "Claude 연결이 만료됐거나 로그인되지 않았습니다",
+    });
+
+    expect(
+      await screen.findByText("Claude 연결이 만료됐습니다"),
+    ).toBeTruthy();
+    // 장기 토큰 미저장이면 재발 방지 한 줄이 붙는다
+    await waitFor(() =>
+      expect(screen.getByText(/장기 토큰을 저장하면 재발을 막습니다/)).toBeTruthy(),
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claude 연결 복구" }),
+    );
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it("장기 토큰이 이미 저장돼 있으면 재발 방지 문구를 붙이지 않는다", async () => {
+    getClaudeAuthStatus.mockResolvedValue({ ...LOGGED_IN, token_saved: true });
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+
+    captured.onEvent?.({ type: "error", code: "auth_expired", message: "x" });
+    expect(
+      await screen.findByText("Claude 연결이 만료됐습니다"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/재발을 막습니다/)).toBeNull();
+  });
+
+  it("인증과 무관한 에러는 기존대로 원문을 보여준다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+
+    captured.onEvent?.({ type: "error", message: "응답 시간 초과(600초)" });
+    expect(await screen.findByText(/응답 시간 초과\(600초\)/)).toBeTruthy();
+    expect(screen.queryByText("Claude 연결이 만료됐습니다")).toBeNull();
+  });
+});

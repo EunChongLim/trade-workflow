@@ -176,3 +176,41 @@
   color: var(--negative-hover);
   margin: 6px 0;
 }
+
+/* Claude 연결 — 계정 식별 + 재연결 절차 (이슈 12) */
+.authAccount {
+  margin: 0 0 8px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.authSteps {
+  margin: 4px 0 12px 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.authSteps li {
+  margin-bottom: 4px;
+}
+
+.commandRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+
+.command {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  user-select: all;
+}

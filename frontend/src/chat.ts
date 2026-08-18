@@ -29,6 +29,8 @@ export interface ChatEvent {
   text?: string;
   action?: ChatAction;
   message?: string;
+  /** error 분류 코드 — 백엔드 판정(문자열 파싱 대신). 현재: "auth_expired" */
+  code?: string;
   /** 서버 echo — 이 이벤트가 속한 캔버스 스레드 */
   workspace?: string;
   /** 서버 echo — 이 이벤트가 속한 대화 (클라가 context로 보낸 값) */
@@ -166,15 +168,45 @@ export async function deleteConversation(
 
 // ── Claude 연결 (.scratch/ai-panel-conversations/04) ──────────────────────────
 
+/** `claude auth status --json`이 알려주는 계정 — 누구로 연결됐는지 표시용. */
+export interface ClaudeAccount {
+  email: string | null;
+  org_name: string | null;
+  subscription_type: string | null;
+  auth_method: string | null;
+}
+
 export interface ClaudeAuthStatus {
+  /** 하위호환 필드 — 싼 조회에서는 로그인 여부, 검증 후에는 실호출 결과. */
   connected: boolean;
   detail: string;
   token_saved: boolean;
+  /** `auth status --json`의 loggedIn — 자격이 등록돼 있는가. */
+  logged_in: boolean;
+  /** null=실호출 미검증, true/false=`claude -p` 결과. */
+  verified: boolean | null;
+  account: ClaudeAccount | null;
+  /** 데스크톱 콘솔 창 자동 열기 지원 여부 — 보조 수단이라 없으면 버튼을 감춘다. */
+  console_supported: boolean;
 }
 
+/** 터미널에 붙여넣을 장기 토큰 발급 명령 — 서버 스트리밍이 불가한 이유는
+ *  backend `chat/auth.py` 모듈 독스트링 참조(setup-token은 raw-mode TTY 강제). */
+export const SETUP_TOKEN_COMMAND = "claude setup-token";
+
+/** 싼 조회 — 즉시 응답(모델 호출 없음). 계정 식별 + 로그인 여부. */
 export async function getClaudeAuthStatus(): Promise<ClaudeAuthStatus> {
   const res = await fetch(`${API_BASE}/chat/claude-auth/status`);
   if (!res.ok) throw new Error(`상태 확인 실패: HTTP ${res.status}`);
+  return res.json();
+}
+
+/** 비싼 검증 — `claude -p` 1회로 액세스 토큰이 실제로 살아 있는지 확인한다. */
+export async function verifyClaudeConnection(): Promise<ClaudeAuthStatus> {
+  const res = await fetch(`${API_BASE}/chat/claude-auth/verify`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`호출 테스트 실패: HTTP ${res.status}`);
   return res.json();
 }
 
@@ -214,6 +246,19 @@ const AUTH_ERROR_MARKERS = [
   "invalid bearer token",
   "authentication",
 ];
+
+/** 백엔드가 error 이벤트에 싣는 인증 실패 분류 코드 (chat/auth.py와 동일 값). */
+export const AUTH_ERROR_CODE = "auth_expired";
+
+/** 이 이벤트가 Claude 인증 실패인가 — 백엔드 코드 우선, 메시지 모양은 폴백.
+ *
+ *  폴백을 남기는 이유: 코드를 싣지 않는 옛 서버(또는 SDK가 401 본문을
+ *  assistant_text로만 흘리는 경로)에서도 안내가 사라지면 안 되기 때문. */
+export function isAuthError(event: ChatEvent): boolean {
+  if (event.type !== "error") return false;
+  if (event.code === AUTH_ERROR_CODE) return true;
+  return authReconnectHint(event.message ?? "") !== null;
+}
 
 /** 에러 메시지가 Claude 인증 실패면 재연결 안내 문구, 아니면 null. */
 export function authReconnectHint(message: string): string | null {

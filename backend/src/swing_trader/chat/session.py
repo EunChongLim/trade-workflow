@@ -25,11 +25,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from .auth import AUTH_ERROR_CODE, classify_auth_failure
 from .clock import monotonic_now, stamp
 from .events import ChatEvent
 from .wskey import DRAFT, NAME_PATTERN, dir_key, validate_workspace
 
 _TITLE_MAX = 40
+# 인증 실패를 만난 자리에서 띄울 한 줄 원인 (이슈 12 C — 원문 대신 구조화 안내).
+_AUTH_ERROR_MESSAGE = "Claude 연결이 만료됐거나 로그인되지 않았습니다"
 
 
 class AgentAdapter(Protocol):
@@ -273,6 +276,10 @@ class ChatSessionManager:
             prompt = f"[현재 캔버스: {workspace}]\n{text}"
             collected_text: list[str] = []
             actions: list[dict] = []
+            # 인증 실패는 error가 아니라 assistant_text로 흘러오는 경우가 있다
+            # (SDK가 401 본문을 텍스트로 전달) — 턴이 done으로 닫히기 직전에
+            # 분류 코드를 실은 error를 끼워 프론트가 복구 카드를 띄우게 한다.
+            auth_pending = False
             try:
                 # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
                 # (소비자 cancel이 첫 스텝 전 도달)에서도 GC에 안 매달린다
@@ -284,11 +291,29 @@ class ChatSessionManager:
                     async for ev in stream:
                         if ev.type == "assistant_text" and ev.text:
                             collected_text.append(ev.text)
+                            if classify_auth_failure(ev.text):
+                                auth_pending = True
                         if ev.type == "action" and ev.action:
                             actions.append(ev.action)
+                        if ev.type == "error" and classify_auth_failure(ev.message):
+                            # 이미 error가 났으면 거기에 코드만 얹는다 (중복 삽입 금지)
+                            ev = ev.model_copy(update={"code": AUTH_ERROR_CODE})
+                            auth_pending = False
+                        if ev.type == "done" and auth_pending:
+                            auth_pending = False
+                            yield ChatEvent(
+                                type="error",
+                                code=AUTH_ERROR_CODE,
+                                message=_AUTH_ERROR_MESSAGE,
+                            )
                         yield ev
             except Exception as e:  # noqa: BLE001 — 어댑터 장애를 채팅 에러로 변환
-                yield ChatEvent(type="error", message=str(e))
+                message = str(e)
+                yield ChatEvent(
+                    type="error",
+                    message=message,
+                    code=AUTH_ERROR_CODE if classify_auth_failure(message) else None,
+                )
             finally:
                 if collected_text or actions:
                     self._append(workspace, conversation,

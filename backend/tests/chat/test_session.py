@@ -1,6 +1,7 @@
 """ChatSessionManager — 캔버스별 스레드·직렬화·로그 영속·어댑터 중계 (fake 격리, ADR 0009 패턴)."""
 import asyncio
 
+from swing_trader.chat.auth import AUTH_ERROR_CODE
 from swing_trader.chat.events import ChatEvent
 from swing_trader.chat.session import ChatSessionManager
 
@@ -186,3 +187,55 @@ def test_legacy_root_log_is_archived_on_init(tmp_path):
     ChatSessionManager(FakeAdapter([]), log_dir=tmp_path)
     assert not (tmp_path / "messages.jsonl").exists()
     assert len(list((tmp_path / "archive").glob("legacy-*.jsonl"))) == 1
+
+
+# ── 인증 실패 분류 (이슈 12 C) — 프론트가 문자열을 파싱하지 않게 코드를 싣는다 ──
+
+def test_auth_failure_in_assistant_text_yields_coded_error(tmp_path):
+    """실제 401은 SDK가 assistant_text로 흘린다 — done 앞에 분류된 error를 끼운다."""
+    adapter = FakeAdapter([[
+        ChatEvent(type="assistant_text",
+                  text='API Error: 401 {"error":{"message":"OAuth token has expired"}}'),
+        ChatEvent(type="done"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi")))
+    assert [e.type for e in out] == ["assistant_text", "error", "done"]
+    assert out[1].code == AUTH_ERROR_CODE
+    assert out[1].message  # 사람이 읽을 한 줄 원인
+
+
+def test_auth_failure_in_error_event_gets_code(tmp_path):
+    adapter = FakeAdapter([[
+        ChatEvent(type="error", message="Failed to authenticate. Please run /login"),
+        ChatEvent(type="done"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi")))
+    assert [e.type for e in out] == ["error", "done"]      # 중복 삽입 없음
+    assert out[0].code == AUTH_ERROR_CODE
+    assert "authenticate" in out[0].message                 # 원문 보존
+
+
+def test_non_auth_errors_carry_no_code(tmp_path):
+    adapter = FakeAdapter([[
+        ChatEvent(type="assistant_text", text="정상 응답"),
+        ChatEvent(type="error", message="응답 시간 초과(600초)"),
+        ChatEvent(type="done"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi")))
+    assert all(e.code is None for e in out)
+
+
+def test_adapter_exception_with_auth_shape_gets_code(tmp_path):
+    class Boom:
+        async def send(self, text, *, workspace, conversation):
+            raise RuntimeError("API Error: 401 Invalid bearer token")
+            yield  # pragma: no cover — 제너레이터 성립용
+
+        async def reset(self, workspace, conversation=None): ...
+
+    mgr = ChatSessionManager(Boom(), log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi")))
+    assert out[-1].type == "error" and out[-1].code == AUTH_ERROR_CODE
