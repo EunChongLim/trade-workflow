@@ -214,7 +214,7 @@ def test_all_market_source_to_backtest_produces_trade_history():
                 params={
                     "mode": "백테스트",
                     "start_date": "2026-05-12",
-                    "end_date": "2026-05-12",
+                    "end_date": "2026-05-14",
                     "max_positions": 2,
                     "hold_days": 1,
                 },
@@ -254,7 +254,7 @@ def test_backtest_to_candle_chart_attaches_ohlcv_with_trade_markers():
                 params={
                     "mode": "백테스트",
                     "start_date": "2026-05-12",
-                    "end_date": "2026-05-12",
+                    "end_date": "2026-05-14",
                     "max_positions": 2,
                     "hold_days": 1,
                 },

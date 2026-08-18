@@ -105,25 +105,59 @@ def _records(df: pd.DataFrame) -> list[tuple]:
 
 # 지표 수술 *이전* 코드에서 뜬 거래 레코드. 이 값이 바뀌면 계측이 아니라
 # 시뮬레이션을 건드린 것이다 (절대 제약 위반).
+#
+# **2026-08-19 의도적 갱신 — 창 밖 매매 제거** (N1). 시나리오의 캘린더는
+# 2025-01-22까지지만 선언 창은 ``end_date=2025-01-16``이다. 예전 엔진은
+# ``end_date + 60일`` 버퍼를 메인 루프까지 돌려 창 *밖에서* 신규 진입을
+# 계속 냈고, 아래 세 줄이 그 산물이었다:
+#
+#   ("A", "2025-01-15", 113.0, "2025-01-21", 124.3, "take_profit",  0.097470379)
+#   ("C", "2025-01-17", 206.0, "2025-01-22", 209.0, "end_of_data",  0.012229962)
+#   ("B", "2025-01-22",  35.0, "2025-01-22",  34.0, "end_of_data", -0.030805379)
+#
+# - A(1/15 진입)는 창 안 진입이지만 청산이 창 밖(1/21) — 이제 1/16 종가
+#   120으로 ``end_of_data`` 강제청산된다(관찰하지 않은 미래를 쓰지 않는다).
+# - C(1/17 진입)·B(1/22 진입)는 **선언하지 않은 기간의 신규 매수**라 사라진다.
+#
+# 그래서 이 골든은 이제 "창이 닫혔다"의 회귀 증인이다 — 여기에 1/16을 넘는
+# entry_date/exit_date가 다시 나타나면 버퍼 누수가 재발한 것이다.
 _GOLDEN_TRADES: list[tuple] = [
     ("B", "2025-01-03", 50.0, "2025-01-07", 47.5, "stop_loss", -0.052184672),
     ("A", "2025-01-03", 100.0, "2025-01-09", 110.0, "take_profit", 0.097470379),
     ("C", "2025-01-08", 202.0, "2025-01-16", 206.0, "time", 0.017456787),
-    ("A", "2025-01-15", 113.0, "2025-01-21", 124.3, "take_profit", 0.097470379),
-    ("C", "2025-01-17", 206.0, "2025-01-22", 209.0, "end_of_data", 0.012229962),
-    ("B", "2025-01-22", 35.0, "2025-01-22", 34.0, "end_of_data", -0.030805379),
+    ("A", "2025-01-15", 113.0, "2025-01-16", 120.0, "end_of_data", 0.059504791),
 ]
 
 
 # 같은 시나리오 + 자본 레이어(initial_capital) 활성. 사이징·현금제약·주수가
 # 얽힌 경로도 계측 수술에 무관함을 못 박는다.
 _GOLDEN_TRADES_CAPITAL: list[tuple] = list(_GOLDEN_TRADES)
-_GOLDEN_SHARES = [99986, 49992, 23457, 45343, 25164, 155453]
+_GOLDEN_SHARES = [99986, 49992, 23457, 45343]
 
 
 def test_trade_records_are_unchanged():
     """거래 레코드(종목·날짜·가격·사유·수익률)는 지표 수술 전후 동일."""
     assert _records(_golden_run()) == _GOLDEN_TRADES
+
+
+def test_no_trade_crosses_the_declared_end_date():
+    """선언 창 밖 매매 0건 — 진입도 청산도 곡선도 ``end_date``를 넘지 않는다.
+
+    예전 엔진은 ``end_date + max(hold_days+60, 60)``일 버퍼를 메인 루프까지
+    돌려 창 밖에서 신규 매수를 계속했다(그래서 화면의 "기간 …~…"이 거짓말).
+    골든이 값을 못 박는다면 이 테스트는 *성질*을 못 박는다 — 시나리오를
+    갈아끼워도 남는 계약.
+    """
+    out = _golden_run()
+    end = date(2025, 1, 16)
+    assert max(r["entry_date"] for _, r in out.iterrows()) <= end
+    assert max(r["exit_date"] for _, r in out.iterrows()) <= end
+    curve = out.iloc[0]["equity_curve"]
+    assert date.fromisoformat(curve[-1]["date"]) == end
+    # 캘린더는 1/22까지 있는데도 곡선이 창에서 끝난다 = 버퍼가 새지 않는다
+    assert _BDAYS[-1] > end
+    months = out.iloc[0]["metrics"]["monthly_returns"]
+    assert set(months) == {"2025"}  # 2025-02 행이 생기지 않는다
 
 
 def test_trade_records_are_unchanged_with_capital_layer():
@@ -158,9 +192,9 @@ def _holding_dip_run(**overrides):
     kwargs = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": bdays[-1],
         "max_positions": 1,
-        "hold_days": 10,  # 청산은 데이터 끝(1/8 종가 100)
+        "hold_days": 10,  # 청산은 창 끝(1/8 종가 100)
     }
     kwargs.update(overrides)
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 2))
@@ -343,9 +377,10 @@ def test_profit_factor_is_none_without_losses():
     assert _profit_factor([{"return_pct": 0.1}]) is None
 
 
-def test_metrics_expose_version_2_and_new_keys():
+def test_metrics_expose_version_and_new_keys():
+    # v3 = v2 정의 + 선언 창 준수 (ADR 0011 개정 2026-08-19)
     m = _golden_run().iloc[0]["metrics"]
-    assert m["metrics_version"] == 2
+    assert m["metrics_version"] == 3
     assert set(m) >= {
         "total_return", "max_drawdown", "cagr", "sharpe_ratio", "sortino_ratio",
         "calmar_ratio", "profit_factor", "exposure", "equity_basis",
@@ -424,6 +459,12 @@ def _benchmark_run(index_closes: dict[date, float] | None, **overrides):
     return _golden_run(ds=ds, **overrides), ds
 
 
+# 골든 시나리오의 선언 창 마지막 영업일 — 캘린더(_BDAYS)는 1/22까지 있지만
+# 곡선·벤치마크는 창(end_date=2025-01-16)에서 끝난다.
+_WINDOW_END = date(2025, 1, 16)
+_WINDOW_LAST_INDEX_CLOSE = 100.0 + _BDAYS.index(_WINDOW_END)
+
+
 def test_benchmark_equity_is_normalized_buy_and_hold_on_every_point():
     """지수 buy&hold를 equity[0] 기준으로 정규화해 곡선 포인트마다 병기."""
     closes = {d: 100.0 + i for i, d in enumerate(_BDAYS)}
@@ -432,12 +473,13 @@ def test_benchmark_equity_is_normalized_buy_and_hold_on_every_point():
     base_equity = curve[0]["equity"]
     assert curve[0]["benchmark_equity"] == pytest.approx(base_equity)
     assert curve[-1]["benchmark_equity"] == pytest.approx(
-        base_equity * (114.0 / 100.0)
+        base_equity * (_WINDOW_LAST_INDEX_CLOSE / 100.0)
     )
-    # 기존 cutoff 경로(get_index_ohlcv)를 곡선 기간 안에서만 탄다
+    # 기존 cutoff 경로(get_index_ohlcv)를 곡선 기간 = **선언 창** 안에서만 탄다
     code, start, end = ds.index_calls[0]
     assert code == "0001"  # 기본 = 코스피
-    assert start == _BDAYS[0] and end == _BDAYS[-1]
+    assert start == _BDAYS[0] and end == _WINDOW_END
+    assert end < _BDAYS[-1]  # 캘린더가 더 길어도 창 밖은 조회하지 않는다
 
 
 def test_benchmark_metrics_include_excess_beta_alpha():
@@ -452,9 +494,11 @@ def test_benchmark_metrics_include_excess_beta_alpha():
     mean_s, mean_b = statistics.mean(r_s), statistics.mean(r_b)
     cov = sum((a - mean_s) * (b - mean_b) for a, b in zip(r_s, r_b)) / len(r_b)
 
-    assert m["benchmark_return"] == pytest.approx(114.0 / 100.0 - 1.0)
+    assert m["benchmark_return"] == pytest.approx(
+        _WINDOW_LAST_INDEX_CLOSE / 100.0 - 1.0
+    )
     assert m["benchmark_cagr"] == pytest.approx(
-        (114.0 / 100.0) ** (252 / len(curve)) - 1.0
+        (_WINDOW_LAST_INDEX_CLOSE / 100.0) ** (252 / len(curve)) - 1.0
     )
     assert m["benchmark_max_drawdown"] == pytest.approx(0.0)  # 단조 상승
     assert m["excess_cagr"] == pytest.approx(m["cagr"] - m["benchmark_cagr"])

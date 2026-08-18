@@ -225,7 +225,7 @@ def test_ws_backtest_done_serializes_date_columns(client, ws_backtest_data_sourc
                 "params": {
                     "mode": "백테스트",
                     "start_date": "2025-01-05",
-                    "end_date": "2025-01-05",
+                    "end_date": "2025-01-08",
                     "max_positions": 1,
                     "hold_days": 2,
                 },
@@ -414,7 +414,7 @@ def test_ws_run_records_into_run_history(client, stores, ws_backtest_data_source
                 "params": {
                     "mode": "백테스트",
                     "start_date": "2025-01-05",
-                    "end_date": "2025-01-05",
+                    "end_date": "2025-01-08",
                     "max_positions": 1,
                     "hold_days": 2,
                 },

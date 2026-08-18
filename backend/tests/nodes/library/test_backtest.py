@@ -336,7 +336,7 @@ def test_run_meta_emits_node_progress_per_business_day():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )
@@ -381,7 +381,7 @@ def test_return_pct_is_net_of_default_costs():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )
@@ -416,7 +416,7 @@ def test_hold_days_exit_at_close():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )
@@ -455,7 +455,7 @@ def test_stop_loss_exit_when_low_breaches():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=100,  # 멀리 두고 stop_loss만 트리거 확인
         stop_loss_pct=0.05,
@@ -487,7 +487,7 @@ def test_take_profit_exit_when_high_breaches():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=100,
         take_profit_pct=0.10,
@@ -520,7 +520,7 @@ def test_first_trigger_priority_stop_then_take_then_time():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=1,
         hold_days=100,
         stop_loss_pct=0.05,
@@ -552,7 +552,7 @@ def test_entry_rule_next_day_close():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
         entry_rule="next_day_close",
@@ -583,7 +583,7 @@ def test_entry_rule_limit_price_fills_when_low_below_limit():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=10,
         entry_rule="limit_price",
@@ -613,7 +613,7 @@ def test_entry_rule_limit_price_skips_when_not_filled():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=1,
         hold_days=10,
         entry_rule="limit_price",
@@ -659,7 +659,7 @@ def test_sort_by_column_picks_top_n():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=2,
         hold_days=1,
         sort_by_column="score_x",
@@ -689,7 +689,7 @@ def test_no_sort_uses_row_order():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=2,
         hold_days=1,
     )
@@ -769,7 +769,7 @@ def test_size_weight_multiplier_scales_entry_shares():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 3),
-        end_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 8),
         max_positions=2,
         hold_days=1,
         initial_capital=10_000_000,
@@ -802,7 +802,7 @@ def test_account_breaker_liquidates_when_loss_exceeds_account_pct():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 3),
-        end_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 7),
         max_positions=1,
         hold_days=10,  # 시간 청산은 안 닿게 — 차단기만 검증
         account_stop_pct=0.10,
@@ -832,7 +832,7 @@ def test_account_breaker_does_not_trigger_below_threshold():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 3),
-        end_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 7),
         max_positions=1,
         hold_days=10,
         account_stop_pct=0.10,
@@ -876,7 +876,7 @@ def test_max_positions_full_skips_new_discoveries():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 8),
+        end_date=date(2025, 1, 12),
         max_positions=2,
         hold_days=5,
         interval=3,  # 1/5, 1/8 두 시점
@@ -926,7 +926,7 @@ def test_watchlist_retains_overflow_until_slot_frees():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 13),
         max_positions=1,
         hold_days=2,
         sort_by_column="score_x",
@@ -993,7 +993,7 @@ def test_timing_role_injects_watchlist_and_filters_pullback():
                     params={
                         "mode": "백테스트",
                         "start_date": "2025-01-08",
-                        "end_date": "2025-01-08",
+                        "end_date": "2025-01-09",
                         "max_positions": 3,
                         "hold_days": 5,
                     },
@@ -1073,7 +1073,7 @@ def test_timing_ma_survival_blocks_below_ma():
                     id="trade", type="trade",
                     params={
                         "mode": "백테스트", "start_date": "2025-01-08",
-                        "end_date": "2025-01-08", "max_positions": 3, "hold_days": 5,
+                        "end_date": "2025-01-09", "max_positions": 3, "hold_days": 5,
                     },
                 ),
             ],
@@ -1226,7 +1226,9 @@ def test_exit_role_removes_from_watchlist():
                     params={
                         "mode": "백테스트",
                         "start_date": "2025-01-02",
-                        "end_date": "2025-01-02",
+                        # 창은 캘린더 끝까지(창 밖 매매 금지) + interval로 발굴 1회 고정
+                        "end_date": "2025-01-10",
+                        "interval": 99,
                         "max_positions": 2,
                         "hold_days": 1,
                     },
@@ -1299,7 +1301,8 @@ def test_liquidation_role_triggers_stop_loss():
                     params={
                         "mode": "백테스트",
                         "start_date": "2025-01-02",
-                        "end_date": "2025-01-02",
+                        "end_date": "2025-01-07",
+                        "interval": 99,
                         "max_positions": 3,
                         "hold_days": 100,
                     },
@@ -1367,7 +1370,7 @@ def test_trades_include_entry_score_columns():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=1,
         hold_days=1,
     )
@@ -1386,7 +1389,7 @@ def test_empty_discovery_at_visit_yields_no_trade():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=2,
         hold_days=1,
     )
@@ -1480,7 +1483,7 @@ def test_diagnostics_attached_to_each_trade_row():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 9),
         max_positions=2,
         hold_days=1,
     )
@@ -1517,7 +1520,7 @@ def test_diagnostics_funnel_counts_discover_timing_and_entry():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 9),
         max_positions=2,
         hold_days=1,
     )
@@ -1550,7 +1553,7 @@ def test_metrics_attached_to_each_trade_row():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 9),
         max_positions=2,
         hold_days=1,
     )
@@ -1600,7 +1603,7 @@ def test_realized_curve_metrics_record_each_trade_exit_in_order():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 15),
         max_positions=2,
         hold_days=100,  # time exit 멀리 두고 stop/take만 트리거
         stop_loss_pct=0.15,
@@ -1673,7 +1676,7 @@ def test_equity_curve_has_unique_ascending_dates():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=2,
         hold_days=2,
     )
@@ -1699,7 +1702,7 @@ def test_empty_trades_does_not_attach_metrics():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 7),
         max_positions=2,
         hold_days=1,
     )
@@ -1787,7 +1790,7 @@ def test_pipeline_runs_trade_meta_node_replaying_sub_pipeline():
                 params={
                     "mode": "백테스트",
                     "start_date": "2025-01-14",
-                    "end_date": "2025-01-14",
+                    "end_date": "2025-01-16",
                     "max_positions": 3,
                     "hold_days": 1,
                 },
@@ -1828,7 +1831,7 @@ def test_capital_layer_attaches_won_fields_and_curve():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
         initial_capital=1_000_000,
@@ -1888,7 +1891,7 @@ def test_compounding_true_grows_next_position():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 7),
+        end_date=date(2025, 1, 10),
         max_positions=1,
         hold_days=1,
         initial_capital=1_000_000,
@@ -1910,7 +1913,7 @@ def test_compounding_false_keeps_fixed_size():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 7),
+        end_date=date(2025, 1, 10),
         max_positions=1,
         hold_days=1,
         initial_capital=1_000_000,
@@ -1941,7 +1944,7 @@ def test_skip_entry_when_cannot_afford_one_share():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
         initial_capital=50_000,  # 1주(=10만+) 보다 적음
@@ -1968,7 +1971,7 @@ def test_capital_mdd_reflects_unrealized_holding_loss():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 10),
         max_positions=1,
         hold_days=3,  # 1/6 진입 → 1/9 청산
         initial_capital=1_000_000,
@@ -2001,7 +2004,7 @@ def test_no_initial_capital_means_zero_capital_fields():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )  # initial_capital 미설정
@@ -2108,7 +2111,7 @@ def _bt(ohlcv, **params_kw):
     sub_runner = _FakeSubRunner({date(2025, 1, 5): [{"ticker": "005930"}]})
     params = TradeParams(
         mode="백테스트",
-        start_date=date(2025, 1, 5), end_date=date(2025, 1, 5),
+        start_date=date(2025, 1, 5), end_date=date(2025, 1, 8),
         max_positions=1, hold_days=100, **params_kw,
     )
     ctx = ExecutionContext(data_source=ds, reference_time=date(2025, 1, 5))
@@ -2208,7 +2211,7 @@ def test_open_position_ohlcv_missing_emits_skip_row_and_no_trade():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )
@@ -2270,7 +2273,7 @@ def test_open_position_ohlcv_present_does_not_emit_skip_row():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 8),
         max_positions=1,
         hold_days=2,
     )
@@ -2353,7 +2356,7 @@ def test_backtest_streams_partial_trades_under_realistic_throttle():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 6),
-        end_date=date(2025, 1, 9),
+        end_date=date(2025, 1, 15),
         max_positions=1,
         hold_days=2,
     )
@@ -2414,7 +2417,7 @@ def test_daily_node_counts_attached_to_trade_rows():
     params = TradeParams(
         mode="백테스트",
         start_date=date(2025, 1, 5),
-        end_date=date(2025, 1, 5),
+        end_date=date(2025, 1, 9),
         max_positions=2,
         hold_days=1,
     )
@@ -2423,6 +2426,8 @@ def test_daily_node_counts_attached_to_trade_rows():
 
     assert "daily_node_counts" in out.columns
     log = out.iloc[0]["daily_node_counts"]
-    assert isinstance(log, list) and len(log) == 1
+    # 창이 닫힌 뒤로는 발굴이 돌지 않으므로 방문일 = 선언 창의 영업일 수
+    assert isinstance(log, list) and len(log) == len(business_days)
+    assert [e["date"] for e in log] == [d.isoformat() for d in business_days]
     assert log[0]["date"] == "2025-01-05"
     assert {"node_id": "terminal", "count": 1} in log[0]["items"]

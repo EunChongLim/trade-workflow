@@ -149,7 +149,7 @@ def test_backtest_mtm_never_falls_back_to_the_per_day_path(monkeypatch):
         TradeParams(
             mode="백테스트",
             start_date=date(2025, 1, 2),
-            end_date=date(2025, 1, 2),
+            end_date=_BDAYS[-1],
             max_positions=1,
             hold_days=10,
         )

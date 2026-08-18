@@ -9,7 +9,11 @@ ADR 0001 (메타 노드) + ADR 0003 (매매 규칙은 Backtest 파라미터로 �
 - 진입: 후보를 ``sort_by_column`` 내림차순으로 정렬한 뒤 ``max_positions - 보유 수``만큼만
   대기열에 올린다. 실제 진입은 ``t``의 다음 영업일 OHLCV로 ``entry_rule``에 따라 결정.
 - 청산: 매 영업일 보유 중인 모든 포지션의 OHLCV를 보고 first-trigger 우선순위로 체크
-  (``stop_loss`` > ``take_profit`` > ``time``). 데이터 끝까지 청산 못 하면 ``end_of_data``.
+  (``stop_loss`` > ``take_profit`` > ``time``). ``end_date``까지 청산 못 하면 그 날
+  종가로 ``end_of_data`` 강제청산.
+- 창(window): 시뮬은 ``[start_date, end_date]`` **밖으로 나가지 않는다** — 신규 진입도
+  청산도 곡선도 그 안에서 끝난다. 지표는 전부 이 곡선에서 파생되므로 화면이 말하는
+  기간과 숫자가 재는 기간이 같다 (ADR 0011).
 - 거래내역: 기본 컬럼 + entry 시점의 ``score_*`` 컬럼 보존.
 """
 
@@ -19,7 +23,7 @@ import logging
 import math
 import statistics
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -47,9 +51,14 @@ logger = logging.getLogger(__name__)
 
 # 연율화 기준 영업일 수 (KRX 기준 관행값).
 _TRADING_DAYS_PER_YEAR = 252
-# metrics 스키마 버전 — 2 = 일별 MTM 곡선 기반 정직 지표. 이 필드가 없는
-# 기록은 v1(이벤트축 산술합·실현 기준 MDD)이라 신·구를 섞어 비교하면 안 된다.
-_METRICS_VERSION = 2
+# metrics 스키마 버전 — 신·구를 섞어 비교하지 못하게 하는 표식. 이 필드가 없는
+# 기록은 v1(이벤트축 산술합·실현 기준 MDD)이다.
+#   v2 = 일별 MTM 곡선 기반 정직 지표.
+#   v3 = v2 + **선언 창 준수**. v2 기록은 정의는 v3와 같지만 ``end_date``를
+#        최대 60일(+hold_days) 넘겨 매매·계측했다 — 잰 *기간*이 다르므로 같은
+#        자로 잰 값이 아니다. 버퍼 길이가 hold_days에 딸려 있어 v2끼리도 창이
+#        서로 다를 수 있다 (ADR 0011 개정 2026-08-19).
+_METRICS_VERSION = 3
 # 기본 벤치마크 = 코스피 지수 (KIS 업종 코드). MarketTrendFilterNode와 동일 체계.
 DEFAULT_BENCHMARK_TICKER = "0001"
 
@@ -71,7 +80,11 @@ class BacktestParams(ParamsBase):
         description="시뮬레이션 시작 영업일. 이 날부터 발굴을 시작한다 (YYYY-MM-DD).",
     )
     end_date: date = Field(
-        description="시뮬레이션 종료 영업일. 이 날까지 발굴한다 (start_date 이상).",
+        description=(
+            "시뮬레이션 종료 영업일 — 창이 닫히는 날 (start_date 이상). 발굴·타점·"
+            "신규 진입이 이 날을 넘지 않고, 이 날까지 청산되지 않은 보유는 종가로 "
+            "강제청산(end_of_data)된다. 모든 지표가 이 창 안에서만 계산된다."
+        ),
     )
     max_positions: int = Field(
         ge=1,
@@ -456,10 +469,23 @@ class _BacktestEngine:
     ) -> pd.DataFrame:
         ds = context.data_source
 
-        # 영업일 캘린더 — 청산까지 처리 가능하도록 buffer
-        buffer_days = (params.hold_days or 0) + 60
-        fetch_end = params.end_date + timedelta(days=max(buffer_days, 60))
-        business_days = ds.get_business_days(params.start_date, fetch_end)
+        # 영업일 캘린더 = **선언한 창 그 자체** ``[start_date, end_date]``.
+        #
+        # 예전엔 여기에 ``end_date + max(hold_days+60, 60)`` 일의 버퍼를 붙였다.
+        # 의도는 "마지막 진입의 청산까지 관찰"이었지만 (a) 발굴만
+        # ``visit_set``으로 막혀 있고 타점은 버퍼 구간에서도 돌아 **선언 기간
+        # 밖 신규 진입**이 생겼고, (b) 버퍼 길이가 ``hold_days``에 따라 달라져
+        # 같은 창을 선언한 A/B가 서로 다른 기간을 재는 문제가 있었다.
+        # ``total_return``·``MDD``·``monthly_returns``·``drawdown_events``가 전부
+        # 이 캘린더에서 파생되므로 창을 넘기면 화면의 "기간 …~…"이 거짓이 된다.
+        #
+        # 창을 닫으면 세 가지가 자동으로 정합한다: 마지막 영업일에 다음
+        # 영업일이 없어 신규 예약이 만들어지지 않고(``_apply_timing``의 기존
+        # 가드), 잔여 포지션은 마지막 영업일 종가로 ``end_of_data`` 강제청산
+        # 되며, 곡선이 정확히 ``end_date``에서 끝난다. 창 밖의 청산은
+        # *관찰하지 않은 것*이지 은폐가 아니다 — ``end_of_data`` 건수가 청산
+        # 사유 분포에 그대로 드러난다.
+        business_days = ds.get_business_days(params.start_date, params.end_date)
         if not business_days:
             return _empty_trades_df()
 
@@ -467,11 +493,8 @@ class _BacktestEngine:
         # 티커당 1회로. 상한은 시뮬이 실제로 걷는 마지막 영업일(look-ahead 0).
         self._prices = _DayClosePrices(ds, business_days[-1])
 
-        visit_days_all = [
-            d for d in business_days if params.start_date <= d <= params.end_date
-        ]
-        visit_days = visit_days_all[:: params.interval]
-        visit_set = set(visit_days)
+        # 발굴 방문일 — 캘린더가 곧 선언 창이라 interval 솎기만 남는다.
+        visit_set = set(business_days[:: params.interval])
         bday_index = {d: i for i, d in enumerate(business_days)}
 
         positions: list[_Position] = []

@@ -212,7 +212,7 @@ def test_backtest_metrics_carry_monthly_returns_and_drawdown_events():
         TradeParams(
             mode="백테스트",
             start_date=date(2025, 1, 2),
-            end_date=date(2025, 1, 2),
+            end_date=bdays[-1],
             max_positions=1,
             hold_days=10,
         )

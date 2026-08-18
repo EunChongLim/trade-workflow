@@ -90,7 +90,11 @@ class TradeParams(ParamsBase):
     )
     end_date: date | None = Field(
         default=None,
-        description="[백테스트] 시뮬레이션 종료 영업일 (start_date 이상).",
+        description=(
+            "[백테스트] 시뮬레이션 종료 영업일 — 창이 닫히는 날 (start_date 이상). "
+            "신규 매수는 이 날을 넘지 않고, 남은 보유는 이 날 종가로 강제청산"
+            "(end_of_data)된다. 지표·자산곡선도 이 창에서 끝난다."
+        ),
         json_schema_extra={"group": "백테스트"},
     )
     interval: int = Field(

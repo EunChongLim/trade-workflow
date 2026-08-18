@@ -27,25 +27,32 @@ from .test_backtest_metrics import _GOLDEN_TRADES, _golden_run, _records
 
 # 슬리피지 도입 *이전* 골든 시나리오의 metrics dict. 새로 붙는 assumptions는
 # 계측 메타라 비교에서 제외한다(값이 아니라 파라미터 고지).
+# 2026-08-19 갱신: 창 밖 매매 제거(N1)로 골든 시나리오의 거래가 6→4건이 되고
+# 곡선이 15→11 영업일(=선언 창)로 줄었다. 슬리피지와는 무관한 변경이라
+# **s=0 회귀 게이트의 역할은 그대로다** — 여기 값은 "창을 닫은 뒤" 기준선이고,
+# 슬리피지를 건드려 이 값이 움직이면 여전히 s가 새는 것이다.
+# (변경 전: trade_count 6 · total_return 0.070819 · max_drawdown −0.011977 ·
+#  win_rate 0.6667 · exposure 0.7 — 그 숫자는 2025-01-17·01-22 신규 매수라는
+#  선언하지 않은 기간의 거래를 포함하고 있었다.)
 _GOLDEN_METRICS: dict[str, object] = {
-    "avg_hold_days": 3.1666666666666665,
-    "avg_return": 0.023606242739772118,
-    "cagr": 2.1566621163869666,
-    "calmar_ratio": 180.06119485122068,
+    "avg_hold_days": 3.25,
+    "avg_return": 0.030561821415475955,
+    "cagr": 2.892919589275727,
+    "calmar_ratio": 290.7384187222098,
     "equity_basis": "slot",
     "equity_depleted": False,
-    "exposure": 0.7,
-    "max_drawdown": -0.01197738423411526,
-    "metrics_version": 2,
-    "profit_factor": 2.706679944063109,
+    "exposure": 0.6363636363636364,
+    "max_drawdown": -0.009950248756218931,
+    "metrics_version": 3,
+    "profit_factor": 3.3425898884849876,
     "realized_max_drawdown": -0.026092336149577622,
-    "sharpe_ratio": 8.048870428782022,
-    "slot_return_approx": 0.07081872821931635,
-    "sortino_ratio": 18.138595591029993,
-    "total_return": 0.07081872821931645,
-    "trade_count": 6,
-    "trade_edge_ratio": 0.4110986521054806,
-    "win_rate": 0.6666666666666666,
+    "sharpe_ratio": 11.1408702481367,
+    "slot_return_approx": 0.06112364283095191,
+    "sortino_ratio": 28.632503361085114,
+    "total_return": 0.06112364283095184,
+    "trade_count": 4,
+    "trade_edge_ratio": 0.5503915864146467,
+    "win_rate": 0.75,
 }
 
 
@@ -86,7 +93,7 @@ def test_zero_slippage_keeps_capital_layer_records():
     """자본 레이어(사이징·주수·현금제약) 경로도 0.0에서 불변."""
     out = _golden_run(initial_capital=10_000_000, slippage_pct=0.0)
     assert _records(out) == _GOLDEN_TRADES
-    assert list(out["shares"]) == [99986, 49992, 23457, 45343, 25164, 155453]
+    assert list(out["shares"]) == [99986, 49992, 23457, 45343]
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -113,7 +120,7 @@ def _bars_run(*, opens, highs, lows, closes, **overrides):
     kwargs: dict = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": _TIME_BDAYS[-1],
         "max_positions": 1,
         "hold_days": 2,
         "benchmark_ticker": None,
@@ -204,7 +211,7 @@ def _limit_run(entry_low: float, **overrides):
     kwargs: dict = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": _TIME_BDAYS[-1],
         "max_positions": 1,
         "hold_days": 2,
         "entry_rule": "limit_price",
@@ -306,7 +313,7 @@ def _liquidation_run(**overrides):
     kwargs: dict = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": _TIME_BDAYS[-1],
         "max_positions": 1,
         "hold_days": 99,
         "benchmark_ticker": None,
@@ -360,7 +367,7 @@ def _breaker_run(**overrides):
     kwargs: dict = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": _BREAKER_BDAYS[-1],
         "max_positions": 1,
         "hold_days": 99,  # 시간 청산은 안 닿게 — 차단기만
         "initial_capital": 1_000_000,
@@ -434,7 +441,7 @@ def _breaker_edge_run(**overrides):
     kwargs: dict = {
         "mode": "백테스트",
         "start_date": date(2025, 1, 2),
-        "end_date": date(2025, 1, 2),
+        "end_date": _BREAKER_BDAYS[-1],
         "max_positions": 1,
         "hold_days": 99,
         "initial_capital": 1_000_000,
