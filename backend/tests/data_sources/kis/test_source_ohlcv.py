@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -133,3 +134,42 @@ def test_client_error_wrapped():
 
     with pytest.raises(DataSourceError):
         _ds(_Boom()).get_ohlcv(["A"], date(2026, 1, 1), date(2026, 1, 2))
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 프로세스 메모리 캐시도 *확정 경계*를 지킨다 (`data_sources/settle.py`).
+# 오전 11시에 담아 둔 미완성 오늘 봉을 15:40 EOD가 "오늘 종가"로 읽는 경로 차단.
+# ─────────────────────────────────────────────────────────────────────
+
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def test_settled_range_is_memoized_within_process():
+    cl = _FakeClient({"005930": [("20260609", 100, 110, 95, 105, 1000)]})
+    ds = KisDataSource(
+        cl,
+        cache_dir=None,
+        now_fn=lambda: datetime(2026, 6, 10, 11, 0, tzinfo=_KST),
+    )
+    ds.get_ohlcv(["005930"], date(2026, 6, 1), date(2026, 6, 9))
+    n = len(cl.calls)
+    ds.get_ohlcv(["005930"], date(2026, 6, 1), date(2026, 6, 9))
+    assert len(cl.calls) == n  # 확정 구간은 재호출 0
+
+
+def test_unsettled_range_is_not_memoized():
+    cl = _FakeClient({"005930": [("20260610", 100, 110, 95, 105, 1000)]})
+    ds = KisDataSource(
+        cl,
+        cache_dir=None,
+        now_fn=lambda: datetime(2026, 6, 10, 11, 0, tzinfo=_KST),
+    )
+    ds.get_ohlcv(["005930"], date(2026, 6, 10), date(2026, 6, 10))
+    n = len(cl.calls)
+
+    # 장중에 오늘 봉이 움직였다 — 종가 105 → 150
+    cl._rows["005930"] = [("20260610", 100, 160, 95, 150, 2000)]
+    out = ds.get_ohlcv(["005930"], date(2026, 6, 10), date(2026, 6, 10))
+
+    assert len(cl.calls) > n, "미확정 구간을 메모리에서 돌려주면 안 됨"
+    assert out.iloc[0]["close"] == 150.0

@@ -1,12 +1,17 @@
 """디스크 캐시 데코레이터 DataSource.
 
-영업일 데이터는 한 번 가져오면 변경되지 않으므로 영구 캐시한다.
+*확정된* 영업일 데이터는 한 번 가져오면 변경되지 않으므로 영구 캐시한다.
+**아직 확정되지 않은 봉(오늘 봉·미래 구간)은 디스크에 쓰지 않는다** —
+장중에 받은 미완성 일봉이 parquet에 들어가면 그 종목의 그날 데이터가 영원히
+미완성인 채 남아 이후 모든 백테스트·자동매매 판단을 오염시킨다
+(감사 `.scratch/feature-audit/autotrade-fitness.md` §4-4 / P0 #4).
 
 - OHLCV / investor: ``cache_dir/ohlcv_v2/<ticker>.parquet`` 등 ticker별 누적 Parquet.
   메타는 *호출 단위 fetched_intervals*(겹치거나 calendar 1day 인접한 interval은
   자동 병합) — 합집합 [min, max] 단일 range는 호출 사이 gap을 cache hit 빈
   슬라이스로 변질시키므로 폐기 (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix").
   요청 [a, b]가 *단일 interval에 풀 포함*되면 hit, 아니면 base 호출 후 merge.
+  기록되는 interval의 ``end``는 *확정 경계*(``last_settled_date``)로 잘린다.
 - 메타(ticker_names/market_cap_size/listing_dates/listed_shares/all_tickers):
   마스터 기반 0 KIS콜 passthrough. market_cap은 캐시된 get_ohlcv 기반 베이스 Template Method.
 - ``reference_date=None``(최신)은 캐시 hit 안 함 — 매일 변경될 수 있으므로.
@@ -16,12 +21,14 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import date, timedelta
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 
 from .base import DataSource
+from .settle import last_settled_date, now_kst
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
@@ -29,10 +36,18 @@ _INDEX_OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 
 class CachedDataSource(DataSource):
-    """``base`` DataSource를 감싸고 영업일 시계열을 Parquet 디스크 캐시."""
+    """``base`` DataSource를 감싸고 *확정된* 영업일 시계열을 Parquet 디스크 캐시."""
 
-    def __init__(self, base: DataSource, cache_dir: Path):
+    def __init__(
+        self,
+        base: DataSource,
+        cache_dir: Path,
+        *,
+        now_fn: Callable[[], datetime] | None = None,
+    ):
         self._base = base
+        # 확정 경계 판정용 시계 — 테스트가 장중/장후를 결정적으로 재현하도록 주입 가능
+        self._now_fn = now_fn or now_kst
         # 동시 노드 실행 시 같은 ticker parquet/메타 read-merge-write 경합 방지.
         # 잠금은 파일 IO 임계구역만 — base 네트워크 fetch는 락 밖에서 병렬 유지.
         self._io_lock = threading.Lock()
@@ -113,8 +128,14 @@ class CachedDataSource(DataSource):
             new_data = new_data.copy()
             new_data["date"] = pd.to_datetime(new_data["date"])
         with self._io_lock:
-            self._merge_index_into_cache(path, new_data, start, end)
+            self._merge_index_into_cache(
+                path, new_data, start, end, settled_through=self._settled_through()
+            )
         return new_data
+
+    def _settled_through(self) -> date:
+        """이 시점에 디스크 영속이 허용되는 마지막 날짜."""
+        return last_settled_date(self._now_fn())
 
     def ohlcv_coverage(self, tickers: list[str], start: date, end: date) -> dict:
         """[start, end]를 풀커버하는 캐시가 없는 ticker 수 — 실행 전 사전 점검용.
@@ -145,14 +166,23 @@ class CachedDataSource(DataSource):
         """ticker별 누적 Parquet 캐시 패턴 — OHLCV/investor 공통.
 
         ``base_fn(tickers, start, end)``를 호출해 누락 ticker를 채운다. 캐시 hit 판정은
-        sidecar JSON의 ``fetched_start``/``fetched_end`` 메타 사용 — 영업일 데이터에 빈
+        sidecar JSON의 ``fetched_intervals`` 메타 사용 — 영업일 데이터에 빈
         날이 있어도 정확한 범위 커버 검증 가능.
+
+        요청이 *확정 경계 이후*까지 걸치면(오늘 봉 등) 그 구간은 절대 캐시되지
+        않는다. 다만 확정 구간이 이미 캐시돼 있으면 그 부분은 캐시에서 읽고
+        **미확정 꼬리만** base에 물어본다 — 미확정 하루 때문에 전 구간을 다시
+        내려받는 퇴행을 막는 절충.
         """
         # 지연 import — data_sources→nodes 임포트 순환 회피
         from ..nodes.progress import raise_if_cancelled
 
+        settled = self._settled_through()
+        tail_start = settled + timedelta(days=1)
+
         frames: list[pd.DataFrame] = []
         missing: list[str] = []
+        tail_only: list[str] = []
 
         # 캐시 슬라이스 읽기 — 파일/메타 IO라 잠금 (write와 상호배제).
         # ~950종목 read가 느릴 때 진행/취소 없는 비취소 구간이 되지 않도록
@@ -164,8 +194,14 @@ class CachedDataSource(DataSource):
                 cached = self._read_cache_slice(path, start, end)
                 if cached is not None:
                     frames.append(cached)
-                else:
-                    missing.append(ticker)
+                    continue
+                if end >= tail_start and start <= settled:
+                    head = self._read_cache_slice(path, start, settled)
+                    if head is not None:
+                        frames.append(head)
+                        tail_only.append(ticker)
+                        continue
+                missing.append(ticker)
 
         if missing:
             # base 네트워크 fetch는 잠금 밖 — 동시 노드 간 병렬 유지
@@ -184,9 +220,26 @@ class CachedDataSource(DataSource):
                         else pd.DataFrame(columns=columns)
                     )
                     self._merge_into_cache(
-                        dir_ / f"{ticker}.parquet", ticker_data, start, end
+                        dir_ / f"{ticker}.parquet",
+                        ticker_data,
+                        start,
+                        end,
+                        settled_through=settled,
                     )
                     frames.append(ticker_data)
+
+        if tail_only:
+            # 미확정 구간 — 매번 base에 새로 묻고 **디스크에는 쓰지 않는다**
+            tail_data = base_fn(tail_only, tail_start, end)
+            if len(tail_data) > 0:
+                tail_data = tail_data.copy()
+                tail_data["date"] = pd.to_datetime(tail_data["date"])
+            for ticker in tail_only:
+                frames.append(
+                    tail_data[tail_data["ticker"] == ticker]
+                    if len(tail_data) > 0
+                    else pd.DataFrame(columns=columns)
+                )
 
         if not frames:
             return pd.DataFrame(columns=columns)
@@ -226,19 +279,26 @@ class CachedDataSource(DataSource):
         new_data: pd.DataFrame,
         fetched_start: date,
         fetched_end: date,
+        *,
+        settled_through: date,
     ) -> None:
-        if path.exists() and len(new_data) > 0:
+        eff_end = min(fetched_end, settled_through)
+        if eff_end < fetched_start:
+            # 요청 전 구간이 미확정 — 디스크 무접촉 (parquet도 메타도 안 씀)
+            return
+        persist = _drop_unsettled(new_data, eff_end)
+        if path.exists() and len(persist) > 0:
             existing = pd.read_parquet(path)
             existing["date"] = pd.to_datetime(existing["date"])
-            combined = pd.concat([existing, new_data], ignore_index=True)
+            combined = pd.concat([existing, persist], ignore_index=True)
             combined = combined.drop_duplicates(
                 subset=["ticker", "date"], keep="last"
             ).sort_values("date")
             combined.to_parquet(path, index=False)
-        elif len(new_data) > 0:
-            new_data.to_parquet(path, index=False)
-        # 데이터가 비어도 fetched 범위는 메타에 기록 (재호출 방지)
-        cls._write_meta(path, fetched_start, fetched_end)
+        elif len(persist) > 0:
+            persist.to_parquet(path, index=False)
+        # 데이터가 비어도 *확정* fetched 범위는 메타에 기록 (재호출 방지)
+        cls._write_meta(path, fetched_start, eff_end)
 
     @classmethod
     def _read_index_cache_slice(
@@ -266,18 +326,24 @@ class CachedDataSource(DataSource):
         new_data: pd.DataFrame,
         fetched_start: date,
         fetched_end: date,
+        *,
+        settled_through: date,
     ) -> None:
-        if path.exists() and len(new_data) > 0:
+        eff_end = min(fetched_end, settled_through)
+        if eff_end < fetched_start:
+            return
+        persist = _drop_unsettled(new_data, eff_end)
+        if path.exists() and len(persist) > 0:
             existing = pd.read_parquet(path)
             existing["date"] = pd.to_datetime(existing["date"])
-            combined = pd.concat([existing, new_data], ignore_index=True)
+            combined = pd.concat([existing, persist], ignore_index=True)
             combined = combined.drop_duplicates(
                 subset=["date"], keep="last"
             ).sort_values("date")
             combined.to_parquet(path, index=False)
-        elif len(new_data) > 0:
-            new_data.to_parquet(path, index=False)
-        cls._write_meta(path, fetched_start, fetched_end)
+        elif len(persist) > 0:
+            persist.to_parquet(path, index=False)
+        cls._write_meta(path, fetched_start, eff_end)
 
     @staticmethod
     def _meta_path(parquet_path: Path) -> Path:
@@ -324,6 +390,13 @@ class CachedDataSource(DataSource):
 # fetched_intervals 헬퍼 — 모듈 레벨, 다른 cache 정책에서도 재사용 가능
 # (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix")
 # ─────────────────────────────────────────────────────────────────────
+
+
+def _drop_unsettled(df: pd.DataFrame, settled_through: date) -> pd.DataFrame:
+    """확정 경계 이후 행을 제거 — 미완성 봉이 parquet에 남지 않게."""
+    if len(df) == 0:
+        return df
+    return df[pd.to_datetime(df["date"]) <= pd.Timestamp(settled_through)]
 
 
 def _covered_by_single_interval(

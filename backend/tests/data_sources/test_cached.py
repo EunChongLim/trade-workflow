@@ -4,14 +4,16 @@
 ``reference_date=None``(최신)은 캐시 hit 안 함.
 """
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.data_sources.cached import CachedDataSource
+from swing_trader.data_sources.settle import last_settled_date
 
 
 class _CountingDataSource(DataSource):
@@ -709,3 +711,148 @@ def test_ohlcv_coverage_counts_missing(tmp_path: Path):
     # 부분 커버는 miss (_read_cache_slice의 단일 interval 풀커버 규칙 동일)
     cov2 = src.ohlcv_coverage(["A"], date(2023, 12, 1), date(2024, 3, 31))
     assert cov2 == {"total": 1, "missing": 1}
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 확정 경계 — 미확정(오늘) 봉은 디스크에 쓰지 않는다
+# 감사 `.scratch/feature-audit/autotrade-fitness.md` §4-4 / P0 #4
+# ─────────────────────────────────────────────────────────────────────
+
+_TODAY = date(2026, 6, 10)  # 수요일
+
+
+def _at(hhmm: str, d: date = _TODAY) -> datetime:
+    h, m = (int(x) for x in hhmm.split(":"))
+    return datetime(d.year, d.month, d.day, h, m, tzinfo=ZoneInfo("Asia/Seoul"))
+
+
+def _intraday_source(base, tmp_path: Path, when: str = "11:00") -> CachedDataSource:
+    return CachedDataSource(base, cache_dir=tmp_path, now_fn=lambda: _at(when))
+
+
+def test_last_settled_date_boundary_is_18h_kst():
+    assert last_settled_date(_at("15:39")) == date(2026, 6, 9)
+    assert last_settled_date(_at("17:59")) == date(2026, 6, 9)
+    assert last_settled_date(_at("18:00")) == _TODAY
+    # KST 아닌 tz로 들어와도 KST 기준으로 판정
+    assert last_settled_date(
+        datetime(2026, 6, 10, 3, 0, tzinfo=ZoneInfo("UTC"))  # = KST 12:00
+    ) == date(2026, 6, 9)
+
+
+def test_today_bar_is_returned_but_not_persisted(tmp_path: Path):
+    """장중 호출: 오늘 봉은 반환하되 parquet·메타에는 남기지 않는다."""
+    ohlcv = _make_ohlcv("005930", ["2026-06-08", "2026-06-09", "2026-06-10"])
+    base = _CountingDataSource(ohlcv=ohlcv)
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+
+    assert len(out) == 3  # 메모리 반환은 오늘 봉 포함
+    disk = pd.read_parquet(tmp_path / "ohlcv_v2" / "005930.parquet")
+    assert pd.Timestamp(_TODAY) not in set(pd.to_datetime(disk["date"]))
+    ivs = CachedDataSource._read_meta(tmp_path / "ohlcv_v2" / "005930.parquet")
+    assert ivs == [(date(2026, 6, 1), date(2026, 6, 9))]  # end가 확정 경계로 잘림
+
+
+def test_intraday_bar_is_never_served_from_cache(tmp_path: Path):
+    """같은 요청을 다시 해도 오늘 봉은 캐시가 아니라 base에서 새로 온다."""
+    base = _CountingDataSource(
+        ohlcv=_make_ohlcv("005930", ["2026-06-09", "2026-06-10"])
+    )
+    src = _intraday_source(base, tmp_path)
+    src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+
+    # 오늘 봉이 장중에 변했다 — 종가 102 → 150
+    moved = _make_ohlcv("005930", ["2026-06-09", "2026-06-10"])
+    moved.loc[moved["date"] == pd.Timestamp(_TODAY), "close"] = 150.0
+    base._ohlcv = moved
+
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+
+    today_row = out[pd.to_datetime(out["date"]) == pd.Timestamp(_TODAY)]
+    assert list(today_row["close"]) == [150.0], "캐시된 옛 스냅샷이 나오면 안 됨"
+
+
+def test_only_unsettled_tail_is_refetched_when_head_is_cached(tmp_path: Path):
+    """확정 구간은 캐시에서, 미확정 꼬리만 base — 전 구간 재fetch 퇴행 방지."""
+    base = _CountingDataSource(
+        ohlcv=_make_ohlcv("005930", ["2026-06-08", "2026-06-09", "2026-06-10"])
+    )
+    src = _intraday_source(base, tmp_path)
+    src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+    base.calls.clear()
+
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+
+    calls = [c for c in base.calls if c[0] == "get_ohlcv"]
+    assert len(calls) == 1
+    assert (calls[0][2], calls[0][3]) == (_TODAY, _TODAY), "꼬리 구간만 재호출"
+    assert len(out) == 3  # 캐시 head + 실시간 tail
+
+
+def test_fully_unsettled_request_touches_no_disk(tmp_path: Path):
+    """[오늘, 오늘] 요청은 parquet도 메타도 만들지 않는다."""
+    base = _CountingDataSource(ohlcv=_make_ohlcv("005930", ["2026-06-10"]))
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_ohlcv(["005930"], _TODAY, _TODAY)
+
+    assert len(out) == 1
+    assert list((tmp_path / "ohlcv_v2").iterdir()) == []
+
+
+def test_after_settle_hour_today_bar_is_cached(tmp_path: Path):
+    """18:00 이후에는 오늘 봉도 확정 — 정상 캐시(재호출 0)."""
+    base = _CountingDataSource(
+        ohlcv=_make_ohlcv("005930", ["2026-06-09", "2026-06-10"])
+    )
+    src = CachedDataSource(base, cache_dir=tmp_path, now_fn=lambda: _at("18:30"))
+
+    src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+    base.calls.clear()
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _TODAY)
+
+    assert [c for c in base.calls if c[0] == "get_ohlcv"] == []
+    assert len(out) == 2
+    disk = pd.read_parquet(tmp_path / "ohlcv_v2" / "005930.parquet")
+    assert pd.Timestamp(_TODAY) in set(pd.to_datetime(disk["date"]))
+
+
+def test_investor_today_row_is_not_persisted(tmp_path: Path):
+    investor = pd.DataFrame(
+        [
+            {
+                "ticker": "005930",
+                "date": pd.Timestamp(d),
+                "foreign_net_buy": 1.0,
+                "institution_net_buy": 2.0,
+            }
+            for d in ["2026-06-09", "2026-06-10"]
+        ]
+    )
+    base = _CountingDataSource(investor=investor)
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_investor_net_buy(["005930"], date(2026, 6, 1), _TODAY)
+
+    assert len(out) == 2
+    disk = pd.read_parquet(tmp_path / "investor_v3" / "005930.parquet")
+    assert pd.Timestamp(_TODAY) not in set(pd.to_datetime(disk["date"]))
+
+
+def test_index_today_bar_is_not_persisted(tmp_path: Path):
+    base = _CountingDataSource(
+        index_ohlcv={"0001": _make_index_ohlcv(["2026-06-09", "2026-06-10"])}
+    )
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_index_ohlcv("0001", date(2026, 6, 1), _TODAY)
+
+    assert len(out) == 2  # 반환은 오늘 지수 포함
+    disk = pd.read_parquet(tmp_path / "index_ohlcv_v2" / "0001.parquet")
+    assert pd.Timestamp(_TODAY) not in set(pd.to_datetime(disk["date"]))
+    # 다음 호출도 캐시 hit이 아니라 base 재호출
+    base.calls.clear()
+    src.get_index_ohlcv("0001", date(2026, 6, 1), _TODAY)
+    assert [c for c in base.calls if c[0] == "get_index_ohlcv"]

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -19,6 +19,7 @@ from collections.abc import Callable
 
 from ..base import DataSource
 from ..errors import DataSourceError
+from ..settle import last_settled_date, now_kst
 from ._master import MasterRow, build_master_index
 from ...nodes.errors import PipelineCancelledError
 from ...nodes.progress import raise_if_cancelled, report_progress
@@ -71,9 +72,12 @@ class KisDataSource(DataSource):
         *,
         cache_dir: Path | None = None,
         master_loader: Callable[[], list[MasterRow]] | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._c = client
         self._cache_dir = Path(cache_dir) if cache_dir is not None else None
+        # 확정 경계 판정용 시계 — 테스트가 장중/장후를 결정적으로 재현하도록 주입 가능
+        self._now_fn = now_fn or now_kst
         self._ohlcv_cache: dict[tuple[str, date, date], pd.DataFrame] = {}
         self._master_loader = master_loader
         self._master_cache: list[MasterRow] | None = None
@@ -153,11 +157,15 @@ class KisDataSource(DataSource):
             return pd.DataFrame(columns=_OHLCV_COLUMNS)
         query = f"get_ohlcv(tickers=[{len(tickers)} items], start={start}, end={end})"
         total = len(tickers)
+        # 미확정 구간(오늘 봉 등)을 포함하면 프로세스 메모리에도 재사용하지 않는다 —
+        # 오전 11시에 담아 둔 미완성 봉을 15:40 EOD가 그대로 "오늘 종가"로 읽는
+        # 경로를 차단 (디스크 캐시 가드와 같은 경계, `data_sources/settle.py`).
+        memoizable = end <= last_settled_date(self._now_fn())
         frames: list[pd.DataFrame] = []
         for i, ticker in enumerate(tickers, 1):
             raise_if_cancelled()
             key = (ticker, start, end)
-            cached = self._ohlcv_cache.get(key)
+            cached = self._ohlcv_cache.get(key) if memoizable else None
             if cached is not None:
                 frames.append(cached)
                 report_progress(i, total, label="KIS 실호출(OHLCV)")
@@ -173,7 +181,8 @@ class KisDataSource(DataSource):
                 raise_if_cancelled()
                 raise DataSourceError(source="kis", query=query, cause=e) from e
             normalized = _normalize_ohlcv(rows, ticker)
-            self._ohlcv_cache[key] = normalized
+            if memoizable:
+                self._ohlcv_cache[key] = normalized
             frames.append(normalized)
             report_progress(i, total, label="KIS 실호출(OHLCV)")
         return pd.concat(frames, ignore_index=True)
@@ -355,6 +364,19 @@ class KisDataSource(DataSource):
         return acc
 
     def get_business_days(self, start: date, end: date) -> list[date]:
+        """[start, end]의 영업일. 캐시 범위는 *실제로 확보한* 마지막 영업일까지.
+
+        캐시의 ``end``에 **요청 범위**를 적으면 (요청 범위 > 확보 범위)일 때 그
+        빈 구간이 이후 영원히 *cache hit 빈 목록*으로 돌아온다 — 오늘 봉이 아직
+        없는 상태의 ``get_business_days(오늘, 오늘)`` 한 번이 "오늘은 영업일
+        아님"을 굳혀 그날 자동매매를 통째로 없앤다 (감사 §3-3 / P0 #5).
+        그래서 ``end``는 언제나 ``max(days)``이고, 그 결과 캐시 불변식
+        ``end == max(days)``가 성립한다.
+
+        불변식 덕에 미확보 구간은 항상 캐시 뒤쪽 꼬리 하나뿐 — 앞쪽이 이미
+        커버되면 **꼬리만 증분 fetch**한다. 확보 못 한 날을 굳히지 않는 정책이
+        매 호출 전 범위 재fetch가 되지 않도록 하는 짝 장치다.
+        """
         cached = self._read_bdays_cache()
         if (
             cached is not None
@@ -363,23 +385,32 @@ class KisDataSource(DataSource):
         ):
             return [d for d in cached[2] if start <= d <= end]
 
-        fstart = min(start, cached[0]) if cached else start
+        if cached is not None and cached[0] <= start:
+            cstart, fstart, known = cached[0], cached[1] + timedelta(days=1), cached[2]
+        else:
+            # 앞쪽이 모자람 — 전 범위 재fetch (결과가 옛 목록을 대체)
+            cstart = fstart = min(start, cached[0]) if cached else start
+            known = []
         fend = max(end, cached[1]) if cached else end
         ref = _KODEX200 if fstart >= _KODEX200_LISTED else _LONG_HISTORY
         ohlcv = self.get_ohlcv([ref], fstart, fend)
-        if len(ohlcv) > 0:
-            days = sorted(
-                {pd.Timestamp(t).date() for t in ohlcv["date"]}
-            )
-        else:
-            days = []
-        self._write_bdays_cache(fstart, fend, days)
+        fetched = (
+            {pd.Timestamp(t).date() for t in ohlcv["date"]} if len(ohlcv) > 0 else set()
+        )
+        days = sorted(set(known) | fetched)
+        # 아무 것도 확보하지 못했으면 아예 기록하지 않는다 (빈 커버 주장 금지)
+        if days:
+            self._write_bdays_cache(cstart, max(days), days)
         return [d for d in days if start <= d <= end]
 
     def _bdays_cache_path(self) -> Path | None:
         if self._cache_dir is None:
             return None
-        return self._cache_dir / "kis_business_days.json"
+        # v1(`kis_business_days.json`)은 ``end``에 *요청 범위*를 적어 확보하지
+        # 못한 구간까지 커버로 주장한다 — 스키마는 같아도 의미가 달라 재사용 불가.
+        # 파일명 bump로 옛 파일을 자연 무시(사용자 수동 정리). 재구축 비용은
+        # 기준종목 1개 OHLCV 재fetch뿐이라 디렉토리 bump와 달리 사실상 공짜다.
+        return self._cache_dir / "kis_business_days_v2.json"
 
     def _read_bdays_cache(self) -> tuple[date, date, list[date]] | None:
         p = self._bdays_cache_path()
