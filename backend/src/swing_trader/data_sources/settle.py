@@ -38,5 +38,19 @@ def last_settled_date(now: datetime) -> date:
     return n.date() - timedelta(days=1)
 
 
+def settled_when_written(mtime: float) -> date:
+    """``mtime``(POSIX 초) 시점에 확정돼 있던 마지막 날짜.
+
+    *이미 디스크에 있는* 캐시가 어디까지 믿을 만한지 되짚는 데 쓴다. 쓰기 시점에
+    경계를 적용하지 않던 옛 코드가 남긴 파일은 "이 파일이 쓰인 순간의 경계"
+    이후 구간이 미완성일 수 있다 — 그 구간을 읽기 때 무효화하면 옛 오염이
+    재조회 1회로 자가치유된다 (리뷰 루프 3 차단 이슈 B).
+
+    새 코드가 쓴 파일은 이미 ``end <= last_settled_date(쓰기시각)`` 이므로 이
+    되짚기가 무해한 no-op이다 — 그래서 스키마 버전 분기 없이 일괄 적용한다.
+    """
+    return last_settled_date(datetime.fromtimestamp(mtime, KST))
+
+
 def now_kst() -> datetime:
     return datetime.now(KST)

@@ -4,6 +4,8 @@
 ``reference_date=None``(최신)은 캐시 hit 안 함.
 """
 
+import json
+import os
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -13,7 +15,7 @@ import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.data_sources.cached import CachedDataSource
-from swing_trader.data_sources.settle import last_settled_date
+from swing_trader.data_sources.settle import last_settled_date, settled_when_written
 
 
 class _CountingDataSource(DataSource):
@@ -703,7 +705,12 @@ def test_ohlcv_coverage_counts_missing(tmp_path: Path):
 
     src = CachedDataSource(base=_NoCallBase(), cache_dir=tmp_path)
     # ticker A만 메타 작성 (2024-01-01~2024-12-31 풀커버)
-    src._write_meta(src._ohlcv_dir / "A.parquet", date(2024, 1, 1), date(2024, 12, 31))
+    src._write_meta(
+        src._ohlcv_dir / "A.parquet",
+        date(2024, 1, 1),
+        date(2024, 12, 31),
+        settled_through=date(2024, 12, 31),
+    )
 
     cov = src.ohlcv_coverage(["A", "B"], date(2024, 3, 1), date(2024, 3, 31))
 
@@ -751,7 +758,10 @@ def test_today_bar_is_returned_but_not_persisted(tmp_path: Path):
     assert len(out) == 3  # 메모리 반환은 오늘 봉 포함
     disk = pd.read_parquet(tmp_path / "ohlcv_v2" / "005930.parquet")
     assert pd.Timestamp(_TODAY) not in set(pd.to_datetime(disk["date"]))
-    ivs = CachedDataSource._read_meta(tmp_path / "ohlcv_v2" / "005930.parquet")
+    ivs = CachedDataSource._read_meta(
+        tmp_path / "ohlcv_v2" / "005930.parquet",
+        settled_through=date(2026, 6, 9),
+    )
     assert ivs == [(date(2026, 6, 1), date(2026, 6, 9))]  # end가 확정 경계로 잘림
 
 
@@ -856,3 +866,144 @@ def test_index_today_bar_is_not_persisted(tmp_path: Path):
     base.calls.clear()
     src.get_index_ohlcv("0001", date(2026, 6, 1), _TODAY)
     assert [c for c in base.calls if c[0] == "get_index_ohlcv"]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 이미 오염된 캐시의 자가치유 — 쓰기 경계(P0 #4)만으로는 못 고치는 잔존 오염
+# 리뷰 루프 3 차단 이슈 B. 장중에 굳은 옛 parquet+메타는 그날이 *확정된 뒤에도*
+# 서빙되면 안 된다 (그 시점엔 "지금 기준 확정 경계"로는 걸러지지 않는다).
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _set_mtime(path: Path, when: datetime) -> None:
+    ts = when.timestamp()
+    os.utime(path, (ts, ts))
+
+
+def _seed_meta(path: Path, start: str, end: str, *, written_at: datetime) -> None:
+    """``path`` 옆에 fetched_intervals 메타를 직접 심고 mtime을 고정."""
+    mp = path.with_suffix(".meta.json")
+    mp.write_text(
+        json.dumps({"fetched_intervals": [{"start": start, "end": end}]})
+    )
+    _set_mtime(mp, written_at)
+
+
+_POISON_DAY = date(2026, 6, 9)  # _TODAY 전날 — "지금" 기준으로는 이미 확정된 날
+
+
+def test_meta_written_intraday_is_distrusted_after_that_day_settles(tmp_path: Path):
+    """13시 스냅샷이 굳은 캐시는 다음 날에도 종가로 서빙되면 안 된다."""
+    d = tmp_path / "ohlcv_v2"
+    d.mkdir(parents=True)
+    path = d / "005930.parquet"
+    poisoned = _make_ohlcv("005930", ["2026-06-08", "2026-06-09"])
+    poisoned.loc[
+        poisoned["date"] == pd.Timestamp(_POISON_DAY), "close"
+    ] = 999.0  # 장중 스냅샷
+    poisoned.to_parquet(path, index=False)
+    # 메타는 06-09까지 커버한다고 주장하지만 06-09 13:00(미확정)에 쓰였다
+    _seed_meta(path, "2026-06-01", "2026-06-09", written_at=_at("13:00", _POISON_DAY))
+
+    base = _CountingDataSource(
+        ohlcv=_make_ohlcv("005930", ["2026-06-08", "2026-06-09"])  # 확정 종가 102.0
+    )
+    src = _intraday_source(base, tmp_path)  # 06-10 11:00 → 확정 경계는 06-09
+
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _POISON_DAY)
+
+    row = out[pd.to_datetime(out["date"]) == pd.Timestamp(_POISON_DAY)]
+    assert list(row["close"]) == [102.0], "장중 스냅샷(999.0)이 서빙되면 안 됨"
+
+
+def test_poisoned_cache_heals_permanently_after_one_refetch(tmp_path: Path):
+    """자가치유는 1회 재조회로 끝나야 한다 — 이후엔 캐시 hit, 디스크도 정정."""
+    d = tmp_path / "ohlcv_v2"
+    d.mkdir(parents=True)
+    path = d / "005930.parquet"
+    poisoned = _make_ohlcv("005930", ["2026-06-08", "2026-06-09"])
+    poisoned.loc[poisoned["date"] == pd.Timestamp(_POISON_DAY), "close"] = 999.0
+    poisoned.to_parquet(path, index=False)
+    _seed_meta(path, "2026-06-01", "2026-06-09", written_at=_at("13:00", _POISON_DAY))
+
+    base = _CountingDataSource(
+        ohlcv=_make_ohlcv("005930", ["2026-06-08", "2026-06-09"])
+    )
+    src = _intraday_source(base, tmp_path)
+
+    src.get_ohlcv(["005930"], date(2026, 6, 1), _POISON_DAY)  # 치유 재조회
+    base.calls.clear()
+    out2 = src.get_ohlcv(["005930"], date(2026, 6, 1), _POISON_DAY)
+
+    assert [c for c in base.calls if c[0] == "get_ohlcv"] == [], "치유 후엔 캐시 hit"
+    row = out2[pd.to_datetime(out2["date"]) == pd.Timestamp(_POISON_DAY)]
+    assert list(row["close"]) == [102.0]
+    disk = pd.read_parquet(path)
+    disk_row = disk[pd.to_datetime(disk["date"]) == pd.Timestamp(_POISON_DAY)]
+    assert list(disk_row["close"]) == [102.0], "parquet의 오염 행도 정정돼야"
+
+
+def test_index_cache_written_intraday_is_distrusted(tmp_path: Path):
+    """코스피 지수(시황 게이트 입력)도 같은 규칙."""
+    d = tmp_path / "index_ohlcv_v2"
+    d.mkdir(parents=True)
+    path = d / "0001.parquet"
+    poisoned = _make_index_ohlcv(["2026-06-08", "2026-06-09"])
+    poisoned.loc[poisoned["date"] == pd.Timestamp(_POISON_DAY), "close"] = 999.0
+    poisoned.to_parquet(path, index=False)
+    _seed_meta(path, "2026-06-01", "2026-06-09", written_at=_at("13:00", _POISON_DAY))
+
+    base = _CountingDataSource(
+        index_ohlcv={"0001": _make_index_ohlcv(["2026-06-08", "2026-06-09"])}
+    )
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_index_ohlcv("0001", date(2026, 6, 1), _POISON_DAY)
+
+    row = out[pd.to_datetime(out["date"]) == pd.Timestamp(_POISON_DAY)]
+    assert list(row["close"]) == [2510.0], "장중 지수 스냅샷이 서빙되면 안 됨"
+
+
+def test_settled_meta_still_hits_no_extra_refetch(tmp_path: Path):
+    """18:00 이후에 쓰인 메타는 그대로 신뢰 — 읽기 경계가 hit을 깨면 안 된다."""
+    d = tmp_path / "ohlcv_v2"
+    d.mkdir(parents=True)
+    path = d / "005930.parquet"
+    _make_ohlcv("005930", ["2026-06-08", "2026-06-09"]).to_parquet(path, index=False)
+    # 06-09 18:30 — 그 시점 확정 경계가 이미 06-09였다
+    _seed_meta(path, "2026-06-01", "2026-06-09", written_at=_at("18:30", _POISON_DAY))
+
+    base = _CountingDataSource(ohlcv=_make_ohlcv("005930", ["2026-06-09"]))
+    src = _intraday_source(base, tmp_path)
+
+    out = src.get_ohlcv(["005930"], date(2026, 6, 1), _POISON_DAY)
+
+    assert [c for c in base.calls if c[0] == "get_ohlcv"] == [], "재조회 0"
+    assert len(out) == 2
+
+
+def test_ohlcv_coverage_reports_intraday_written_meta_as_missing(tmp_path: Path):
+    """사전 커버리지 점검도 같은 규칙 — 오염 메타를 '있다'고 보고하면 안 된다."""
+    d = tmp_path / "ohlcv_v2"
+    d.mkdir(parents=True)
+    path = d / "005930.parquet"
+    _seed_meta(path, "2026-06-01", "2026-06-09", written_at=_at("13:00", _POISON_DAY))
+
+    class _NoCallBase:
+        def __getattr__(self, name):
+            raise AssertionError(f"base.{name} 호출되면 안 됨")
+
+    src = _intraday_source(_NoCallBase(), tmp_path)
+
+    assert src.ohlcv_coverage(["005930"], date(2026, 6, 1), _POISON_DAY) == {
+        "total": 1,
+        "missing": 1,
+    }
+
+
+def test_settled_when_written_reconstructs_the_boundary_at_write_time():
+    """mtime 되짚기 — 장중에 쓰인 파일은 그 전날까지만 신뢰."""
+    assert settled_when_written(_at("13:00", _POISON_DAY).timestamp()) == date(
+        2026, 6, 8
+    )
+    assert settled_when_written(_at("18:30", _POISON_DAY).timestamp()) == _POISON_DAY

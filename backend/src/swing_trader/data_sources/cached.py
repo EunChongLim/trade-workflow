@@ -12,6 +12,13 @@
   슬라이스로 변질시키므로 폐기 (ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix").
   요청 [a, b]가 *단일 interval에 풀 포함*되면 hit, 아니면 base 호출 후 merge.
   기록되는 interval의 ``end``는 *확정 경계*(``last_settled_date``)로 잘린다.
+- 확정 경계는 **쓰기·읽기 양쪽**에 건다. 쓰기 경계만으로는 그 장치가 생기기
+  *전에* 이미 굳어 버린 장중 스냅샷을 되돌릴 수 없다 — 메타가 "그날까지 커버"를
+  주장하는 한 영원히 hit 되기 때문. 그래서 ``_read_meta``가 interval end를
+  ``min(지금 경계, 메타 mtime 시점 경계)``로 자르고, 잘린 구간은 miss가 되어
+  확정본으로 덮어써진다(자가치유). 자세한 근거는 ``_read_meta`` docstring.
+  **한계**: 오염 행이 이후 fetch로 *확장된* interval 안쪽에 묻히면 mtime 단서가
+  사라져 이 되짚기가 닿지 않는다 — 그 경우엔 해당 parquet 수동 삭제가 필요하다.
 - 메타(ticker_names/market_cap_size/listing_dates/listed_shares/all_tickers):
   마스터 기반 0 KIS콜 passthrough. market_cap은 캐시된 get_ohlcv 기반 베이스 Template Method.
 - ``reference_date=None``(최신)은 캐시 hit 안 함 — 매일 변경될 수 있으므로.
@@ -28,7 +35,7 @@ from pathlib import Path
 import pandas as pd
 
 from .base import DataSource
-from .settle import last_settled_date, now_kst
+from .settle import last_settled_date, now_kst, settled_when_written
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
@@ -119,8 +126,11 @@ class CachedDataSource(DataSource):
         self, index_code: str, start: date, end: date
     ) -> pd.DataFrame:
         path = self._index_ohlcv_dir / f"{index_code}.parquet"
+        settled = self._settled_through()
         with self._io_lock:
-            cached = self._read_index_cache_slice(path, start, end)
+            cached = self._read_index_cache_slice(
+                path, start, end, settled_through=settled
+            )
         if cached is not None:
             return cached
         new_data = self._base.get_index_ohlcv(index_code, start, end)
@@ -129,7 +139,7 @@ class CachedDataSource(DataSource):
             new_data["date"] = pd.to_datetime(new_data["date"])
         with self._io_lock:
             self._merge_index_into_cache(
-                path, new_data, start, end, settled_through=self._settled_through()
+                path, new_data, start, end, settled_through=settled
             )
         return new_data
 
@@ -144,9 +154,12 @@ class CachedDataSource(DataSource):
         로컬 메타 JSON 검사만 — KIS 호출 0 (스펙 2026-06-12 §5).
         """
         missing = 0
+        settled = self._settled_through()
         with self._io_lock:
             for t in tickers:
-                ivs = self._read_meta(self._ohlcv_dir / f"{t}.parquet")
+                ivs = self._read_meta(
+                    self._ohlcv_dir / f"{t}.parquet", settled_through=settled
+                )
                 if ivs is None or not _covered_by_single_interval(ivs, start, end):
                     missing += 1
         return {"total": len(tickers), "missing": missing}
@@ -191,12 +204,16 @@ class CachedDataSource(DataSource):
             for ticker in tickers:
                 raise_if_cancelled()
                 path = dir_ / f"{ticker}.parquet"
-                cached = self._read_cache_slice(path, start, end)
+                cached = self._read_cache_slice(
+                    path, start, end, settled_through=settled
+                )
                 if cached is not None:
                     frames.append(cached)
                     continue
                 if end >= tail_start and start <= settled:
-                    head = self._read_cache_slice(path, start, settled)
+                    head = self._read_cache_slice(
+                        path, start, settled, settled_through=settled
+                    )
                     if head is not None:
                         frames.append(head)
                         tail_only.append(ticker)
@@ -247,7 +264,7 @@ class CachedDataSource(DataSource):
 
     @classmethod
     def _read_cache_slice(
-        cls, path: Path, start: date, end: date
+        cls, path: Path, start: date, end: date, *, settled_through: date
     ) -> pd.DataFrame | None:
         """요청 [start, end]가 *단일 fetched interval에 풀 포함*되면 슬라이스 반환,
         아니면 ``None``.
@@ -258,7 +275,7 @@ class CachedDataSource(DataSource):
         병합되면 hit. base가 빈 결과를 줘서 parquet 파일이 없어도 단일 interval
         풀 커버되면 빈 DataFrame을 hit로 반환 (재호출 방지).
         """
-        intervals = cls._read_meta(parquet_path=path)
+        intervals = cls._read_meta(parquet_path=path, settled_through=settled_through)
         if intervals is None or not _covered_by_single_interval(
             intervals, start, end
         ):
@@ -298,14 +315,16 @@ class CachedDataSource(DataSource):
         elif len(persist) > 0:
             persist.to_parquet(path, index=False)
         # 데이터가 비어도 *확정* fetched 범위는 메타에 기록 (재호출 방지)
-        cls._write_meta(path, fetched_start, eff_end)
+        cls._write_meta(
+            path, fetched_start, eff_end, settled_through=settled_through
+        )
 
     @classmethod
     def _read_index_cache_slice(
-        cls, path: Path, start: date, end: date
+        cls, path: Path, start: date, end: date, *, settled_through: date
     ) -> pd.DataFrame | None:
         """``_read_cache_slice``의 index 전용 변형 — ticker 컬럼 없음."""
-        intervals = cls._read_meta(parquet_path=path)
+        intervals = cls._read_meta(parquet_path=path, settled_through=settled_through)
         if intervals is None or not _covered_by_single_interval(
             intervals, start, end
         ):
@@ -343,36 +362,63 @@ class CachedDataSource(DataSource):
             combined.to_parquet(path, index=False)
         elif len(persist) > 0:
             persist.to_parquet(path, index=False)
-        cls._write_meta(path, fetched_start, eff_end)
+        cls._write_meta(
+            path, fetched_start, eff_end, settled_through=settled_through
+        )
 
     @staticmethod
     def _meta_path(parquet_path: Path) -> Path:
         return parquet_path.with_suffix(".meta.json")
 
     @classmethod
-    def _read_meta(cls, parquet_path: Path) -> list[tuple[date, date]] | None:
+    def _read_meta(
+        cls, parquet_path: Path, *, settled_through: date
+    ) -> list[tuple[date, date]] | None:
         """``fetched_intervals`` 리스트를 ``(start, end)`` 튜플로 반환.
 
         파일 없으면 ``None`` (메타 없음 = 첫 호출). 스키마는 ADR 0004 "추가 —
         2026-05-25 OHLCV fetch fix": ``{"fetched_intervals": [{"start": "...",
         "end": "..."}, ...]}``. 옛 단일 range 스키마(``fetched_start``/
         ``fetched_end``)는 디렉토리 bump로 자연 무시.
+
+        **읽기 시점에도 확정 경계로 end를 자른다** — 쓰기 경계만으로는 *이미*
+        디스크에 굳어 버린 장중 스냅샷을 되돌릴 수 없기 때문이다 (리뷰 루프 3
+        차단 이슈 B). 경계는 둘의 min:
+
+        - ``settled_through``: 지금 기준 경계. 오늘 봉을 캐시에서 서빙하지 않게.
+        - ``settled_when_written(메타 mtime)``: *이 파일이 쓰인 순간*의 경계.
+          그 이후 구간은 당시 미완성이었을 수 있으므로 신뢰하지 않는다. 새 코드가
+          쓴 메타는 이미 경계 안이라 no-op, 옛 오염 메타만 줄어든다.
+
+        잘린 결과 빈 interval은 버린다 → 그 요청은 miss가 되어 base에서 확정본을
+        다시 받아 오고, ``_merge_into_cache``의 ``drop_duplicates(keep="last")``가
+        parquet의 오염 행을 덮어써 **영구 치유**된다. 비용은 해당 파일당 재조회 1회.
         """
         mp = cls._meta_path(parquet_path)
-        if not mp.exists():
+        try:
+            mtime = mp.stat().st_mtime
+        except FileNotFoundError:
             return None
+        bound = min(settled_through, settled_when_written(mtime))
         raw = json.loads(mp.read_text())
-        intervals = raw.get("fetched_intervals", [])
-        return [
-            (date.fromisoformat(iv["start"]), date.fromisoformat(iv["end"]))
-            for iv in intervals
-        ]
+        out: list[tuple[date, date]] = []
+        for iv in raw.get("fetched_intervals", []):
+            s = date.fromisoformat(iv["start"])
+            e = min(date.fromisoformat(iv["end"]), bound)
+            if e >= s:
+                out.append((s, e))
+        return out
 
     @classmethod
     def _write_meta(
-        cls, parquet_path: Path, fetched_start: date, fetched_end: date
+        cls,
+        parquet_path: Path,
+        fetched_start: date,
+        fetched_end: date,
+        *,
+        settled_through: date,
     ) -> None:
-        existing = cls._read_meta(parquet_path) or []
+        existing = cls._read_meta(parquet_path, settled_through=settled_through) or []
         merged = _add_interval(existing, fetched_start, fetched_end)
         cls._meta_path(parquet_path).write_text(
             json.dumps(
