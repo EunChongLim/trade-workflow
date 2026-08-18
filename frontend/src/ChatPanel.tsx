@@ -77,6 +77,19 @@ export function ChatPanel({
 
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // 이번 턴에 클라가 덧붙인 **서버 로그에 없는** 메시지(인증 복구 카드·⚠️ 오류·
+  // ⏹ 중단). done 직후의 히스토리 재동기화가 messages를 통째로 갈아끼우기 때문에
+  // 여기 담아 두고 재동기화 뒤에 다시 얹는다.
+  //
+  // 이게 없으면: 401 → 복구 카드 append → done → 재동기화 → **카드 소멸**.
+  // 이슈 12의 AuthRecoveryCard가 실제 401에서 안 보였던 진짜 이유다
+  // (라이브 실측 시퀀스: error(auth_expired) 바로 뒤에 done이 온다).
+  const stickyRef = useRef<ChatMessage[]>([]);
+
+  const pushSticky = useCallback((msg: ChatMessage): void => {
+    stickyRef.current = [...stickyRef.current, msg];
+    setMessages((prev) => [...prev, msg]);
+  }, []);
   // 마운트 1회 소켓 핸들러가 현재 스레드를 항상 참조하도록
   const threadKeyRef = useRef(threadKey);
   useEffect(() => {
@@ -128,27 +141,24 @@ export function ChatPanel({
             // 401이 assistant_text로만 흐르던 경로도 백엔드가 done 직전에
             // 코드 실린 error를 끼워 주므로 여기서 뒤늦게 훑을 필요가 없다.
             if (isAuthError(event)) {
-              setMessages((prev) => [
-                ...prev,
-                { role: "system", text: "", actions: [], authFailure: true },
-              ]);
+              pushSticky({
+                role: "system",
+                text: "",
+                actions: [],
+                authFailure: true,
+              });
               refreshAuthStatus(); // token_saved 최신화 → 재발 방지 안내 여부 결정
             } else {
               const base = event.message ?? "오류가 발생했습니다";
-              setMessages((prev) => [
-                ...prev,
-                { role: "assistant", text: `⚠️ ${base}`, actions: [] },
-              ]);
+              pushSticky({ role: "assistant", text: `⚠️ ${base}`, actions: [] });
             }
           }
           if (event.type === "cancelled" && mine) {
-            setMessages((prev) => [
-              ...prev,
-              { role: "system", text: "⏹ 중단했어요", actions: [] },
-            ]);
+            pushSticky({ role: "system", text: "⏹ 중단했어요", actions: [] });
           }
-          // 완성된 턴을 서버 로그와 재동기화 (스레드 이탈-복귀 케이스 보정)
-          // (error/cancelled는 재동기화 안 함 — 직후 띄운 경고·중단 카드가 서버 로그에 없어 덮이면 사라지기 때문. 턴 중 이탈-복귀 갭은 다음 전환 시 자가 복구)
+          // 완성된 턴을 서버 로그와 재동기화 (스레드 이탈-복귀 케이스 보정).
+          // 서버 로그에 없는 클라 메시지(복구 카드·⚠️·⏹)는 stickyRef로 되얹는다 —
+          // 인증 실패는 error 직후에 done이 오므로 그냥 덮으면 안내가 사라진다.
           if (mine && event.type === "done") {
             const key = threadKeyRef.current;
             const conv = activeConvRef.current;
@@ -156,13 +166,14 @@ export function ChatPanel({
               .then((history) => {
                 if (threadKeyRef.current !== key) return; // 전환됐으면 stale 응답 폐기
                 if (activeConvRef.current !== conv) return;
-                setMessages(
-                  history.map((entry) => ({
+                setMessages([
+                  ...history.map((entry) => ({
                     role: entry.role,
                     text: entry.text,
                     actions: entry.actions ?? [],
                   })),
-                );
+                  ...stickyRef.current,
+                ]);
               })
               .catch(() => {});
             // 목록 메타(제목·시각) + 서버가 자동 생성한 대화 id 반영
@@ -186,12 +197,13 @@ export function ChatPanel({
       },
     );
     socketRef.current = sock;
-  }, [refreshAuthStatus]);
+  }, [refreshAuthStatus, pushSticky]);
 
   // 스레드(캔버스) 전환 시 대화 목록 + 활성 대화 히스토리 로드.
   // 도착 전 창의 stale 참조는 convState의 thread 태그 파생이 차단한다.
   useEffect(() => {
     let cancelled = false;
+    stickyRef.current = []; // 스레드가 바뀌면 이전 스레드의 클라 메시지는 무효
     listConversations(threadKey)
       .then(async (listing) => {
         if (cancelled) return;
@@ -249,6 +261,7 @@ export function ChatPanel({
   function handleSend(text: string): void {
     const trimmed = text.trim();
     if (!trimmed || busy || !connected || authBlocked) return;
+    stickyRef.current = []; // 새 턴 — 지난 턴의 경고·카드는 재동기화에서 되살리지 않는다
     setMessages((prev) => [
       ...prev,
       { role: "user", text: trimmed, actions: [] },
@@ -272,6 +285,7 @@ export function ChatPanel({
     const key = threadKey;
     createConversation(key)
       .then((meta) => {
+        stickyRef.current = [];
         setMessages([]);
         setConvState((prev) => ({
           thread: key,
@@ -304,6 +318,7 @@ export function ChatPanel({
             ? { ...prev, active: conversationId }
             : { thread: key, active: conversationId, conversations: [] },
         );
+        stickyRef.current = [];
         return getChatHistory(key, conversationId);
       })
       .then((history) => {
@@ -326,6 +341,7 @@ export function ChatPanel({
     const key = threadKey;
     deleteConversation(key, activeConv)
       .then(() => {
+        stickyRef.current = [];
         setMessages([]);
         return listConversations(key);
       })

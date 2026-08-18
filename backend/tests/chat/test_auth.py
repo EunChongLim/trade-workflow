@@ -12,6 +12,7 @@ from swing_trader.chat.auth import (
     AUTH_ERROR_CODE,
     ClaudeAuthService,
     classify_auth_failure,
+    classify_auth_failure_text,
 )
 
 _ACCOUNT_JSON = json.dumps(
@@ -212,6 +213,29 @@ def test_classify_auth_failure_ignores_unrelated():
     assert not classify_auth_failure("spec 검증 실패: 노드 타입 없음")
     assert not classify_auth_failure(None)
     assert not classify_auth_failure("")
+
+
+def test_classify_auth_failure_text_matches_sdk_dump():
+    """SDK가 어시스턴트 텍스트로 흘리는 401 원문 — 라이브 실측 문자열."""
+    assert classify_auth_failure_text(
+        "Failed to authenticate. API Error: 401 OAuth access token has expired. "
+        "Re-authenticate to continue."
+    )
+    assert classify_auth_failure_text(
+        'API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'
+    )
+    assert classify_auth_failure_text("Invalid bearer token")
+
+
+def test_classify_auth_failure_text_ignores_prose_about_auth():
+    """인증을 **주제로** 다루는 정상 답변은 삼키지 않는다 (느슨한 마커 금지)."""
+    assert not classify_auth_failure_text(
+        "401 에러가 나면 설정 → Claude 연결에서 재연결하세요."
+    )
+    assert not classify_auth_failure_text("먼저 authenticate 해야 합니다.")
+    assert not classify_auth_failure_text("Not logged in 상태를 확인하는 방법은…")
+    assert not classify_auth_failure_text(None)
+    assert not classify_auth_failure_text("")
 
 
 def test_auth_error_code_is_stable():

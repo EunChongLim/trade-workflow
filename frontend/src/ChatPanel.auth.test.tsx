@@ -17,13 +17,15 @@ Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 const captured: { onEvent?: (e: ChatEvent) => void } = {};
 const getClaudeAuthStatus = vi.fn();
+/** 서버 대화 로그 — done 직후 패널이 재조회하는 그 값 (기본 빈 로그). */
+const getChatHistory = vi.fn(() => Promise.resolve([] as unknown[]));
 
 vi.mock("./chat", async () => {
   const actual = await vi.importActual<typeof import("./chat")>("./chat");
   return {
     ...actual,
     getClaudeAuthStatus: () => getClaudeAuthStatus(),
-    getChatHistory: () => Promise.resolve([]),
+    getChatHistory: () => getChatHistory(),
     listConversations: () =>
       Promise.resolve({ active: null, conversations: [] }),
     createConversation: () => Promise.resolve({ id: "c1" }),
@@ -129,6 +131,8 @@ describe("ChatPanel — 401을 만난 자리에서 복구 안내 (C)", () => {
   beforeEach(() => {
     captured.onEvent = undefined;
     getClaudeAuthStatus.mockReset();
+    getChatHistory.mockReset();
+    getChatHistory.mockResolvedValue([]);
   });
 
   it("분류 코드가 실린 에러는 원문 대신 복구 카드로 뜬다", async () => {
@@ -167,6 +171,52 @@ describe("ChatPanel — 401을 만난 자리에서 복구 안내 (C)", () => {
       await screen.findByText("Claude 연결이 만료됐습니다"),
     ).toBeTruthy();
     expect(screen.queryByText(/재발을 막습니다/)).toBeNull();
+  });
+
+  // ── 실제 401 재현 (기능검증 D6 · UX 리뷰 §3-6) ──────────────────────────
+  //
+  // 라이브 실측(2026-08-18, 만료 자격)으로 잡은 백엔드 시퀀스는
+  //   error(code=auth_expired) → **done**
+  // 이었다. 기존 테스트는 error 하나만 쏘고 끝나서 통과했지만, 실제로는 바로
+  // 뒤의 done이 히스토리 재동기화를 돌려 방금 띄운 복구 카드를 덮어썼다.
+  // 그래서 화면에는 카드 대신 서버 로그의 SDK 원문(영문)만 남았다.
+  it("done이 뒤따라도 복구 카드가 재동기화에 덮이지 않는다 (실제 401 시퀀스)", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+
+    // 턴이 끝난 뒤 서버 로그에는 사용자 메시지만 남는다(백엔드가 401 원문을
+    // 영속하지 않음) — 재동기화가 카드를 지우면 화면이 사실상 비어 버린다.
+    getChatHistory.mockResolvedValue([
+      { at: "2026-08-18T00:00:00Z", role: "user", text: "안녕", actions: [] },
+    ]);
+
+    captured.onEvent?.({
+      type: "error",
+      code: "auth_expired",
+      message: "Claude 연결이 만료됐거나 로그인되지 않았습니다",
+    });
+    captured.onEvent?.({ type: "done" });
+
+    await waitFor(() =>
+      expect(screen.getByText("안녕")).toBeTruthy(),
+    ); // 재동기화 완료 확인
+    expect(screen.getByText("Claude 연결이 만료됐습니다")).toBeTruthy();
+  });
+
+  it("일반 오류 경고도 done 재동기화에 살아남는다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+    getChatHistory.mockResolvedValue([
+      { at: "2026-08-18T00:00:00Z", role: "user", text: "안녕", actions: [] },
+    ]);
+
+    captured.onEvent?.({ type: "error", message: "spec 검증 실패" });
+    captured.onEvent?.({ type: "done" });
+
+    await waitFor(() => expect(screen.getByText("안녕")).toBeTruthy());
+    expect(screen.getByText(/spec 검증 실패/)).toBeTruthy();
   });
 
   it("인증과 무관한 에러는 기존대로 원문을 보여준다", async () => {

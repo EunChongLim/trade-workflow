@@ -63,6 +63,7 @@ _VERIFY_TIMEOUT_SEC = 60.0
 AUTH_ERROR_CODE = "auth_expired"
 
 # 인증 실패로 판정할 마커(소문자 비교). CLI/SDK가 뱉는 실측 문구 모음.
+# **에러 메시지 전용** — 기계가 만든 짧은 문자열이라 느슨해도 안전하다.
 _AUTH_MARKERS = (
     "401",
     "not logged in",
@@ -70,6 +71,22 @@ _AUTH_MARKERS = (
     "authentication_error",
     "invalid bearer token",
     "oauth token has expired",
+    "please run /login",
+)
+
+# **어시스턴트 텍스트 전용** 마커 — SDK가 401 본문을 그대로 텍스트로 흘릴 때만
+# 잡는 고정 문구다(실측: `Failed to authenticate. API Error: 401 {...}`).
+#
+# 왜 따로 두는가: 위 느슨한 마커를 사람이 읽는 답변 본문에 적용하면 사용자가
+# 인증을 **주제로** 물었을 때의 정상 답변("401이 뜨면 …", "authenticate 하려면 …")
+# 까지 인증 실패로 오인해 삼켜 버린다. 텍스트 경로는 좁게 판정한다.
+_SDK_AUTH_TEXT_MARKERS = (
+    "failed to authenticate",
+    "api error: 401",
+    "invalid bearer token",
+    "authentication_error",
+    "oauth token has expired",
+    "oauth access token has expired",
     "please run /login",
 )
 
@@ -81,11 +98,23 @@ _LOGIN_WINDOW_CMDS = {
 
 
 def classify_auth_failure(text: str | None) -> bool:
-    """이 텍스트가 Claude 인증 실패를 뜻하는가 — 세션/서비스 공용 단일 판정."""
+    """이 **에러 메시지**가 Claude 인증 실패를 뜻하는가 — 세션/서비스 공용 판정."""
     if not text:
         return False
     lowered = text.lower()
     return any(marker in lowered for marker in _AUTH_MARKERS)
+
+
+def classify_auth_failure_text(text: str | None) -> bool:
+    """이 **어시스턴트 답변 본문**이 SDK가 흘린 401 원문인가 (좁은 판정).
+
+    True면 그 텍스트는 사람에게 보여줄 답변이 아니라 기계가 뱉은 인증 실패
+    본문이다 — 노출·영속하지 않고 구조화된 안내로 대체한다.
+    """
+    if not text:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _SDK_AUTH_TEXT_MARKERS)
 
 
 def _default_runner(cmd: list[str], timeout: float) -> tuple[int, str]:

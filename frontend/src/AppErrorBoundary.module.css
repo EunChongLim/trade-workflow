@@ -47,12 +47,14 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 14px;
 }
 
 .primary,
-.secondary {
+.secondary,
+.danger {
   padding: 7px 14px;
   border-radius: 6px;
   font-size: 13px;
@@ -77,6 +79,40 @@
 
 .secondary:hover {
   background: var(--bg-hover);
+}
+
+/* 파괴적 동작 — 새로고침(안전)과 시각적으로 갈라 놓는다 */
+.danger {
+  border: 1px solid var(--danger-border-strong);
+  background: var(--danger-tint);
+  color: var(--danger-fg-deep);
+}
+
+.danger:hover {
+  background: var(--danger-tint-hover);
+}
+
+/* 확인 단계 — 무엇이 지워지고 무엇이 안전한지 그 자리에서 말한다 */
+.confirm {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--danger-border-strong);
+  border-radius: 8px;
+  background: var(--danger-tint);
+}
+
+.confirmLead {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--danger-fg-deep);
+}
+
+.confirmList {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-secondary);
 }
 
 .summary {

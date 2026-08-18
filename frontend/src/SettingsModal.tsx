@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { ApiCallError, getSettings, putSettings } from "./api";
 import { chatModelOptions } from "./chat-models";
+import { authTone } from "./claude-auth-tone";
 import {
   SETUP_TOKEN_COMMAND,
   deleteClaudeToken,
@@ -359,14 +360,16 @@ export function SettingsModal({
             나면 여기서 재연결하세요.
           </p>
 
-          {/* 상태 — 열자마자 채워지는 싼 조회 결과 (계정 식별) */}
+          {/* 상태 — 열자마자 채워지는 싼 조회 결과 (계정 식별).
+              성공/실패 표시는 **두 축**을 함께 본다 (기능검증 D5):
+              `logged_in`(자격이 등록됐나)과 `verified`(실제로 호출되나).
+              예전에는 logged_in만 보고 이모지·색을 정해서, 호출 테스트가 401로
+              실패한 자리에 "✅ 자격 증명 만료·무효 … 호출 실패 ✗"처럼 초록
+              체크가 붙었다 — 사용자가 "연결 정상"으로 오인하기 딱 좋았다. */}
           {authStatus && (
-            <p
-              className={
-                authStatus.logged_in ? styles.authOk : styles.authBad
-              }
-            >
-              {authStatus.logged_in ? "✅ " : "❌ "}
+            <p className={styles[authTone(authStatus).className]} role="status">
+              {authTone(authStatus).icon} {authTone(authStatus).headline}
+              {" — "}
               {authStatus.detail}
               {authStatus.verified === true && " · 호출 확인 ✓"}
               {authStatus.verified === false && " · 호출 실패 ✗"}

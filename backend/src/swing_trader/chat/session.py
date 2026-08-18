@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .auth import AUTH_ERROR_CODE, classify_auth_failure
+from .auth import AUTH_ERROR_CODE, classify_auth_failure, classify_auth_failure_text
 from .clock import monotonic_now, stamp
 from .events import ChatEvent
 from .wskey import DRAFT, NAME_PATTERN, dir_key, validate_workspace
@@ -277,43 +277,65 @@ class ChatSessionManager:
             collected_text: list[str] = []
             actions: list[dict] = []
             # 인증 실패는 error가 아니라 assistant_text로 흘러오는 경우가 있다
-            # (SDK가 401 본문을 텍스트로 전달) — 턴이 done으로 닫히기 직전에
-            # 분류 코드를 실은 error를 끼워 프론트가 복구 카드를 띄우게 한다.
+            # (SDK가 401 본문을 텍스트로 전달 — 라이브 실측 시퀀스:
+            #  assistant_text("Failed to authenticate. API Error: 401 …")
+            #  → error("에이전트 오류 (session=…)") → done).
+            # 그 원문은 **노출도 영속도 하지 않고**(사용자가 읽을 답변이 아니다)
+            # 분류 코드를 실은 error 하나로 대체한다 — 프론트의 복구 카드 트리거.
             auth_pending = False
             try:
-                # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
-                # (소비자 cancel이 첫 스텝 전 도달)에서도 GC에 안 매달린다
-                async with aclosing(
-                    self._adapter.send(
-                        prompt, workspace=workspace, conversation=conversation
+                try:
+                    # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
+                    # (소비자 cancel이 첫 스텝 전 도달)에서도 GC에 안 매달린다
+                    async with aclosing(
+                        self._adapter.send(
+                            prompt, workspace=workspace, conversation=conversation
+                        )
+                    ) as stream:
+                        async for ev in stream:
+                            if ev.type == "assistant_text" and ev.text:
+                                if classify_auth_failure_text(ev.text):
+                                    auth_pending = True
+                                    continue  # 원문 폐기 — 로그에도 남기지 않는다
+                                collected_text.append(ev.text)
+                            if ev.type == "action" and ev.action:
+                                actions.append(ev.action)
+                            if ev.type == "error":
+                                if classify_auth_failure(ev.message):
+                                    # 이미 error가 났으면 코드만 얹는다 (중복 삽입 금지)
+                                    ev = ev.model_copy(
+                                        update={"code": AUTH_ERROR_CODE}
+                                    )
+                                    auth_pending = False
+                                elif auth_pending:
+                                    # 인증 실패의 후속 증상(예: "에이전트 오류
+                                    # (session=…)") — 한 턴에 안내는 하나만 남긴다
+                                    continue
+                            if ev.type == "done" and auth_pending:
+                                auth_pending = False
+                                yield ChatEvent(
+                                    type="error",
+                                    code=AUTH_ERROR_CODE,
+                                    message=_AUTH_ERROR_MESSAGE,
+                                )
+                            yield ev
+                except Exception as e:  # noqa: BLE001 — 어댑터 장애를 채팅 에러로 변환
+                    message = str(e)
+                    if classify_auth_failure(message):
+                        auth_pending = False
+                        yield ChatEvent(
+                            type="error", message=message, code=AUTH_ERROR_CODE
+                        )
+                    elif not auth_pending:
+                        yield ChatEvent(type="error", message=message)
+                # done 없이 끝난 스트림(어댑터 조기 종료·예외)에서도 안내를 잃지 않는다
+                if auth_pending:
+                    auth_pending = False
+                    yield ChatEvent(
+                        type="error",
+                        code=AUTH_ERROR_CODE,
+                        message=_AUTH_ERROR_MESSAGE,
                     )
-                ) as stream:
-                    async for ev in stream:
-                        if ev.type == "assistant_text" and ev.text:
-                            collected_text.append(ev.text)
-                            if classify_auth_failure(ev.text):
-                                auth_pending = True
-                        if ev.type == "action" and ev.action:
-                            actions.append(ev.action)
-                        if ev.type == "error" and classify_auth_failure(ev.message):
-                            # 이미 error가 났으면 거기에 코드만 얹는다 (중복 삽입 금지)
-                            ev = ev.model_copy(update={"code": AUTH_ERROR_CODE})
-                            auth_pending = False
-                        if ev.type == "done" and auth_pending:
-                            auth_pending = False
-                            yield ChatEvent(
-                                type="error",
-                                code=AUTH_ERROR_CODE,
-                                message=_AUTH_ERROR_MESSAGE,
-                            )
-                        yield ev
-            except Exception as e:  # noqa: BLE001 — 어댑터 장애를 채팅 에러로 변환
-                message = str(e)
-                yield ChatEvent(
-                    type="error",
-                    message=message,
-                    code=AUTH_ERROR_CODE if classify_auth_failure(message) else None,
-                )
             finally:
                 if collected_text or actions:
                     self._append(workspace, conversation,

@@ -192,17 +192,54 @@ def test_legacy_root_log_is_archived_on_init(tmp_path):
 # ── 인증 실패 분류 (이슈 12 C) — 프론트가 문자열을 파싱하지 않게 코드를 싣는다 ──
 
 def test_auth_failure_in_assistant_text_yields_coded_error(tmp_path):
-    """실제 401은 SDK가 assistant_text로 흘린다 — done 앞에 분류된 error를 끼운다."""
+    """실제 401은 SDK가 assistant_text로 흘린다 — 원문은 버리고 분류된 error로 대체.
+
+    라이브 실측 시퀀스(2026-08-18, 만료 자격):
+        assistant_text("Failed to authenticate. API Error: 401 …")
+        → error("에이전트 오류 (session=…)") → done
+    원문 영문 스택은 사용자가 읽을 답변이 아니다 — 흘리지도 영속하지도 않는다.
+    """
     adapter = FakeAdapter([[
         ChatEvent(type="assistant_text",
-                  text='API Error: 401 {"error":{"message":"OAuth token has expired"}}'),
+                  text="Failed to authenticate. API Error: 401 "
+                       '{"error":{"message":"OAuth access token has expired"}}'),
+        ChatEvent(type="error", message="에이전트 오류 (session=abc)"),
         ChatEvent(type="done"),
     ]])
     mgr = ChatSessionManager(adapter, log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("hi")))
-    assert [e.type for e in out] == ["assistant_text", "error", "done"]
-    assert out[1].code == AUTH_ERROR_CODE
-    assert out[1].message  # 사람이 읽을 한 줄 원인
+    # 후속 증상 error("에이전트 오류 …")도 삼킨다 — 한 턴에 안내는 하나
+    assert [e.type for e in out] == ["error", "done"]
+    assert out[0].code == AUTH_ERROR_CODE
+    assert out[0].message  # 사람이 읽을 한 줄 원인
+    assert "401" not in (out[0].message or "")
+    # 로그에도 원문이 남지 않는다 (새로고침·재동기화로 되살아나면 안 된다)
+    assert [e["role"] for e in mgr.history("draft")] == ["user"]
+
+
+def test_auth_failure_in_assistant_text_without_done_still_warns(tmp_path):
+    """어댑터가 done 없이 끝나도 안내를 잃지 않는다 (조기 종료 방어)."""
+    adapter = FakeAdapter([[
+        ChatEvent(type="assistant_text", text="Failed to authenticate. API Error: 401"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("hi")))
+    assert [e.type for e in out] == ["error"]
+    assert out[0].code == AUTH_ERROR_CODE
+
+
+def test_assistant_text_about_auth_is_not_swallowed(tmp_path):
+    """사용자가 인증을 **주제로** 물었을 때의 정상 답변은 그대로 흘린다.
+
+    느슨한 마커("401"·"authenticate")를 답변 본문에 적용하면 이 답이 사라진다.
+    """
+    adapter = FakeAdapter([_events(
+        "401 에러가 뜨면 설정에서 재연결하세요. authenticate 절차는 3단계입니다."
+    )])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path)
+    out = asyncio.run(_drain(mgr.send("401이 뭐야?")))
+    assert [e.type for e in out] == ["assistant_text", "done"]
+    assert mgr.history("draft")[1]["role"] == "assistant"
 
 
 def test_auth_failure_in_error_event_gets_code(tmp_path):

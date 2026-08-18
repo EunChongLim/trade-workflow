@@ -41,6 +41,7 @@ vi.mock("./api", () => ({
 }));
 
 const { SettingsModal } = await import("./SettingsModal");
+const { authTone } = await import("./claude-auth-tone");
 
 const LOGGED_IN = {
   connected: true,
@@ -56,6 +57,50 @@ const LOGGED_IN = {
   },
   console_supported: true,
 };
+
+// ── D5. 성공/실패 표시가 판정과 갈리지 않게 ─────────────────────────────────
+//
+// 사고: 호출 테스트가 401로 실패한 자리에 이런 줄이 찍혔다 —
+//   <p class="_authOk_">✅ 자격 증명 만료·무효 … · 호출 실패 ✗</p>
+// 문구는 실패인데 이모지·클래스는 성공. 초록 체크만 보고 "연결 정상"으로
+// 오인하기 딱 좋았다. 이모지·색·머리말이 같은 판정을 따라야 한다.
+
+describe("authTone — logged_in과 verified를 구분한다 (D5)", () => {
+  const base = { ...LOGGED_IN };
+
+  it("실호출이 401이면 로그인돼 있어도 실패로 표시한다", () => {
+    const tone = authTone({
+      ...base,
+      logged_in: true,
+      verified: false,
+      connected: false,
+      detail: "자격 증명 만료·무효 — 재로그인 또는 장기 토큰 저장 필요",
+    });
+    expect(tone.className).toBe("authBad");
+    expect(tone.icon).toBe("❌");
+    expect(tone.headline).toBe("호출 실패");
+  });
+
+  it("로그인 자체가 안 됐으면 다른 머리말로 구분한다", () => {
+    const tone = authTone({ ...base, logged_in: false, verified: null });
+    expect(tone.className).toBe("authBad");
+    expect(tone.headline).toBe("로그인 안 됨");
+  });
+
+  it("실호출로 확인됐을 때만 성공(✅)이다", () => {
+    expect(authTone({ ...base, logged_in: true, verified: true })).toMatchObject({
+      className: "authOk",
+      icon: "✅",
+    });
+  });
+
+  it("미검증은 성공도 실패도 아닌 중립이다", () => {
+    const tone = authTone({ ...base, logged_in: true, verified: null });
+    expect(tone.className).toBe("authUnknown");
+    expect(tone.icon).not.toBe("✅");
+    expect(tone.headline).toBe("미검증");
+  });
+});
 
 describe("SettingsModal — Claude 연결", () => {
   beforeEach(() => {
@@ -83,6 +128,24 @@ describe("SettingsModal — Claude 연결", () => {
     await userEvent.click(screen.getByRole("button", { name: "호출 테스트" }));
     await waitFor(() => expect(verifyClaudeConnection).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/실제 호출 확인/)).toBeTruthy();
+  });
+
+  it("호출 테스트가 401로 실패하면 화면도 실패로 보인다 (D5)", async () => {
+    verifyClaudeConnection.mockResolvedValue({
+      ...LOGGED_IN,
+      connected: false,
+      verified: false,
+      detail: "자격 증명 만료·무효 — 재로그인 또는 장기 토큰 저장 필요",
+    });
+    render(<SettingsModal open onClose={() => {}} />);
+    await screen.findByText(/me@example.com/);
+    await userEvent.click(screen.getByRole("button", { name: "호출 테스트" }));
+
+    const line = await screen.findByText(/자격 증명 만료·무효/);
+    expect(line.textContent).toContain("❌");
+    expect(line.textContent).not.toContain("✅");
+    expect(line.className).toMatch(/authBad/);
+    expect(line.className).not.toMatch(/authOk/);
   });
 
   it("콘솔 창 없이 끝내도록 복사 가능한 명령어를 준다", async () => {
