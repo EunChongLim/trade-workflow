@@ -360,7 +360,7 @@ def test_paper_mode_threads_ledger_through_real_http_di(client):
                     "type": "trade",
                     "params": {
                         "mode": "실테스트", "max_positions": 10,
-                        "commission_pct": 0.0,
+                        "commission_pct": 0.0, "take_profit_pct": 9.0,
                     },
                 },
             ],

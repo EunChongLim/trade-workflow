@@ -1,0 +1,92 @@
+/**
+ * 자동매매 모달 — 활성화 전 고지와 조기 차단 (감사 P0 #2 · P1 #9).
+ *
+ * 백엔드가 최종 방어선(422)이고 여기는 조기 안내다. 재는 것은 둘:
+ *   - 활성화 버튼 옆에 "무인은 발굴 역할만 실행한다"가 **상시** 보인다.
+ *   - 실행되지 않는 역할이 배선된 스펙은 PUT까지 가지 않는다.
+ */
+
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AutotradeModal } from "./AutotradeModal";
+import type { PipelineSpec } from "./types";
+
+const putActiveSpec = vi.fn(async (spec: PipelineSpec) => ({
+  node_count: spec.nodes.length,
+}));
+
+vi.mock("./api", () => ({
+  getAutotradeStatus: async () => ({
+    active: false,
+    stopped: false,
+    stopped_reason: null,
+    has_active_spec: false,
+    last_processed_trade_day: null,
+  }),
+  getActiveSpec: async () => null,
+  getRecentOrders: async () => ({ items: [] }),
+  getRecentFills: async () => ({ kis_connected: false, items: [] }),
+  getPaperBalance: async () => ({ kis_connected: false, items: [] }),
+  putActiveSpec: (spec: PipelineSpec) => putActiveSpec(spec),
+  deleteActiveSpec: async () => ({}),
+}));
+
+const PAPER_TRADE = {
+  id: "tr",
+  type: "trade",
+  params: { mode: "실테스트", max_positions: 1, stop_loss_pct: 0.05 },
+};
+const SOURCE = { id: "src", type: "custom_tickers_source", params: {} };
+
+function renderModal(spec: PipelineSpec) {
+  render(
+    <AutotradeModal
+      open
+      onClose={() => {}}
+      buildActivationSpec={() => ({ spec })}
+    />,
+  );
+}
+
+beforeEach(() => {
+  putActiveSpec.mockClear();
+});
+
+describe("AutotradeModal — 활성화 전 고지", () => {
+  it("무인이 발굴 역할만 실행한다는 사실을 상시 보여 준다", async () => {
+    renderModal({ nodes: [SOURCE, PAPER_TRADE], edges: [{ source: "src", target: "tr" }] });
+    expect(await screen.findByText(/발굴 역할만/)).toBeTruthy();
+  });
+
+  it("실행되지 않는 역할이 배선된 스펙은 PUT까지 가지 않는다", async () => {
+    renderModal({
+      nodes: [
+        SOURCE,
+        { id: "wl", type: "watchlist_source", params: {} },
+        PAPER_TRADE,
+      ],
+      edges: [
+        { source: "src", target: "tr" },
+        // 캔버스는 target_port를 싣지 않는다 — 역할 전용 노드가 단서다.
+        { source: "wl", target: "tr" },
+      ],
+    });
+    await screen.findByText(/발굴 역할만/);
+    await userEvent.click(screen.getByRole("button", { name: /현재 캔버스 활성화/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/조용히 무시됩니다/)).toBeTruthy(),
+    );
+    expect(putActiveSpec).not.toHaveBeenCalled();
+  });
+
+  it("발굴만 배선한 스펙은 그대로 활성화된다", async () => {
+    renderModal({ nodes: [SOURCE, PAPER_TRADE], edges: [{ source: "src", target: "tr" }] });
+    await screen.findByText(/발굴 역할만/);
+    await userEvent.click(screen.getByRole("button", { name: /현재 캔버스 활성화/ }));
+
+    await waitFor(() => expect(putActiveSpec).toHaveBeenCalledTimes(1));
+  });
+});

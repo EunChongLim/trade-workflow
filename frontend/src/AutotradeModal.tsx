@@ -18,6 +18,7 @@ import type {
   RecentFill,
   RecentOrder,
 } from "./types";
+import { autotradeActivationIssues } from "./validate";
 
 /** App이 캔버스 nodes/edges/library를 소유 — 구조검증(validate.ts 재사용)
  *  통과 시 스펙, 실패 시 이슈. autotrade 정책(Trade 실테스트)은 백엔드 422. */
@@ -125,6 +126,13 @@ export function AutotradeModal({
       setError(built.issues.join("\n"));
       return;
     }
+    // 무인 데몬에 전략을 맡기기 직전 — 백엔드 PUT 가드와 같은 사실을 먼저
+    // 보여 준다. 최종 방어선은 백엔드 422, 여기는 조기 안내 (validate.ts 패턴).
+    const activationIssues = autotradeActivationIssues(built.spec);
+    if (activationIssues.length > 0) {
+      setError(activationIssues.join("\n\n"));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -230,6 +238,16 @@ export function AutotradeModal({
                     활성 스펙 없음 — 캔버스 파이프라인을 활성화하세요.
                   </p>
                 )}
+                {/* 활성화 버튼이 "내가 검증한 것과 다른 것이 돈다"를 숨기지
+                    않도록 상시 고지한다. 백엔드 PUT 가드와 같은 사실. */}
+                <p className={styles.notice}>
+                  무인 실행은 <strong>발굴 역할만</strong> 실행합니다 —
+                  타점·퇴출·청산 역할에 배선한 노드는 실행되지 않으므로 그런
+                  스펙은 활성화되지 않습니다. 청산은 Trade 노드의{" "}
+                  <code>stop_loss_pct</code>·<code>take_profit_pct</code>·
+                  <code>account_stop_pct</code> 파라미터로 배선하세요 (최소 1개
+                  필수 — 없으면 매도 경로가 한 번도 실행되지 않습니다).
+                </p>
               </section>
 
               <section className={styles.section}>

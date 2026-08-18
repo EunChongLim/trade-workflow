@@ -17,6 +17,7 @@ from pydantic import Field, model_validator
 from ...data_sources.errors import DataSourceError
 from ..base import ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
+from ..pipeline import UNRUN_PAPER_ROLES
 from ..progress import (
     report_daily_node_counts,
     report_partial_trades,
@@ -168,6 +169,33 @@ class TradeParams(ParamsBase):
         json_schema_extra={"group": "백테스트"},
     )
 
+    @property
+    def has_stop_take(self) -> bool:
+        """스칼라 손절/익절 규칙이 하나라도 있는가 — ``_exit_held`` 실행 조건."""
+        return self.stop_loss_pct is not None or self.take_profit_pct is not None
+
+    @property
+    def paper_exit_rules(self) -> tuple[str, ...]:
+        """실테스트에서 **실제로 매도 주문을 낼 수 있는** 규칙 이름들.
+
+        ``_run_paper``의 두 청산 분기(``_exit_held`` / ``_apply_account_breaker_paper``)
+        와 **같은 조건**이다 — 검증과 실행이 갈리면 "검증은 통과했는데 안 판다"가
+        되므로 한 곳에서만 정의한다.
+
+        ``hold_days``가 여기 없는 것이 핵심이다: 실테스트 청산은 ``hold_days=None``
+        을 하드코딩해 ``decide_exit``에 넘긴다(KIS 잔고에 entry_date가 없다 —
+        ADR 0005 개정 2026-05-19). 백테스트 검증이 hold_days를 청산 규칙으로
+        인정하는 것과 갈리는 이유가 이것이다.
+        """
+        rules: list[str] = []
+        if self.stop_loss_pct is not None:
+            rules.append("stop_loss_pct")
+        if self.take_profit_pct is not None:
+            rules.append("take_profit_pct")
+        if self.account_stop_pct is not None:
+            rules.append("account_stop_pct")
+        return tuple(rules)
+
     @model_validator(mode="after")
     def _validate(self) -> "TradeParams":
         # 공유 sizing 정책 — 백테스트·실테스트 모두 max_positions 필수
@@ -176,6 +204,21 @@ class TradeParams(ParamsBase):
             raise ValueError(
                 f"TradeParams(mode={self.mode}): max_positions 필수 "
                 "(sizing 정책: 자본/max_positions 균등 분할)"
+            )
+        # 실테스트에도 "청산 규칙 최소 1개"를 건다. 없으면 ``_run_paper``의 두
+        # 청산 분기가 모두 건너뛰어져 **매도 코드가 한 번도 돌지 않는다** —
+        # 사기만 하고 절대 팔지 않는 무인 봇이 되고, 에러는 하나도 나지 않는다.
+        # 청산을 청산 노드(liquidation_signal)에만 배선한 스펙이 정확히 이 형태다:
+        # 실테스트는 발굴 역할만 실행하므로(pipeline.UNRUN_PAPER_ROLES) 그 노드가
+        # 대체 경로가 되지 못한다.
+        if self.mode == "실테스트" and not self.paper_exit_rules:
+            raise ValueError(
+                "TradeParams(mode=실테스트): 청산 규칙 최소 1개 "
+                "(stop_loss_pct / take_profit_pct / account_stop_pct). "
+                "없으면 매도 경로가 한 번도 실행되지 않아 사기만 하고 팔지 "
+                "않는 봇이 됩니다. 청산 노드(liquidation_signal) 배선은 "
+                "실테스트에서 실행되지 않아 대체가 되지 않고, hold_days는 "
+                "실테스트 미사용입니다(KIS 잔고에 entry_date 없음)."
             )
         if self.mode != "백테스트":
             return self
@@ -239,6 +282,29 @@ class TradeNode(MetaNode):
                         "mode=백테스트는 제한 없이 실행됩니다."
                     ),
                 )
+            # 같은 자리의 두 번째 방어선 — **배선했는데 안 도는 역할**.
+            # 실테스트는 ``sub_runner.run_at``(발굴)만 실행하므로 타점·퇴출·
+            # 청산 포트 배선은 조용히 버려진다. 사용자가 백테스트로 검증한
+            # 전략과 다른 전략이 계좌에서 도는 것이 이 침묵의 결과다. API가
+            # 활성화 시점에 먼저 거부하지만(사유를 보여 주는 자리), 캔버스
+            # 직접 실행·AI 패널 등 다른 경로도 여기를 지나야 주문에 닿는다.
+            wired = [
+                role
+                for role in sorted(UNRUN_PAPER_ROLES)
+                if sub_runner.has_role(role)
+            ]
+            if wired:
+                raise NodeContractError(
+                    type_name=self.type_name,
+                    message=(
+                        "실테스트는 발굴 역할만 실행합니다 — 배선된 "
+                        f"{'·'.join(wired)} 역할은 실행되지 않습니다. 검증한 "
+                        "전략과 다른 전략(발굴→즉시진입)이 계좌에서 돌게 되므로 "
+                        "실행을 거부합니다. 청산은 Trade 노드의 stop_loss_pct·"
+                        "take_profit_pct·account_stop_pct 파라미터로 배선하세요 "
+                        "(mode=백테스트는 4역할을 모두 실행합니다)."
+                    ),
+                )
             return self._run_paper(sub_runner, context, params)
         # mode == "백테스트": 공유 규칙 엔진을 sim 어댑터로 구동
         # (ADR 0005 — BacktestNode 일원화). data_source 보장은 노드 책임.
@@ -286,10 +352,7 @@ class TradeNode(MetaNode):
         out_rows: list[dict[str, Any]] = []
         # 청산 단계 — stop/take 규칙 있을 때만. time 청산은 S3(원장)
         # 범위: KIS 잔고에 entry_date 없음 (ADR 0005 개정 2026-05-19).
-        if (
-            params.stop_loss_pct is not None
-            or params.take_profit_pct is not None
-        ):
+        if params.has_stop_take:
             out_rows.extend(
                 self._exit_held(tc, ledger, context, params, held)
             )

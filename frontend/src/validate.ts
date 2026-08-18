@@ -8,7 +8,7 @@
 import type { Edge, Node } from "@xyflow/react";
 
 import type { CanvasNodeData } from "./CanvasNode";
-import type { NodeCategory, NodeMeta } from "./types";
+import type { EdgeSpec, NodeCategory, NodeMeta, PipelineSpec } from "./types";
 
 export interface ValidationIssue {
   nodeId: string;
@@ -69,6 +69,12 @@ export function ownerOnlyModeReason(mode: string, isOwner: boolean): string | nu
   );
 }
 
+/** Trade 노드의 실행 모드 — 비어 있으면 백엔드 기본값(백테스트). */
+export function tradeMode(params: Record<string, unknown>): string {
+  const raw = params["mode"];
+  return raw === undefined || raw === null || raw === "" ? "백테스트" : String(raw);
+}
+
 /** 노드 하나가 거래 평면이라 막히는지 — `mode` 기본값(백테스트)까지 백엔드와 일치. */
 export function ownerOnlyNodeReason(
   nodeType: string,
@@ -76,9 +82,128 @@ export function ownerOnlyNodeReason(
   isOwner: boolean,
 ): string | null {
   if (nodeType !== "trade") return null;
-  const raw = params["mode"];
-  const mode = raw === undefined || raw === null || raw === "" ? "백테스트" : String(raw);
-  return ownerOnlyModeReason(mode, isOwner);
+  return ownerOnlyModeReason(tradeMode(params), isOwner);
+}
+
+/** 실테스트에서 **실제로 매도 주문을 내는** 파라미터들 — 백엔드
+ *  `TradeParams.paper_exit_rules`의 미러.
+ *
+ *  `hold_days`는 여기 없다: 실테스트 청산은 `hold_days=None`을 하드코딩해
+ *  넘긴다(KIS 잔고에 entry_date 없음). 백테스트가 hold_days를 청산 규칙으로
+ *  인정하는 것과 갈리는 지점이다. */
+export const PAPER_EXIT_RULE_KEYS = [
+  "stop_loss_pct",
+  "take_profit_pct",
+  "account_stop_pct",
+] as const;
+
+/** 무인(실테스트) 경로가 **실행하지 않는** 역할 — 백엔드 `UNRUN_PAPER_ROLES` 미러. */
+export const UNRUN_PAPER_ROLES = ["퇴출", "타점", "청산"] as const;
+
+/** 역할 sub-pipeline 전용 노드 타입 — 백엔드 `ROLE_ONLY_NODE_TYPES` 미러.
+ *  발굴 역할 안에 있으면 엔진 주입이 없어 빈 DataFrame만 나온다. */
+export const ROLE_ONLY_NODE_TYPES = [
+  "watchlist_source",
+  "positions_source",
+  "liquidation_signal",
+] as const;
+
+/** 실테스트 Trade 노드에 청산 경로가 없다 — 백엔드 `TradeParams._validate` 미러.
+ *
+ *  청산 규칙이 하나도 없으면 실테스트 매도 코드가 **한 번도 실행되지 않는다**.
+ *  에러도 안 나고 주문만 쌓이므로, 백엔드가 거절하기 전에 여기서 먼저 알린다
+ *  (dateRangeIssue와 같은 이유·같은 패턴). */
+export function paperExitRuleReason(
+  nodeType: string,
+  params: Record<string, unknown>,
+): string | null {
+  if (nodeType !== "trade") return null;
+  if (tradeMode(params) !== "실테스트") return null;
+  const wired = PAPER_EXIT_RULE_KEYS.filter((k) => !isEmptyParamValue(params[k]));
+  if (wired.length > 0) return null;
+  return (
+    "실테스트는 청산 규칙이 최소 1개 필요합니다 " +
+    `(${PAPER_EXIT_RULE_KEYS.join(" / ")}) — 없으면 매도 경로가 한 번도 ` +
+    "실행되지 않아 사기만 하고 팔지 않습니다. 청산 노드 배선은 실테스트에서 " +
+    "실행되지 않아 대체가 되지 않고, hold_days는 실테스트 미사용입니다."
+  );
+}
+
+/** 백엔드 `EdgeSpec.target_port`(역할 포트). 캔버스가 만드는 스펙에는 아직
+ *  실리지 않지만, 서버·AI가 만든 스펙을 그대로 받는 경로가 있어 읽기는 한다. */
+type RoleAwareEdge = EdgeSpec & { target_port?: string | null };
+
+function paperTradeNodeIds(spec: PipelineSpec): Set<string> {
+  return new Set(
+    spec.nodes
+      .filter((n) => n.type === "trade" && tradeMode(n.params ?? {}) === "실테스트")
+      .map((n) => n.id),
+  );
+}
+
+function ancestorIds(spec: PipelineSpec, targets: Set<string>): Set<string> {
+  const upstream = new Map<string, string[]>();
+  for (const e of spec.edges) {
+    const list = upstream.get(e.target);
+    if (list) list.push(e.source);
+    else upstream.set(e.target, [e.source]);
+  }
+  const seen = new Set<string>();
+  const stack = [...targets].flatMap((t) => upstream.get(t) ?? []);
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(upstream.get(id) ?? []));
+  }
+  for (const t of targets) seen.delete(t);
+  return seen;
+}
+
+/** 자동매매 **활성화 전** 안내 — 백엔드 `PUT /autotrade/active-spec` 가드의 미러.
+ *
+ *  활성화는 무인 데몬에 전략을 맡기는 단발 행위다. 백엔드가 422로 최종 차단하지만
+ *  여기서 먼저 같은 사실을 보여 준다 — "활성화 눌렀는데 거절"보다 한 박자 빠르게.
+ *  두 가지를 본다:
+ *   1. 청산 경로 없음 → 사기만 하고 절대 팔지 않는 봇
+ *   2. 실행되지 않는 역할 배선(타점·퇴출·청산) → **검증한 것과 다른 전략**이 돈다
+ *      (실테스트는 발굴 역할 하나만 실행한다) */
+export function autotradeActivationIssues(spec: PipelineSpec): string[] {
+  const paperIds = paperTradeNodeIds(spec);
+  if (paperIds.size === 0) return [];
+
+  const issues: string[] = [];
+  for (const n of spec.nodes) {
+    if (!paperIds.has(n.id)) continue;
+    const reason = paperExitRuleReason(n.type, n.params ?? {});
+    if (reason) issues.push(`[${n.id}] ${reason}`);
+  }
+
+  const typeById = new Map(spec.nodes.map((n) => [n.id, n.type]));
+  const flagged = new Map<string, string>();
+  for (const e of spec.edges as RoleAwareEdge[]) {
+    const port = e.target_port;
+    if (!port || !paperIds.has(e.target)) continue;
+    if (!(UNRUN_PAPER_ROLES as readonly string[]).includes(port)) continue;
+    flagged.set(e.source, `${e.source}(${typeById.get(e.source) ?? "?"}, ${port} 역할)`);
+  }
+  for (const id of ancestorIds(spec, paperIds)) {
+    if (flagged.has(id)) continue;
+    const type = typeById.get(id);
+    if (type && (ROLE_ONLY_NODE_TYPES as readonly string[]).includes(type)) {
+      flagged.set(id, `${id}(${type}, 역할 전용 노드)`);
+    }
+  }
+  if (flagged.size > 0) {
+    issues.push(
+      "무인(실테스트) 경로는 발굴 역할만 실행합니다 — 다음 배선은 실행되지 " +
+        `않고 조용히 무시됩니다: ${[...flagged.values()].join(", ")}. ` +
+        "백테스트로 검증한 타점·퇴출·청산이 계좌에서는 돌지 않으므로 활성화할 " +
+        "수 없습니다. 청산은 Trade 노드의 stop_loss_pct·take_profit_pct·" +
+        "account_stop_pct 파라미터로 배선하세요.",
+    );
+  }
+  return issues;
 }
 
 /** 필수 파라미터 "비어 있음" 판정 — validatePipelineForRun과 ParameterPanel
@@ -175,6 +300,15 @@ export function validatePipelineForRun(
     const ownerOnly = ownerOnlyNodeReason(data.type, data.params, isOwner);
     if (ownerOnly) {
       issues.push({ nodeId: node.id, reason: ownerOnly });
+      continue;
+    }
+
+    // 실테스트 청산 경로 — 백엔드 TradeParams가 노드 생성 시점에 거절한다.
+    // 거기서만 잡히면 사용자는 "실행 눌렀는데 pydantic 덤프"를 보게 되고,
+    // 무인 경로에서는 15:40 스케줄러 스레드가 조용히 죽는다.
+    const noExit = paperExitRuleReason(data.type, data.params);
+    if (noExit) {
+      issues.push({ nodeId: node.id, reason: noExit });
       continue;
     }
 

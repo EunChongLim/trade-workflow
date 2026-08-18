@@ -16,6 +16,8 @@ from .base import (
 from .errors import NodeContractError, NodeExecutionError, PipelineValidationError
 from .pipeline import (
     ORDER_PLACING_TRADE_MODES,
+    ROLE_ONLY_NODE_TYPES,
+    UNRUN_PAPER_ROLES,
     BypassViolation,
     EdgeSpec,
     NodeSpec,
@@ -23,16 +25,22 @@ from .pipeline import (
     Pipeline,
     PipelineResult,
     PipelineSpec,
+    UnrunRoleWiring,
     bypassed_node_ids,
     format_bypass_violations,
     format_owner_only_violations,
+    format_unrun_role_wiring,
     forbidden_bypass_nodes,
     owner_only_trade_nodes,
+    paper_trade_node_ids,
+    unrun_role_wiring,
 )
 from .registry import clear_registry, get_node_class, list_nodes, register_node
 
 __all__ = [
     "ORDER_PLACING_TRADE_MODES",
+    "ROLE_ONLY_NODE_TYPES",
+    "UNRUN_PAPER_ROLES",
     "BypassViolation",
     "CombineNode",
     "EdgeSpec",
@@ -54,13 +62,17 @@ __all__ = [
     "RegularNode",
     "ScoreNode",
     "SourceNode",
+    "UnrunRoleWiring",
     "bypassed_node_ids",
     "clear_registry",
     "forbidden_bypass_nodes",
     "format_bypass_violations",
     "format_owner_only_violations",
+    "format_unrun_role_wiring",
     "get_node_class",
     "list_nodes",
     "owner_only_trade_nodes",
+    "paper_trade_node_ids",
     "register_node",
+    "unrun_role_wiring",
 ]

@@ -2,7 +2,14 @@
 
 S4 = 토대(저장+스케줄러+상태+최소 API). S5가 캔버스 UI·잔고/체결을
 이 위에 얹는다. S6가 S5 없이 헤드리스 가동 가능하도록 활성화 경로는
-여기(API)가 소유. PUT 경계검증: Trade(mode=실테스트) 노드 ≥1개.
+여기(API)가 소유.
+
+PUT 경계검증 네 겹 — 전부 "무인 데몬이 사용자가 검증한 것과 다르게 도는" 것을
+막는 자리다:
+  1. Trade(mode=실테스트) 노드 ≥1개  (백테스트/실운영 스펙 활성화 차단)
+  2. 우회(bypass) 노드 0             (실험 스펙 활성화 차단, 이슈 07)
+  3. 실행되지 않는 역할 배선 0       (타점·퇴출·청산 포트 = 조용히 무시됨)
+  4. 실테스트 Trade 파라미터 계약     (청산 규칙 ≥1개 — 절대 팔지 않는 봇 차단)
 """
 
 from __future__ import annotations
@@ -11,7 +18,9 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..autotrade.scheduler import AutotradeStore
 from ..dependencies import get_ledger, get_settings, get_trade_client, require_owner
-from ..nodes import PipelineSpec
+from ..nodes import PipelineSpec, format_unrun_role_wiring, unrun_role_wiring
+from ..nodes.library.trade import TradeParams
+from ..nodes.pipeline import format_param_error, paper_trade_node_ids
 from ..settings import SettingsStore
 
 # 자동매매는 **거래 평면**이다 — 소유자의 KIS 모의계좌에 무인으로 주문을 내는
@@ -51,6 +60,47 @@ def _reject_bypassed_nodes(spec: PipelineSpec) -> None:
                 "차단합니다 — 우회를 해제한 뒤 다시 활성화하세요."
             ),
         )
+
+
+def _reject_unrun_role_wiring(spec: PipelineSpec) -> None:
+    """무인 경로가 **실행하지 않는** 역할 배선이 있으면 활성 스펙이 될 수 없다.
+
+    실테스트는 발굴 역할 하나만 실행한다(`nodes/pipeline.py` SubPipelineRunner).
+    타점·퇴출·청산을 배선해 백테스트로 검증한 스펙을 그대로 활성화하면 계좌에서는
+    **타점 없는 발굴-즉시진입 변형**이 돈다 — 이 저장소의 진단이 그 계열을 −14%로
+    측정한 바로 그것이다. 경고가 아니라 거부인 이유: 활성화는 무인 데몬에 전략을
+    맡기는 단발 행위라 "봤지만 넘긴" 경고가 그대로 몇 주간의 오작동이 된다.
+    실테스트 4역할 지원 전까지는 **숨기지 않는 것**이 유일한 방어다.
+    """
+    violations = unrun_role_wiring(spec)
+    if violations:
+        raise HTTPException(
+            status_code=422, detail=format_unrun_role_wiring(violations)
+        )
+
+
+def _reject_invalid_paper_params(spec: PipelineSpec) -> None:
+    """실테스트 Trade 노드의 파라미터 계약을 **활성화 시점으로 앞당긴다**.
+
+    여기서 안 보면 계약 위반은 15:40 스케줄러 스레드에서 처음 터지는데, 그
+    경로에는 알림도 로그도 없다(감사 3-7) — 사용자는 "가동 중" 배지만 본다.
+    검증은 ``TradeParams``에 위임한다: 청산 규칙 최소 1개(없으면 절대 팔지 않는
+    봇)·max_positions 필수 같은 규칙을 API가 다시 적으면 두 벌이 갈린다.
+    """
+    paper_ids = paper_trade_node_ids(spec)
+    for node in spec.nodes:
+        if node.id not in paper_ids:
+            continue
+        try:
+            TradeParams(**(node.params or {}))
+        except Exception as e:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"활성 스펙의 Trade 노드 {node.id}(mode=실테스트) 파라미터가 "
+                    f"무인 실행 계약을 어깁니다: {format_param_error(e)}"
+                ),
+            ) from e
 
 
 @owner_router.get("/autotrade/active-spec")
@@ -120,6 +170,8 @@ def put_active_spec(
             ),
         )
     _reject_bypassed_nodes(spec)
+    _reject_unrun_role_wiring(spec)
+    _reject_invalid_paper_params(spec)
     store = AutotradeStore(settings)
     store.set_active_spec(spec.model_dump(mode="json"))
     return store.status(ledger)

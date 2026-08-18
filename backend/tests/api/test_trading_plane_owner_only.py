@@ -47,7 +47,8 @@ from swing_trader.nodes import (
 PAPER_SPEC = {
     "nodes": [
         {"id": "src", "type": "custom_tickers_source", "params": {"tickers": ["005930"]}},
-        {"id": "tr", "type": "trade", "params": {"mode": "실테스트", "max_positions": 1}},
+        {"id": "tr", "type": "trade",
+         "params": {"mode": "실테스트", "max_positions": 1, "stop_loss_pct": 0.05}},
     ],
     "edges": [{"source": "src", "target": "tr"}],
 }

@@ -106,6 +106,19 @@
   line-height: 1.5;
 }
 
+/* 활성화 전 고지 — "무인 경로가 실제로 실행하는 것"을 숨기지 않는 자리.
+   에러(.error)와 달리 상시 노출이라 톤을 한 단계 낮춘다. */
+.notice {
+  margin: 8px 0 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warning-fg-brown);
+  background: var(--warning-tint-soft);
+  border: 1px solid var(--warning-border-mid);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
 .list {
   display: flex;
   flex-direction: column;

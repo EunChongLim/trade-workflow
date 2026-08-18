@@ -25,12 +25,22 @@ _DEFAULT_CASH = 1_000_000.0
 _DEFAULT_PRICE = 100_000.0
 _EXPECTED_QTY = 2
 
+# 실테스트는 "청산 규칙 최소 1개"가 계약이다 (TradeParams — 없으면 매도 경로가
+# 한 번도 돌지 않아 사기만 하는 봇이 된다). 청산을 검증하지 않는 테스트는
+# **절대 발동하지 않는** 익절선(+900%)을 넣어 진입 경로 단언을 그대로 둔다.
+_NO_OP_EXIT = {"take_profit_pct": 9.0}
+
 
 class _SubRunner:
-    def __init__(self, rows, terminal_id="t"):
+    def __init__(self, rows, terminal_id="t", roles=()):
         self._rows = rows
         self._terminal_id = terminal_id
+        self._roles = set(roles)
         self.calls: list = []
+
+    def has_role(self, role):
+        # 기본은 발굴만 배선 — 실테스트가 실제로 실행하는 유일한 역할.
+        return role in self._roles
 
     def run_at(self, reference_time):
         from swing_trader.nodes import PipelineResult
@@ -163,7 +173,7 @@ def test_paper_mode_buys_top1_and_reports_fill():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=5, sort_by_column="score_x",
-            commission_pct=0.0,
+            commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)
@@ -182,7 +192,7 @@ def test_paper_mode_buys_top1_and_reports_fill():
 def test_paper_mode_requires_trade_client():
     sub = _SubRunner([{"ticker": "005930"}])
     ctx = ExecutionContext(reference_time=date(2026, 5, 19))
-    node = TradeNode(TradeParams(mode="실테스트", max_positions=1))
+    node = TradeNode(TradeParams(mode="실테스트", max_positions=1, **_NO_OP_EXIT))
     with pytest.raises(NodeContractError):
         node.run_meta(sub, ctx)
 
@@ -194,7 +204,7 @@ def test_paper_mode_marks_trade_day_and_skips_on_rerun():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=5, sort_by_column="score_x",
-            commission_pct=0.0,
+            commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
 
@@ -228,7 +238,7 @@ def test_paper_mode_requires_ledger():
     ctx = ExecutionContext(
         reference_time=date(2026, 5, 19), trade_client=_FakeTradeClient()
     )
-    node = TradeNode(TradeParams(mode="실테스트", max_positions=1))
+    node = TradeNode(TradeParams(mode="실테스트", max_positions=1, **_NO_OP_EXIT))
     with pytest.raises(NodeContractError, match="ledger"):
         node.run_meta(sub, ctx)
 
@@ -366,7 +376,8 @@ def test_paper_mode_dedup_skips_exit_when_kis_has_order_today():
     assert list(out["action"]) == []
 
 
-def test_paper_mode_no_exit_rules_skips_exit_but_inquires_balance_for_entry():
+def test_paper_mode_untouched_exit_rule_still_inquires_balance_and_enters():
+    # 청산선을 안 건드린 날 = 잔고 1회 조회(청산·진입 공용) + 진입만.
     tc = _FakeTradeClient(held=[])
     sub = _SubRunner([{"ticker": "005930"}])
     ds = _make_ohlcv_ds({"005930": _DEFAULT_PRICE})
@@ -375,11 +386,83 @@ def test_paper_mode_no_exit_rules_skips_exit_but_inquires_balance_for_entry():
         data_source=ds, ledger=_FakeLedger(),
     )
     node = TradeNode(
-        TradeParams(mode="실테스트", max_positions=5, commission_pct=0.0)
+        TradeParams(mode="실테스트", max_positions=5, commission_pct=0.0, **_NO_OP_EXIT)
     )
     out = node.run_meta(sub, ctx)
     assert list(out["action"]) == ["진입"]
     assert tc.balance_calls == 1
+
+
+# ===== 청산 경로 필수 (감사 P0 #2 — "절대 팔지 않는 봇" 차단) =====
+
+
+def test_paper_mode_requires_at_least_one_exit_rule():
+    # 청산 규칙이 하나도 없으면 _run_paper의 두 청산 분기가 모두 건너뛰어져
+    # **매도 코드가 한 번도 돌지 않는다** — 에러 없이 사기만 하는 봇이 된다.
+    with pytest.raises(ValueError, match="청산 규칙 최소 1개"):
+        TradeParams(mode="실테스트", max_positions=5)
+
+
+@pytest.mark.parametrize(
+    "rule", [{"stop_loss_pct": 0.05}, {"take_profit_pct": 0.05},
+             {"account_stop_pct": 0.10}],
+)
+def test_paper_mode_accepts_any_single_exit_rule(rule):
+    # 세 규칙 각각이 실제 매도 분기를 연다 — 검증과 실행이 같은 조건이어야.
+    p = TradeParams(mode="실테스트", max_positions=5, **rule)
+    assert p.paper_exit_rules == tuple(rule)
+
+
+def test_paper_mode_hold_days_alone_is_not_an_exit_rule():
+    # 백테스트는 hold_days를 청산 규칙으로 인정하지만 실테스트는 hold_days=None을
+    # 하드코딩해 넘긴다(KIS 잔고에 entry_date 없음) — 인정하면 안 판다.
+    with pytest.raises(ValueError, match="청산 규칙 최소 1개"):
+        TradeParams(mode="실테스트", max_positions=5, hold_days=3)
+
+
+def test_backtest_mode_still_accepts_hold_days_only():
+    # 분석 평면은 그대로 — 실테스트 규칙이 백테스트로 번지지 않는다.
+    p = TradeParams(
+        mode="백테스트", max_positions=5, hold_days=3,
+        start_date=date(2026, 5, 11), end_date=date(2026, 5, 15),
+    )
+    assert p.hold_days == 3
+
+
+# ===== 실행되지 않는 역할 배선 거부 (감사 P1 #9) =====
+
+
+@pytest.mark.parametrize("role", ["타점", "퇴출", "청산"])
+def test_paper_mode_refuses_spec_with_unrun_role_wiring(role):
+    # 실테스트는 sub_runner.run_at(발굴)만 실행한다 — 배선된 타점/퇴출/청산은
+    # 조용히 무시돼 "검증한 것과 다른 전략"이 계좌에서 돈다. 주문 직전에 거부.
+    sub = _SubRunner([{"ticker": "005930"}], roles=("발굴", role))
+    tc = _FakeTradeClient()
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 19), trade_client=tc,
+        data_source=_make_ohlcv_ds({"005930": _DEFAULT_PRICE}),
+        ledger=_FakeLedger(),
+    )
+    node = TradeNode(
+        TradeParams(mode="실테스트", max_positions=5, **_NO_OP_EXIT)
+    )
+    with pytest.raises(NodeContractError, match=role):
+        node.run_meta(sub, ctx)
+    assert tc.orders == []  # 발굴조차 안 함 — 주문 0
+    assert sub.calls == []
+
+
+def test_paper_mode_allows_discovery_only_wiring():
+    sub = _SubRunner([{"ticker": "005930"}], roles=("발굴",))
+    ctx = ExecutionContext(
+        reference_time=date(2026, 5, 19), trade_client=_FakeTradeClient(),
+        data_source=_make_ohlcv_ds({"005930": _DEFAULT_PRICE}),
+        ledger=_FakeLedger(),
+    )
+    node = TradeNode(
+        TradeParams(mode="실테스트", max_positions=5, **_NO_OP_EXIT)
+    )
+    assert list(node.run_meta(sub, ctx)["action"]) == ["진입"]
 
 
 def test_paper_mode_entry_excludes_kis_held_via_shared_engine():
@@ -399,7 +482,7 @@ def test_paper_mode_entry_excludes_kis_held_via_shared_engine():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=5, sort_by_column="score_x",
-            commission_pct=0.0,
+            commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(_SubRunner(rows), ctx)
@@ -481,7 +564,7 @@ def test_paper_mode_records_rejected_order_without_assumed_fill_or_retry():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=5, sort_by_column="score_x",
-            commission_pct=0.0,
+            commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)
@@ -509,6 +592,7 @@ def test_paper_mode_dedup_skips_already_ordered_entry():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=5, sort_by_column="score_x",
+            **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)
@@ -532,7 +616,7 @@ def test_paper_mode_sizing_auto_from_kis_balance_and_d_close():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=10,
-            sort_by_column="score_x", commission_pct=0.0,
+            sort_by_column="score_x", commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)
@@ -552,7 +636,7 @@ def test_paper_mode_sizing_zero_qty_surfaces_insufficient_cash():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=10,
-            sort_by_column="score_x", commission_pct=0.0,
+            sort_by_column="score_x", commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)
@@ -576,7 +660,7 @@ def test_paper_mode_sizing_applies_weight_multiplier():
     node = TradeNode(
         TradeParams(
             mode="실테스트", max_positions=10,
-            sort_by_column="score_x", commission_pct=0.0,
+            sort_by_column="score_x", commission_pct=0.0, **_NO_OP_EXIT,
         )
     )
     out = node.run_meta(sub, ctx)

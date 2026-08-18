@@ -20,7 +20,9 @@ _VALID_SPEC = {
     "nodes": [
         {"id": "src", "type": "custom_tickers_source",
          "params": {"tickers": ["005930"]}},
-        {"id": "tr", "type": "trade", "params": {"mode": "실테스트"}},
+        {"id": "tr", "type": "trade",
+         "params": {"mode": "실테스트", "max_positions": 1,
+                    "stop_loss_pct": 0.05}},
     ],
     "edges": [{"source": "src", "target": "tr"}],
 }
@@ -84,6 +86,100 @@ def test_get_active_spec_null_then_content(at_client):
         n["type"] == "trade" and n["params"].get("mode") == "실테스트"
         for n in spec["nodes"]
     )
+
+
+# ── 활성화 경계: "검증한 것과 다른 것이 도는" 스펙 거부 (감사 P0 #2 · P1 #9) ──
+
+
+def _paper_spec(trade_params: dict, *, nodes=(), edges=()) -> dict:
+    return {
+        "nodes": [
+            {"id": "src", "type": "custom_tickers_source",
+             "params": {"tickers": ["005930"]}},
+            *nodes,
+            {"id": "tr", "type": "trade", "params": trade_params},
+        ],
+        "edges": [{"source": "src", "target": "tr"}, *edges],
+    }
+
+
+def test_put_rejects_paper_spec_without_any_exit_rule(at_client):
+    # 청산 규칙 0 = 매도 경로가 한 번도 안 도는 봇. 15:40 스케줄러 스레드에는
+    # 알림도 로그도 없으므로 **활성화 시점에** 거부해야 사용자가 안다.
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec",
+        json=_paper_spec({"mode": "실테스트", "max_positions": 1}),
+    )
+    assert r.status_code == 422, r.text
+    assert "청산 규칙" in r.text
+
+
+def test_put_rejects_paper_spec_with_hold_days_only(at_client):
+    # hold_days는 실테스트 미사용 — 백테스트 검증만 통과하는 형태를 막는다.
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec",
+        json=_paper_spec(
+            {"mode": "실테스트", "max_positions": 1, "hold_days": 3}
+        ),
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_put_accepts_paper_spec_with_account_breaker_as_only_exit(at_client):
+    # 계좌 차단기도 실제 매도를 내는 경로 — 셋 중 하나면 통과.
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec",
+        json=_paper_spec(
+            {"mode": "실테스트", "max_positions": 1, "account_stop_pct": 0.10}
+        ),
+    )
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("role", ["타점", "퇴출", "청산"])
+def test_put_rejects_paper_spec_with_unrun_role_wiring(at_client, role):
+    # 실테스트는 발굴만 실행한다 — 배선된 역할은 조용히 무시된다. 활성화
+    # 버튼이 그 사실을 숨기지 않도록 422로 끊는다.
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec",
+        json=_paper_spec(
+            {"mode": "실테스트", "max_positions": 1, "stop_loss_pct": 0.05},
+            nodes=[{"id": "wl", "type": "watchlist_source", "params": {}}],
+            edges=[{"source": "wl", "target": "tr", "target_port": role}],
+        ),
+    )
+    assert r.status_code == 422, r.text
+    assert "발굴 역할만" in r.text
+
+
+def test_put_rejects_paper_spec_with_role_only_node_flattened_to_discovery(
+    at_client,
+):
+    # 프론트가 target_port를 싣지 않아 역할 배선이 발굴로 납작해진 형태도 거부.
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec",
+        json={
+            "nodes": [
+                {"id": "pos", "type": "positions_source", "params": {}},
+                {"id": "liq", "type": "liquidation_signal",
+                 "params": {"stop_loss_pct": 0.05}},
+                {"id": "tr", "type": "trade",
+                 "params": {"mode": "실테스트", "max_positions": 1,
+                            "stop_loss_pct": 0.05}},
+            ],
+            "edges": [
+                {"source": "pos", "target": "liq"},
+                {"source": "liq", "target": "tr"},
+            ],
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert "liquidation_signal" in r.text
 
 
 def test_get_recent_orders_reflects_ledger(at_client):

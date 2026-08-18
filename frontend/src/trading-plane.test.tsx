@@ -66,7 +66,9 @@ function graph(mode: string): { nodes: Node[]; edges: Edge[] } {
           label: "Trade",
           type: "trade",
           category: "meta",
-          params: { mode },
+          // 실테스트는 "청산 규칙 최소 1개"가 계약이다(paperExitRuleReason).
+          // 여기서 재는 것은 거래 평면 판정이므로 청산은 채워 둔다.
+          params: { mode, stop_loss_pct: 0.05 },
         } satisfies CanvasNodeData,
       },
     ],

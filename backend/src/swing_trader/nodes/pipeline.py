@@ -7,7 +7,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -222,6 +222,126 @@ def format_owner_only_violations(violations: list[OwnerOnlyNode]) -> str:
 def bypassed_node_ids(spec: PipelineSpec) -> list[str]:
     """우회 상태인 노드 id — 자동매매 활성 스펙 가드 등 경계에서 사용."""
     return [n.id for n in spec.nodes if n.disabled]
+
+
+# ── 실테스트(무인)가 실행하지 않는 역할 배선 ────────────────────────────────
+#
+# ``SubPipelineRunner.run_at``(이 파일 아래)은 **발굴 역할 하나만** 돌린다.
+# 실테스트 경로(`TradeNode._enter_top1`)는 그 ``run_at`` 하나로 도는 구조라
+# (ADR 0008 슬라이스 3 §4·슬라이스 4 §5 「실테스트는 4역할 미적용」) 타점·퇴출·
+# 청산 포트에 배선한 노드는 **조용히 무시된다**. 사용자는 백테스트로 검증한
+# 전략을 활성화했다고 믿는데 계좌에서는 타점 없는 발굴-즉시진입 변형이 돈다 —
+# 이 저장소의 진단이 그 변형 계열(고점 추격)을 −14%로 측정했고 눌림 타점을
+# −4%로 측정했다. 실테스트 4역할 배선은 실거래 watchlist 영속이 선행 필요한
+# 별도 작업이고, 그때까지의 방어는 **숨기지 않는 것**이다: 활성 스펙 경계와
+# 주문 직전 노드가 이 배선을 거부한다.
+DISCOVERY_ROLE: RoleName = "발굴"
+
+#: 실테스트가 실행하지 **않는** 역할. ``RoleName``에서 발굴만 뺀 나머지라
+#: 새 역할이 추가되면 자동으로 "미실행"에 들어간다 — 실테스트가 그 역할을
+#: 실제로 돌리게 될 때 명시적으로 빼는 것이 안전한 방향이다.
+UNRUN_PAPER_ROLES: frozenset[str] = frozenset(get_args(RoleName)) - {DISCOVERY_ROLE}
+
+#: 역할 sub-pipeline 안에서만 의미가 있는 노드 타입 — 엔진이 watchlist/positions
+#: 를 주입해 줘야 행이 나온다. 발굴 역할 안에 있으면 주입이 없어 **빈
+#: DataFrame**을 방출한다(`sources.py` WatchlistSourceNode/PositionsSourceNode).
+#: 프론트 ``buildPipelineSpec``이 ``target_port``를 싣지 않아 역할 배선이 발굴로
+#: 납작해진 스펙까지 이 목록으로 잡힌다.
+#: 계약은 ``tests/nodes/test_role_wiring.py``가 지킨다(레지스트리에 실재하는
+#: 타입만 담긴다 — 이름이 바뀌면 이 집합이 조용히 비어 버리는 것을 막는다).
+ROLE_ONLY_NODE_TYPES: frozenset[str] = frozenset(
+    {"watchlist_source", "positions_source", "liquidation_signal"}
+)
+
+
+@dataclass(frozen=True)
+class UnrunRoleWiring:
+    """실테스트 Trade 노드에 매달렸지만 무인 경로가 실행하지 않는 것.
+
+    ``role``이 있으면 역할 포트 배선(엣지 ``target_port``), ``None``이면 역할
+    전용 노드가 발굴 상류에 섞여 있는 경우다.
+    """
+
+    node_id: str
+    node_type: str
+    role: str | None
+
+
+def paper_trade_node_ids(spec: PipelineSpec) -> set[str]:
+    """스펙에서 mode=실테스트인 Trade 노드 id 집합.
+
+    ``owner_only_trade_nodes``와 같은 이유로 파라미터를 pydantic으로 파싱하지
+    않고 원본 dict를 본다 — 파라미터가 잘못된 스펙도 판정 대상이어야 한다.
+    """
+    return {
+        n.id
+        for n in spec.nodes
+        if n.type == "trade"
+        and str((n.params or {}).get("mode", "백테스트")) == "실테스트"
+    }
+
+
+def _ancestor_ids(spec: PipelineSpec, targets: set[str]) -> set[str]:
+    """``targets``로 흘러드는 모든 상류 노드 id (targets 자신 제외)."""
+    upstream: dict[str, list[str]] = defaultdict(list)
+    for e in spec.edges:
+        upstream[e.target].append(e.source)
+    seen: set[str] = set()
+    stack = [src for t in targets for src in upstream[t]]
+    while stack:
+        nid = stack.pop()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        stack.extend(upstream[nid])
+    return seen - targets
+
+
+def unrun_role_wiring(spec: PipelineSpec) -> list[UnrunRoleWiring]:
+    """실테스트 Trade 노드가 있는 스펙에서 **배선했는데 안 도는** 것들.
+
+    실테스트 Trade 노드가 없으면 빈 목록 — 백테스트(분석 평면)는 4역할을 전부
+    실행하므로 여기서 아무것도 막지 않는다.
+    """
+    paper_ids = paper_trade_node_ids(spec)
+    if not paper_ids:
+        return []
+    types_by_id = {n.id: n.type for n in spec.nodes}
+    order = {n.id: i for i, n in enumerate(spec.nodes)}
+    found: dict[str, UnrunRoleWiring] = {}
+    for e in spec.edges:
+        if e.target in paper_ids and e.target_port in UNRUN_PAPER_ROLES:
+            found[e.source] = UnrunRoleWiring(
+                node_id=e.source,
+                node_type=types_by_id.get(e.source, "?"),
+                role=e.target_port,
+            )
+    for nid in _ancestor_ids(spec, paper_ids):
+        if nid in found:
+            continue
+        node_type = types_by_id.get(nid, "?")
+        if node_type in ROLE_ONLY_NODE_TYPES:
+            found[nid] = UnrunRoleWiring(
+                node_id=nid, node_type=node_type, role=None
+            )
+    return sorted(found.values(), key=lambda v: order.get(v.node_id, 0))
+
+
+def format_unrun_role_wiring(violations: list[UnrunRoleWiring]) -> str:
+    listed = ", ".join(
+        f"{v.node_id}({v.node_type}"
+        + (f", {v.role} 역할)" if v.role else ", 역할 전용 노드)")
+        for v in violations
+    )
+    return (
+        f"무인(실테스트) 경로는 **발굴 역할만** 실행합니다 — 다음 배선은 "
+        f"실행되지 않고 조용히 무시됩니다: {listed}. 백테스트로 검증한 "
+        "타점·퇴출·청산이 계좌에서는 돌지 않으므로(발굴→즉시진입 변형이 된다) "
+        "활성 스펙으로 받지 않습니다. 청산은 Trade 노드의 stop_loss_pct·"
+        "take_profit_pct·account_stop_pct 파라미터로 배선하고, 타점·퇴출은 "
+        "발굴 역할 안으로 옮기세요 (실테스트 4역할 지원은 실거래 watchlist "
+        "영속이 선행 필요한 후속 작업 — ADR 0008 「함의」)."
+    )
 
 
 class Pipeline:

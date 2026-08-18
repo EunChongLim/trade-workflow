@@ -141,7 +141,9 @@ _PAPER_SPEC = {
             "type": "custom_tickers_source",
             "params": {"tickers": ["005930"]},
         },
-        {"id": "tr", "type": "trade", "params": {"mode": "실테스트"}},
+        {"id": "tr", "type": "trade",
+         "params": {"mode": "실테스트", "max_positions": 1,
+                    "stop_loss_pct": 0.05}},
     ],
     "edges": [{"source": "src", "target": "tr"}],
 }
