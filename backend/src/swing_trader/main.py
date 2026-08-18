@@ -93,11 +93,15 @@ async def lifespan(app: FastAPI):
     # (PRD 명시 비목표 — UI가 그 사실을 고지한다). 어댑터·judge 스폰 전에
     # 생성해 CLAUDE_CODE_OAUTH_TOKEN 주입이 선행되게 한다.
     app.state.claude_auth = ClaudeAuthService(cache_dir / "chat")
-    # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
-    # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
-    # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.
+    # Phase 2 자동매매 스케줄러 (ADR 0005 개정 S4 / 2026-08-18 발굴·발주 분리)
+    # — 백엔드 내 얇은 BackgroundScheduler(별 데몬 아님). **잡 두 개**:
+    #   ① 발굴 15:40 — 확정 일봉으로 판정, 원장에 pending 의도 적재(발주 0)
+    #   ② 발주 09:05 — 어제 의도를 정규장 안에서 시장가 집행
+    # 한 잡이 둘을 다 할 수 없다: 일봉 확정은 15:30 이후, 시장가 발주는
+    # 15:30 이전에만 가능하다. 각 잡마다 기동 catch-up 1회.
     from apscheduler.schedulers.background import BackgroundScheduler
 
+    from .autotrade.execute import OPEN_HOUR, OPEN_MINUTE, execution_tick
     from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
 
     def _tick(trigger: str) -> None:
@@ -119,6 +123,23 @@ async def lifespan(app: FastAPI):
         except Exception:
             _scheduler_logger.exception("자동매매 EOD 틱(%s) 예외", trigger)
 
+    def _order_tick(trigger: str) -> None:
+        # 발주 잡 — 어제 적재한 pending 의도를 정규장 안에서 집행한다.
+        # 발굴 틱과 같은 이유로 반환값을 버리지 않는다.
+        try:
+            result = execution_tick(
+                settings=app.state.settings,
+                ledger=app.state.ledger,
+                data_source=app.state.data_source,
+                trade_client=app.state.trade_client,
+                trigger=trigger,
+            )
+            _scheduler_logger.info(
+                "자동매매 발주 틱(%s) 결과: %s", trigger, result
+            )
+        except Exception:
+            _scheduler_logger.exception("자동매매 발주 틱(%s) 예외", trigger)
+
     scheduler = BackgroundScheduler()
     scheduler.add_job(
         _tick,
@@ -128,10 +149,25 @@ async def lifespan(app: FastAPI):
         minute=EOD_MINUTE,
         timezone=KST,
     )
-    # 기동 catch-up — 즉시 1회(비차단). run_eod가 "EOD 시각 이후"인지 스스로
-    # 판정하므로(is_after_eod) 오전 재기동은 여기서 실행되지 않고 그날의
-    # 정규 15:40 실행이 담당한다 (감사 P0 #3).
+    scheduler.add_job(
+        _order_tick,
+        "cron",
+        args=["cron"],
+        hour=OPEN_HOUR,
+        minute=OPEN_MINUTE,
+        timezone=KST,
+    )
+    # 기동 catch-up — 즉시 1회(비차단), 두 잡 각각.
+    # 발굴: run_eod가 "EOD 시각 이후"인지 스스로 판정하므로(is_after_eod)
+    #   오전 재기동은 여기서 실행되지 않고 그날 정규 15:40 실행이 담당한다
+    #   (감사 P0 #3). catch-up이 하는 일도 *의도 적재*까지다 — 집행은 하지
+    #   않는다(발굴 잡은 애초에 발주하지 않는다).
+    # 발주: run_execution이 "발주 창(09:05~15:30) 안인가"를 스스로 판정한다.
+    #   장 밖 기동이면 무동작이고 의도는 그대로 남아 다음 개장 cron이 집행한다.
+    #   장중 기동이면 어제 의도를 지금 집행한다 — 늦었지만 같은 세션이고,
+    #   묵은 의도는 만료 정책이 따로 걸러낸다.
     scheduler.add_job(_tick, "date", args=["startup-catchup"])
+    scheduler.add_job(_order_tick, "date", args=["startup-catchup"])
     scheduler.start()
     app.state.scheduler = scheduler
     yield

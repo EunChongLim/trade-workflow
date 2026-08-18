@@ -380,16 +380,63 @@ class TradeNode(MetaNode):
     def _dedup_already_ordered(self, ledger, tc, today, ticker: str) -> bool:
         """(거래일,종목) 주문을 또 낼 것인가의 부정 — 로컬 의도 ∪ KIS 당일
         ccld(OR). 로컬은 거부 포함 권위적(재시도/은폐 0), KIS ccld는 crash로
-        로컬 기록 못 한 제출의 안전망 (ADR 0005 개정 S3)."""
-        return ledger.was_ordered(today, ticker) or tc.has_order_today(ticker)
+        로컬 기록 못 한 제출의 안전망 (ADR 0005 개정 S3).
+
+        세 번째 겹(ADR 0005 개정 2026-08-18) = **미집행 의도**. 발굴/발주가
+        갈린 뒤로 "어제 판정했고 아직 안 산 종목"이라는 상태가 생겼는데, 그건
+        KIS 잔고에도 당일 ccld에도 없어 앞의 두 겹을 전부 통과한다.
+        """
+        return (
+            ledger.was_ordered(today, ticker)
+            or ledger.has_open_intent(ticker)
+            or tc.has_order_today(ticker)
+        )
 
     def _submit_and_record(
-        self, tc, ledger, today, ticker: str, side: str, qty: int, order_fn
+        self,
+        tc,
+        ledger,
+        today,
+        ticker: str,
+        side: str,
+        qty: int,
+        order_fn,
+        *,
+        defer: bool = False,
+        reason: str = "",
+        plan_price: float | None = None,
+        size_multiplier: float | None = None,
+        params: TradeParams | None = None,
     ) -> dict[str, Any]:
         """주문 제출 + 제출 후 원장 기록(거부 포함). 거부(DataSourceError)는
         가정 체결 없이 status=rejected로 표면화하고 재시도·은폐하지 않는다
         — 거부도 기록해 같은 (거래일,종목) 재발주를 차단(ADR 0005 개정
-        S3; 지속 실패 중지 정책은 S4·ADR 0004 transport)."""
+        S3; 지속 실패 중지 정책은 S4·ADR 0004 transport).
+
+        ``defer=True``(무인 발굴 잡)면 **주문을 내지 않고** 원장에 ``pending``
+        의도만 적는다. 여기서 ``submitted``라고 적고 넘어가는 대신 상태를
+        따로 두는 이유가 원장의 정직함이다 — 화면과 알림이 "냈다"와
+        "내기로 했다"를 구분하지 못하면 무인 매매 기록이 거짓이 된다
+        (ADR 0005 개정 S5의 의도/체결 분리와 같은 원칙).
+        """
+        if defer:
+            ledger.record_pending_intent(
+                today,
+                ticker,
+                side,
+                qty,
+                reason=reason,
+                plan_price=plan_price,
+                size_multiplier=size_multiplier,
+                max_positions=params.max_positions if params else None,
+                commission_pct=params.commission_pct if params else None,
+            )
+            return {
+                "order_no": "",
+                "filled_qty": 0,
+                "avg_price": 0.0,
+                "status": "pending",
+            }
         try:
             od = order_fn(ticker, qty)
         except DataSourceError:
@@ -452,6 +499,10 @@ class TradeNode(MetaNode):
             res = self._submit_and_record(
                 tc, ledger, today, ticker, "sell", int(pos["qty"]),
                 tc.order_cash_sell,
+                defer=context.defer_orders,
+                reason=intent.reason,
+                plan_price=bar.close,
+                params=params,
             )
             rows.append(
                 {
@@ -518,6 +569,10 @@ class TradeNode(MetaNode):
             res = self._submit_and_record(
                 tc, ledger, today, ticker, "sell", int(pos["qty"]),
                 tc.order_cash_sell,
+                defer=context.defer_orders,
+                reason="account_block",
+                plan_price=close,
+                params=params,
             )
             rows.append(
                 {
@@ -601,13 +656,14 @@ class TradeNode(MetaNode):
             if len(ohlcv) == 0:
                 continue  # 발굴일 일봉 없음 (정지 등) — 다음 영업일 재시도
             entry_price = float(ohlcv.iloc[0]["close"])
+            multiplier = _weight_multiplier(cand)
             qty = decide_qty(
                 equity=cash_summary["equity"],
                 cash=cash_summary["cash"],
                 entry_price=entry_price,
                 max_positions=int(params.max_positions or 1),
                 commission_pct=params.commission_pct,
-                size_multiplier=_weight_multiplier(cand),
+                size_multiplier=multiplier,
             )
             if qty < 1:
                 # 현금 부족 / 단가 너무 높음 — skip + 표면화 (은폐 금지).
@@ -644,6 +700,10 @@ class TradeNode(MetaNode):
                 continue
             res = self._submit_and_record(
                 tc, ledger, today, ticker, "buy", qty, tc.order_cash_buy,
+                defer=context.defer_orders,
+                plan_price=entry_price,
+                size_multiplier=multiplier,
+                params=params,
             )
             out_rows.append(
                 {

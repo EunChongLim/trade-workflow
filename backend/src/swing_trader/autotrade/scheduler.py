@@ -1,9 +1,15 @@
-"""S4 EOD 스케줄러 — 무인 자동매매 (ADR 0005 개정 2026-05-20 S4).
+"""S4 EOD 스케줄러 — 무인 자동매매 **발굴 잡** (ADR 0005 개정 2026-05-20 S4).
 
 ``AutotradeStore``: 자동매매 활성 스펙·트레이딩 중지 상태를 기존
 SettingsStore 2키로 영속(새 메커니즘 0). ``run_eod``: 장마감 자격 판정
 + 활성 스펙 실행 — APScheduler·실시간 비의존 순수 함수(cron·기동
 catch-up·단위 테스트 3곳 공유).
+
+**이 모듈은 판정만 한다** (ADR 0005 개정 2026-08-18). 15:40 확정 일봉으로
+진입·청산을 결정해 원장에 ``pending`` 의도로 적고 끝낸다 — 시장가 주문은
+정규장(~15:30) 안에서만 낼 수 있어 이 시각에 나갈 수 없기 때문이다.
+집행은 익일 개장 직후 `execute.run_execution`이 맡는다. 그 결과 실거래
+진입 시점이 백테스트 기본값 ``entry_rule="next_day_open"``과 일치한다.
 """
 
 from __future__ import annotations
@@ -142,6 +148,10 @@ def run_eod(
     if ledger.is_trade_day_processed(today):
         _logger.info("EOD 무동작 — %s: 이미 처리한 거래일", today)
         return "already_processed"  # S3 멱등·catch-up 통일
+    # 묵은 의도 청소 — **판정 전에** 한다. 새 EOD 판정이 나왔다는 것은 옛
+    # 의도가 쓰였어야 할 세션이 이미 지났다는 뜻이고, 그것을 살려 두면
+    # ``has_open_intent`` dedup이 오늘의 정당한 판정을 막는다.
+    ledger.expire_open_intents(today)
     _logger.info(
         "EOD 실행 시작 — %s (노드 %d개)", today, len(spec.get("nodes", []) or [])
     )
@@ -173,7 +183,12 @@ def default_run_pipeline(
 ) -> None:
     """run_eod에 주입되는 실제 실행기 — 저장된 스펙을 기존 노드 엔진으로
     구동(별 데몬·복제 엔진 없음, ADR 0005 §13). 지연 import로 run_eod
-    순수성·테스트 비의존 유지."""
+    순수성·테스트 비의존 유지.
+
+    ``defer_orders=True``가 이 잡을 **발굴 전용**으로 만든다 — 확정 일봉으로
+    판정하되 주문은 내지 않고 원장에 ``pending`` 의도로 적는다. 집행은 익일
+    개장 직후 `execute.run_execution`이 맡는다 (ADR 0005 개정 2026-08-18).
+    """
     from ..nodes import ExecutionContext, Pipeline, PipelineSpec
 
     Pipeline(PipelineSpec(**spec)).run(
@@ -182,6 +197,7 @@ def default_run_pipeline(
             reference_time=reference_time,
             trade_client=trade_client,
             ledger=ledger,
+            defer_orders=True,
         )
     )
 
@@ -204,6 +220,23 @@ def _order_counts(ledger: Any, day: date) -> dict[str, int]:
         key = str(r.get("submit_status", "unknown"))
         counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+def _stale_open_intents(ledger: Any, day: date) -> int:
+    """``day`` 이전 의도일의 미집행 의도 수 — 만료 청소량을 재는 자.
+
+    ``orders_for_day``로는 셀 수 없다: 만료 대상은 *지난* 거래일의 행이라
+    오늘 집계에 잡히지 않는다. 관측용이라 실패는 삼킨다.
+    """
+    fn = getattr(ledger, "open_intents", None)
+    if fn is None:
+        return 0
+    try:
+        rows = fn()
+    except Exception:  # noqa: BLE001
+        _logger.exception("미집행 의도 집계 실패 — %s", day)
+        return 0
+    return sum(1 for r in rows if date.fromisoformat(str(r["trade_date"])) < day)
 
 
 def eod_tick(
@@ -231,10 +264,13 @@ def eod_tick(
         trigger,
         to_kst(moment).isoformat(),
     )
-    # 장 시간 밖 발주 금지 가드 (감사 P0 #1) — 무인 경로에만 감싼다.
-    # 캔버스 수동 실행은 그대로라 HITL 확인 경로는 막지 않는다.
+    # 장 시간 밖 발주 금지 가드 — 발굴/발주 분리 후 이 잡은 **주문을 내지
+    # 않으므로**(defer_orders=True) 여기서 가드는 *단언*이다: 발동하면 발굴
+    # 경로가 계좌에 손댔다는 뜻이고, report가 그것을 경고로 표면화한다.
+    # 실제 발주를 막고 여는 자리는 발주 잡(`execute.run_execution`)으로 옮겼다.
     guard = OrderWindowGuard(trade_client) if trade_client is not None else None
     before = _order_counts(ledger, day)
+    before_stale = _stale_open_intents(ledger, day)
     error: str | None = None
     try:
         result = run_eod(
@@ -252,6 +288,10 @@ def eod_tick(
     after = _order_counts(ledger, day)
     submitted = after.get("submitted", 0) - before.get("submitted", 0)
     rejected = after.get("rejected", 0) - before.get("rejected", 0)
+    # 발굴 잡의 정상 산출물 — 적재한 의도 수. submitted/rejected가 0이 아니면
+    # 그건 이 잡이 계좌에 손댔다는 뜻이라 report가 경고로 표면화한다.
+    planned = after.get("pending", 0) - before.get("pending", 0)
+    expired = max(before_stale - _stale_open_intents(ledger, day), 0)
     if error is None and result in ("stopped_on_error", "stopped"):
         s = AutotradeStore(settings).get_stopped()
         error = s.get("reason") if s else None
@@ -263,13 +303,17 @@ def eod_tick(
         blocked=tuple(guard.blocked) if guard is not None else (),
         error=error,
         trigger=trigger,
+        planned=max(planned, 0),
+        expired=expired,
     )
     _logger.info(
-        "EOD 틱 종료 — trade_day=%s trigger=%s result=%s submitted=%d "
-        "rejected=%d blocked=%d",
+        "EOD 틱 종료 — trade_day=%s trigger=%s result=%s planned=%d "
+        "expired=%d submitted=%d rejected=%d blocked=%d",
         day,
         trigger,
         result,
+        outcome.planned,
+        outcome.expired,
         outcome.submitted,
         outcome.rejected,
         len(outcome.blocked),

@@ -43,6 +43,13 @@ RECURRING_NOTIFY = frozenset({"stopped"})
 # 기동 catch-up 트리거 이름 — main.py가 넘기는 값과 한 벌.
 TRIGGER_CRON = "cron"
 
+# 발주 잡에서 무조건 알리는 결과. ``no_trade_client``가 여기 있는 것이
+# 중요하다 — 의도는 매일 쌓이는데 계좌엔 아무것도 안 나가는 상태가 정확히
+# 이 감사가 지적한 "가동 중인데 한 주도 못 사는" 실패다.
+_EXEC_ALWAYS_NOTIFY = frozenset(
+    {"ran", "tick_failed", "stopped_on_error", "no_trade_client"}
+)
+
 _RESULT_LABEL = {
     "ran": "실행함",
     "stopped_on_error": "실패 → 자동매매 중지",
@@ -57,7 +64,13 @@ _RESULT_LABEL = {
 
 @dataclass(frozen=True)
 class EodOutcome:
-    """무인 EOD 틱 1회의 결과 요약 — 로그·알림이 공유하는 값."""
+    """무인 **발굴** 틱 1회의 결과 요약 — 로그·알림이 공유하는 값.
+
+    발굴/발주가 갈린 뒤(ADR 0005 개정 2026-08-18) 이 잡은 주문을 내지 않는다
+    — ``planned``(적재한 의도)·``expired``(청소한 묵은 의도)가 정상 지표이고,
+    ``submitted``/``rejected``/``blocked``가 0이 아니면 **버그**다(발굴 잡이
+    계좌에 손댔다는 뜻). 그래서 필드를 지우지 않고 남겨 감시한다.
+    """
 
     trade_day: date
     result: str
@@ -66,6 +79,8 @@ class EodOutcome:
     blocked: tuple[str, ...] = field(default_factory=tuple)
     error: str | None = None
     trigger: str = TRIGGER_CRON
+    planned: int = 0
+    expired: int = 0
 
     @property
     def order_attempts(self) -> int:
@@ -79,6 +94,20 @@ def should_notify(outcome: EodOutcome) -> bool:
     if outcome.result in RECURRING_NOTIFY and outcome.trigger == TRIGGER_CRON:
         return True
     return outcome.rejected > 0 or bool(outcome.blocked)
+
+
+def should_notify_execution(outcome: Any) -> bool:
+    """발주 잡이 알릴 가치가 있는가.
+
+    발굴과 기준이 다르다 — **아무 의도도 없던 날은 조용하다**. 매일 아침
+    "집행할 것 없음"이 울리면 정작 사고 알림이 묻힌다. 반대로 의도를 하나라도
+    건드렸으면(제출·거부·만료·건너뜀) 그건 계좌에 관한 사건이니 언제나 알린다.
+    """
+    if outcome.result in _EXEC_ALWAYS_NOTIFY:
+        return True
+    if outcome.result in RECURRING_NOTIFY and outcome.trigger == TRIGGER_CRON:
+        return True
+    return outcome.touched > 0
 
 
 def resolve_chat_id(settings: Any) -> str | None:
@@ -98,22 +127,59 @@ def resolve_chat_id(settings: Any) -> str | None:
 def format_report(outcome: EodOutcome) -> str:
     label = _RESULT_LABEL.get(outcome.result, outcome.result)
     lines = [
-        f"[자동매매] {outcome.trade_day.isoformat()} EOD — {label}",
+        f"[자동매매·발굴] {outcome.trade_day.isoformat()} EOD — {label}",
     ]
-    if outcome.order_attempts:
+    if outcome.result == "ran":
         lines.append(
-            f"주문 시도 {outcome.order_attempts}건 "
-            f"(제출 {outcome.submitted} · 거부 {outcome.rejected})"
+            f"주문 의도 {outcome.planned}건 적재 — 다음 개장 직후 집행합니다."
         )
-    elif outcome.result == "ran":
-        lines.append("주문 시도 0건")
+        if outcome.expired:
+            lines.append(
+                f"묵은 의도 {outcome.expired}건 만료 (집행되지 못한 채 "
+                "다음 판정이 나왔습니다)"
+            )
+    if outcome.order_attempts:
+        # 발굴 잡은 발주하지 않는다 — 0이 아니면 배선 버그다. 조용히 숫자로
+        # 넘기지 않고 경고 문구를 붙여 눈에 걸리게 한다.
+        lines.append(
+            f"⚠️ 발굴 잡이 주문을 냈습니다 {outcome.order_attempts}건 "
+            f"(제출 {outcome.submitted} · 거부 {outcome.rejected}) — "
+            "발굴은 의도만 적어야 합니다."
+        )
     if outcome.blocked:
         lines.append(
             f"⚠️ 장 시간 밖이라 발주 {len(outcome.blocked)}건을 차단했습니다 "
-            "— EOD 시각(15:40)이 정규장 마감(15:30) 이후라 시장가 주문이 "
-            "나갈 수 없습니다."
+            "— 발굴 잡은 애초에 발주하지 않아야 합니다(배선 확인 필요)."
         )
         lines.extend(f"  · {b}" for b in outcome.blocked)
+    if outcome.error:
+        lines.append(f"사유: {outcome.error}")
+    return "\n".join(lines)
+
+
+_EXEC_RESULT_LABEL = {
+    "ran": "집행함",
+    "tick_failed": "실패 (발주 단계)",
+    "stopped_on_error": "실패 → 자동매매 중지",
+    "no_trade_client": "⚠️ 집행 불가 — KIS 주문 클라이언트 미설정",
+    "stopped": "무동작 — 자동매매가 중지 상태입니다 (재활성 필요)",
+    "no_active_spec": "무동작 — 활성 스펙 없음",
+    "not_business_day": "무동작 — 주말",
+    "outside_session": "건너뜀 — 발주 창(09:05~15:30 KST) 밖",
+    "nothing_pending": "무동작 — 집행할 의도 없음",
+}
+
+
+def format_execution_report(outcome: Any) -> str:
+    """발주 결과 문구 — 발굴 결과와 **다른 사건**이라 서식을 따로 둔다."""
+    label = _EXEC_RESULT_LABEL.get(outcome.result, outcome.result)
+    lines = [f"[자동매매·발주] {outcome.trade_day.isoformat()} — {label}"]
+    if outcome.touched:
+        lines.append(
+            f"제출 {outcome.submitted} · 거부 {outcome.rejected} · "
+            f"만료 {outcome.expired} · 건너뜀 {outcome.skipped}"
+        )
+        lines.extend(f"  · {d}" for d in outcome.details)
     if outcome.error:
         lines.append(f"사유: {outcome.error}")
     return "\n".join(lines)
@@ -143,4 +209,32 @@ def notify_eod(settings: Any, outcome: EodOutcome) -> bool:
         return send_telegram_message(chat_id, format_report(outcome))
     except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
         _logger.exception("EOD 결과 알림 전송 실패 — result=%s", outcome.result)
+        return False
+
+
+def notify_execution(settings: Any, outcome: Any) -> bool:
+    """발주 결과를 텔레그램으로 1건 발송 — ``notify_eod``와 대칭·동일 정책.
+
+    두 잡을 한 알림으로 합치지 않는 이유: 발굴은 어제 판정이고 발주는 오늘
+    집행이라 **시각도 실패 원인도 다르다**. 합치면 "판정은 됐는데 집행이
+    안 됐다"가 한 줄에 뭉개진다 — 그 구분이 이 분리의 전부다.
+    """
+    if not should_notify_execution(outcome):
+        return False
+    chat_id = resolve_chat_id(settings)
+    if not chat_id:
+        _logger.warning(
+            "발주 결과 알림 생략 — 대상 chat_id 미설정 "
+            "(설정 키 %s 또는 환경변수 %s). result=%s",
+            SETTING_KEY_CHAT_ID,
+            ENV_CHAT_ID,
+            outcome.result,
+        )
+        return False
+    try:
+        from ..nodes.library.notify import send_telegram_message
+
+        return send_telegram_message(chat_id, format_execution_report(outcome))
+    except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
+        _logger.exception("발주 결과 알림 전송 실패 — result=%s", outcome.result)
         return False

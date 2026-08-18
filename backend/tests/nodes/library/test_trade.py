@@ -57,11 +57,37 @@ class _FakeLedger:
 
     def __init__(self):
         self._orders: set = set()
+        self._pending: set = set()
         self._days: set = set()
         self.recorded: list = []
+        self.planned: list = []
 
     def was_ordered(self, trade_date, ticker) -> bool:
         return (trade_date.isoformat(), ticker) in self._orders
+
+    def has_open_intent(self, ticker) -> bool:
+        return any(t == ticker for _, t in self._pending)
+
+    def record_pending_intent(
+        self, trade_date, ticker, side, qty, *, reason="",
+        plan_price=None, size_multiplier=None, max_positions=None,
+        commission_pct=None,
+    ) -> None:
+        self._orders.add((trade_date.isoformat(), ticker))
+        self._pending.add((trade_date.isoformat(), ticker))
+        self.planned.append(
+            {
+                "trade_date": trade_date.isoformat(),
+                "ticker": ticker,
+                "side": side,
+                "qty": qty,
+                "reason": reason,
+                "plan_price": plan_price,
+                "size_multiplier": size_multiplier,
+                "max_positions": max_positions,
+                "commission_pct": commission_pct,
+            }
+        )
 
     def record_order(self, trade_date, ticker, side, qty, no, status) -> None:
         self._orders.add((trade_date.isoformat(), ticker))
@@ -797,3 +823,124 @@ def test_trade_params_schema_carries_group_hints():
     # 공통 파라미터는 그룹 없음 — 항상 펼쳐진 본문
     assert "group" not in props["mode"]
     assert "group" not in props["commission_pct"]
+
+
+# ── 발굴/발주 분리: defer_orders (ADR 0005 개정 2026-08-18) ──
+
+
+def test_defer_orders_plans_entry_without_touching_the_account():
+    # 무인 발굴 잡(15:40)은 확정 일봉으로 판정만 한다 — 시장가 주문은
+    # 정규장(~15:30) 안에서만 낼 수 있어 이 시각에 나갈 수 없기 때문이다.
+    rows = [{"ticker": "005930", "score_x": 9.0, "weight_size": 1.0}]
+    sub = _SubRunner(rows)
+    tc = _FakeTradeClient()
+    led = _FakeLedger()
+    ds = _make_ohlcv_ds({"005930": _DEFAULT_PRICE})
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", max_positions=5, sort_by_column="score_x",
+            commission_pct=0.0, **_NO_OP_EXIT,
+        )
+    )
+    out = node.run_meta(
+        sub,
+        ExecutionContext(
+            reference_time=date(2026, 5, 19), trade_client=tc, data_source=ds,
+            ledger=led, defer_orders=True,
+        ),
+    )
+
+    assert tc.orders == []  # **발주 0건**
+    assert out.iloc[0]["status"] == "pending"  # "냈다"가 아니라 "내기로 했다"
+    assert out.iloc[0]["ordered_qty"] == _EXPECTED_QTY
+    (plan,) = led.planned
+    assert plan["ticker"] == "005930" and plan["side"] == "buy"
+    assert plan["qty"] == _EXPECTED_QTY
+    # 발주 잡이 D+1 시가로 재사이징하려면 사이징 계약이 함께 실려야 한다
+    assert plan["plan_price"] == _DEFAULT_PRICE
+    assert plan["max_positions"] == 5 and plan["commission_pct"] == 0.0
+    assert plan["size_multiplier"] == 1.0
+    # 거래일은 그대로 완주 마킹 — 발굴은 끝났다
+    assert led.is_trade_day_processed(date(2026, 5, 19)) is True
+
+
+def test_defer_orders_plans_exit_with_reason():
+    # 청산도 의도로 적힌다. 사유가 함께 남아야 "왜 팔았나"에 답할 수 있다.
+    tc = _FakeExitTradeClient(
+        [{"ticker": "005930", "qty": 3, "avg_price": 100_000.0}]
+    )
+    led = _FakeLedger()
+    ds = _make_ohlcv_ds(
+        {},
+        bars={
+            "005930": {
+                "open": 90_000.0, "high": 91_000.0,
+                "low": 80_000.0, "close": 85_000.0,
+            }
+        },
+    )
+    node = TradeNode(
+        TradeParams(mode="실테스트", max_positions=5, stop_loss_pct=0.05)
+    )
+    out = node.run_meta(
+        _SubRunner([]),
+        ExecutionContext(
+            reference_time=date(2026, 5, 19), trade_client=tc, data_source=ds,
+            ledger=led, defer_orders=True,
+        ),
+    )
+
+    assert tc.sells == [] and tc.buys == []
+    assert out.iloc[0]["status"] == "pending"
+    assert out.iloc[0]["reason"] == "stop_loss"
+    (plan,) = led.planned
+    assert plan["side"] == "sell" and plan["qty"] == 3
+    assert plan["reason"] == "stop_loss"
+
+
+def test_unexecuted_intent_blocks_a_second_intent_for_same_ticker():
+    # 일 경계를 넘는 새 상태 — 어제 판정했고 아직 안 산 종목은 KIS 잔고에도
+    # 당일 ccld에도 없어 기존 dedup 두 겹을 전부 통과한다.
+    class _HasOpenIntent(_FakeLedger):
+        def has_open_intent(self, ticker):
+            return ticker == "005930"
+
+    tc = _FakeTradeClient()
+    led = _HasOpenIntent()
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", max_positions=5, sort_by_column="score_x",
+            commission_pct=0.0, **_NO_OP_EXIT,
+        )
+    )
+    out = node.run_meta(
+        _SubRunner([{"ticker": "005930", "score_x": 9.0}]),
+        ExecutionContext(
+            reference_time=date(2026, 5, 19), trade_client=tc,
+            data_source=_make_ohlcv_ds({"005930": _DEFAULT_PRICE}),
+            ledger=led, defer_orders=True,
+        ),
+    )
+    assert tc.orders == [] and led.planned == [] and len(out) == 0
+
+
+def test_manual_canvas_run_still_orders_immediately():
+    # defer_orders 기본값 False = 예전 동작 그대로(HITL 확인 경로 보존).
+    tc = _FakeTradeClient()
+    led = _FakeLedger()
+    node = TradeNode(
+        TradeParams(
+            mode="실테스트", max_positions=5, sort_by_column="score_x",
+            commission_pct=0.0, **_NO_OP_EXIT,
+        )
+    )
+    out = node.run_meta(
+        _SubRunner([{"ticker": "005930", "score_x": 9.0}]),
+        ExecutionContext(
+            reference_time=date(2026, 5, 19), trade_client=tc,
+            data_source=_make_ohlcv_ds({"005930": _DEFAULT_PRICE}),
+            ledger=led,
+        ),
+    )
+    assert tc.orders == [("005930", _EXPECTED_QTY)]
+    assert out.iloc[0]["status"] == "filled" and led.planned == []

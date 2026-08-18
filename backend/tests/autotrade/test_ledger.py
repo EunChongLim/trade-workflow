@@ -119,3 +119,115 @@ def test_orders_for_day_returns_that_days_intents_in_order(tmp_path):
     assert [r["ticker"] for r in rows] == ["005930", "035420"]  # 기록 순
     assert [r["submit_status"] for r in rows] == ["submitted", "rejected"]
     assert rows[0]["ordered_qty"] == 1 and rows[1]["kis_order_no"] == ""
+
+
+# ── 발굴/발주 분리: 의도 생애주기 (ADR 0005 개정 2026-08-18) ──
+
+
+def test_pending_intent_is_open_and_not_a_submitted_order(tmp_path):
+    # 발굴 잡이 적재한 의도는 "낸 주문"이 아니다 — 원장이 둘을 구분해야
+    # 화면·알림이 "냈다"와 "내기로 했다"를 섞지 않는다.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    d = date(2026, 5, 19)
+    led.record_pending_intent(
+        d, "005930", "buy", 2, reason="", plan_price=70000.0,
+        size_multiplier=1.0, max_positions=5, commission_pct=0.00015,
+    )
+    (row,) = led.open_intents()
+    assert row["submit_status"] == "pending"
+    assert row["ticker"] == "005930" and row["ordered_qty"] == 2
+    assert row["plan_price"] == 70000.0 and row["max_positions"] == 5
+    assert row["executed_date"] is None
+    # (거래일, 종목) 멱등은 의도 단계에도 그대로 적용된다
+    assert led.was_ordered(d, "005930") is True
+    assert led.has_open_intent("005930") is True
+    assert led.has_open_intent("000660") is False
+
+
+def test_claim_intent_succeeds_once_then_never_again(tmp_path):
+    # **일 경계를 넘는 멱등성의 실체** — 발주 잡이 두 번 돌아도(cron + 기동
+    # catch-up) 같은 의도를 두 번 집행할 수 없다.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    d = date(2026, 5, 19)
+    led.record_pending_intent(d, "005930", "buy", 2)
+    assert led.claim_intent(d, "005930") is True
+    assert led.claim_intent(d, "005930") is False  # 두 번째는 0행
+    # 선점된 행은 pending이 아니지만 아직 미집행이라 만료 청소 대상이다
+    assert [r["submit_status"] for r in led.open_intents()] == ["sending"]
+    assert led.has_open_intent("005930") is True
+
+
+def test_finalize_intent_closes_row_with_execution_day(tmp_path):
+    # 의도일(D)과 집행일(D+1)이 다르다는 사실이 원장에 남아야 사후에
+    # "언제 판단했고 언제 나갔나"를 재구성할 수 있다.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    d, exec_day = date(2026, 5, 19), date(2026, 5, 20)
+    led.record_pending_intent(d, "005930", "buy", 2)
+    led.claim_intent(d, "005930")
+    led.finalize_intent(
+        d, "005930", status="submitted", kis_order_no="0009999999",
+        qty=3, executed_date=exec_day,
+    )
+    assert led.open_intents() == []
+    assert led.has_open_intent("005930") is False
+    (row,) = led.orders_for_day(d)
+    assert row["submit_status"] == "submitted"
+    assert row["kis_order_no"] == "0009999999"
+    assert row["ordered_qty"] == 3  # 발주 시 재계산된 수량으로 갱신
+
+
+def test_expire_open_intents_closes_only_older_days(tmp_path):
+    # 새 EOD 판정이 나왔다 = 옛 의도가 쓰였어야 할 세션이 지났다.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    led.record_pending_intent(date(2026, 5, 18), "005930", "buy", 1)
+    led.record_pending_intent(date(2026, 5, 19), "000660", "sell", 2)
+    led.claim_intent(date(2026, 5, 18), "005930")  # sending에 멈춘 행도 대상
+
+    assert led.expire_open_intents(date(2026, 5, 19)) == 1
+    assert [r["ticker"] for r in led.open_intents()] == ["000660"]
+    assert led.orders_for_day(date(2026, 5, 18))[0]["submit_status"] == "expired"
+    # 재호출은 0건 — 종결된 행은 다시 닫히지 않는다
+    assert led.expire_open_intents(date(2026, 5, 19)) == 0
+
+
+def test_open_intents_ignores_pre_split_rows_backward_compat(tmp_path):
+    # 하위호환: 발굴/발주 융합 시절의 행(submitted/rejected)은 전부 종결
+    # 상태라 발주 잡의 집행 대상에 잡히지 않는다.
+    db = tmp_path / "swing-trader.db"
+    led = PaperLedger(db)
+    led.record_order(date(2026, 5, 18), "005930", "buy", 1, "A", "submitted")
+    led.record_order(date(2026, 5, 18), "000660", "sell", 2, "", "rejected")
+    assert PaperLedger(db).open_intents() == []
+    assert led.has_open_intent("005930") is False
+    assert led.expire_open_intents(date(2026, 5, 20)) == 0
+
+
+def test_migration_widens_existing_legacy_table_in_place(tmp_path):
+    # 분리 이전 스키마로 만들어진 실제 원장 파일을 열어도 예외 없이 넓혀지고
+    # 기존 행은 그대로 읽힌다 (사용자 원장 무손실).
+    import sqlite3
+
+    db = tmp_path / "swing-trader.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE paper_order_intent ("
+            "trade_date TEXT NOT NULL, ticker TEXT NOT NULL, "
+            "side TEXT NOT NULL, ordered_qty INTEGER NOT NULL, "
+            "kis_order_no TEXT, submit_status TEXT NOT NULL, "
+            "recorded_at TEXT NOT NULL, PRIMARY KEY (trade_date, ticker))"
+        )
+        conn.execute(
+            "INSERT INTO paper_order_intent VALUES "
+            "('2026-05-18', '005930', 'buy', 1, 'A', 'submitted', 'x')"
+        )
+
+    led = PaperLedger(db)  # 마이그레이션이 여기서 돈다
+    assert led.was_ordered(date(2026, 5, 18), "005930") is True
+    (row,) = led.orders_for_day(date(2026, 5, 18))
+    assert row["ordered_qty"] == 1 and row["submit_status"] == "submitted"
+    assert led.open_intents() == []
+    # 넓어진 뒤에는 새 의도도 정상 적재된다
+    led.record_pending_intent(date(2026, 5, 19), "000660", "buy", 2)
+    assert led.has_open_intent("000660") is True
+    # 두 번째 열기도 무해(멱등 마이그레이션)
+    assert PaperLedger(db).has_open_intent("000660") is True

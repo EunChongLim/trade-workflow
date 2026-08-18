@@ -14,6 +14,8 @@ PUT 경계검증 네 겹 — 전부 "무인 데몬이 사용자가 검증한 것
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..autotrade.scheduler import AutotradeStore
@@ -145,6 +147,23 @@ def get_status(
     return AutotradeStore(settings).status(ledger)
 
 
+def _drop_open_intents(ledger) -> int:
+    """활성 스펙이 바뀌는 순간 **미집행 의도를 전부 만료**시킨다.
+
+    발굴/발주가 갈린 뒤로 "어제 판정했고 아직 안 산 주문"이 원장에 살아
+    있다. 그것을 그대로 두면 두 가지가 깨진다:
+      1. 스펙 교체 — 새 전략을 활성화했는데 다음 개장에 **옛 전략의 주문**이
+         나간다. 활성화 게이트가 네 겹으로 막아 온 "검증한 것과 다른 것이
+         돈다"가 정확히 이 형태로 되살아난다.
+      2. 비활성/재활성 — ADR 0005 개정 S4는 재활성을 *"현재 거래일부터
+         전진, 과거일 backfill 없음"*으로 못 박았다. 중지 이전의 의도를
+         집행하는 것은 그 결정에 정면으로 어긋난다.
+    ``today+1``로 오늘 만든 의도까지 포함해 닫는다.
+    """
+    fn = getattr(ledger, "expire_open_intents", None)
+    return fn(date.today() + timedelta(days=1)) if fn else 0
+
+
 @owner_router.delete("/autotrade/active-spec")
 def delete_active_spec(
     settings: SettingsStore = Depends(get_settings),
@@ -152,6 +171,7 @@ def delete_active_spec(
 ) -> dict:
     store = AutotradeStore(settings)
     store.clear_active_spec()
+    _drop_open_intents(ledger)
     return store.status(ledger)
 
 
@@ -174,6 +194,7 @@ def put_active_spec(
     _reject_invalid_paper_params(spec)
     store = AutotradeStore(settings)
     store.set_active_spec(spec.model_dump(mode="json"))
+    _drop_open_intents(ledger)
     return store.status(ledger)
 
 

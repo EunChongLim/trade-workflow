@@ -249,3 +249,35 @@ def test_put_active_spec_clears_trading_stop(at_client):
     assert c.put("/autotrade/active-spec", json=_VALID_SPEC).status_code == 200
     s = c.get("/autotrade/status").json()
     assert s["stopped"] is False and s["active"] is True
+
+
+# ── 발굴/발주 분리: 활성화·비활성화가 미집행 의도를 남기지 않는다 ──
+
+
+def test_put_active_spec_expires_pending_intents_from_previous_spec(at_client):
+    """새 전략을 활성화했는데 다음 개장에 **옛 전략의 주문**이 나가면 안 된다.
+
+    활성화 게이트가 네 겹으로 막아 온 "검증한 것과 다른 것이 돈다"가 발굴/
+    발주 분리 이후 정확히 이 형태로 되살아난다 — 판정과 집행 사이에 스펙을
+    갈아끼울 수 있게 됐기 때문이다.
+    """
+    c, _, ledger = at_client
+    ledger.record_pending_intent(date(2026, 5, 19), "005930", "buy", 2)
+    assert len(ledger.open_intents()) == 1
+
+    assert c.put("/autotrade/active-spec", json=_VALID_SPEC).status_code == 200
+
+    assert ledger.open_intents() == []
+    assert ledger.orders_for_day(date(2026, 5, 19))[0]["submit_status"] == (
+        "expired"
+    )
+
+
+def test_delete_active_spec_expires_pending_intents(at_client):
+    # 비활성화했는데 다음 개장에 주문이 나가는 것은 킬 스위치가 아니다.
+    c, _, ledger = at_client
+    c.put("/autotrade/active-spec", json=_VALID_SPEC)
+    ledger.record_pending_intent(date(2026, 5, 19), "005930", "buy", 2)
+
+    assert c.delete("/autotrade/active-spec").status_code == 200
+    assert ledger.open_intents() == []

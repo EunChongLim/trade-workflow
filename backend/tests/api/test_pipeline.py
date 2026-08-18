@@ -293,6 +293,9 @@ class _ApiFakeLedger:
     def was_ordered(self, trade_date, ticker) -> bool:
         return (trade_date.isoformat(), ticker) in self._o
 
+    def has_open_intent(self, ticker) -> bool:
+        return False
+
     def record_order(self, trade_date, ticker, side, qty, no, status) -> None:
         self._o.add((trade_date.isoformat(), ticker))
 

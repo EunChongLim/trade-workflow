@@ -13,9 +13,25 @@ from swing_trader.settings import SettingsStore
 
 
 class _FakeLedger:
-    def __init__(self, last=None, processed=()):
+    def __init__(self, last=None, processed=(), open_intents=()):
         self._last = last
         self._processed = set(processed)
+        # 발굴/발주 분리 — 미집행 의도와 만료 청소(ADR 0005 개정 2026-08-18).
+        self._open = [dict(r) for r in open_intents]
+        self.expired_before: list = []
+
+    def open_intents(self):
+        return [dict(r) for r in self._open]
+
+    def expire_open_intents(self, before):
+        self.expired_before.append(before)
+        keep = [
+            r for r in self._open
+            if r["trade_date"] >= before.isoformat()
+        ]
+        n = len(self._open) - len(keep)
+        self._open = keep
+        return n
 
     def last_processed_trade_day(self):
         return self._last
@@ -424,3 +440,117 @@ def test_eod_tick_surfaces_eligibility_stage_failure(tmp_path, monkeypatch):
     )
     assert out == "tick_failed"
     assert "KIS calendar down" in seen[0].error
+
+
+# ── 발굴/발주 분리 (ADR 0005 개정 2026-08-18) ──
+
+
+def test_default_run_pipeline_defers_orders():
+    """발굴 잡의 파이프라인 실행은 **주문을 내지 않는 실행**이어야 한다.
+
+    이 한 줄(defer_orders=True)이 두 가드의 모순을 푼다 — 15:40 발굴은
+    확정 일봉을 얻고, 발주는 익일 정규장 안에서 따로 난다.
+    """
+    from swing_trader.autotrade.scheduler import default_run_pipeline
+
+    seen: list = []
+
+    class _Pipe:
+        def __init__(self, spec):
+            pass
+
+        def run(self, ctx):
+            seen.append(ctx)
+
+    import swing_trader.nodes as nodes_mod
+
+    orig = nodes_mod.Pipeline
+    nodes_mod.Pipeline = _Pipe
+    try:
+        default_run_pipeline(
+            {"nodes": [], "edges": []},
+            reference_time=date(2026, 5, 20),
+            data_source=None,
+            trade_client=None,
+            ledger=None,
+        )
+    finally:
+        nodes_mod.Pipeline = orig
+
+    assert len(seen) == 1
+    assert seen[0].defer_orders is True
+
+
+def test_run_eod_expires_stale_intents_before_judging(tmp_path):
+    # 새 EOD 판정이 나왔다 = 옛 의도가 쓰였어야 할 세션이 지났다. 청소를
+    # 판정 *전에* 해야 has_open_intent dedup이 오늘의 판정을 막지 않는다.
+    st = _store(tmp_path)
+    st.set_active_spec({"nodes": [], "edges": []})
+    led = _FakeLedger(
+        open_intents=[{"trade_date": "2026-05-19", "ticker": "005930"}]
+    )
+    order: list = []
+    out = run_eod(
+        now=datetime(2026, 5, 20, 15, 40),
+        store=st,
+        ledger=led,
+        data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=object(),
+        run_pipeline=lambda *a, **k: order.append("run"),
+    )
+    assert out == "ran"
+    assert led.expired_before == [date(2026, 5, 20)]
+    assert order == ["run"]  # 청소가 먼저, 판정이 나중
+    assert led.open_intents() == []
+
+
+def test_run_eod_does_not_expire_when_not_eligible(tmp_path):
+    # 자격 없는 실행(EOD 시각 전·비영업일·중지)은 원장을 건드리지 않는다 —
+    # 오전 재기동 한 번이 어제 의도를 날려 그날 발주를 없애면 안 된다.
+    st = _store(tmp_path)
+    st.set_active_spec({"nodes": [], "edges": []})
+    led = _FakeLedger(
+        open_intents=[{"trade_date": "2026-05-19", "ticker": "005930"}]
+    )
+    out = run_eod(
+        now=datetime(2026, 5, 20, 10, 0),  # EOD 시각 전
+        store=st,
+        ledger=led,
+        data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=object(),
+        run_pipeline=lambda *a, **k: None,
+    )
+    assert out == "before_eod"
+    assert led.expired_before == []
+    assert len(led.open_intents()) == 1
+
+
+def test_eod_tick_reports_planned_and_expired_counts(tmp_path, monkeypatch):
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+    led = _CountingLedger(
+        open_intents=[
+            {"trade_date": "2026-05-19", "ticker": "005930"},
+            {"trade_date": "2026-05-19", "ticker": "000660"},
+        ]
+    )
+
+    def _plan(spec, **kw):
+        led.rows.append(
+            {"trade_date": "2026-05-20", "ticker": "035420",
+             "submit_status": "pending"}
+        )
+
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline", _plan
+    )
+    out = eod_tick(
+        settings=settings, ledger=led, data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=None, now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert out == "ran"
+    (outcome,) = seen
+    assert outcome.planned == 1  # 적재한 의도
+    assert outcome.expired == 2  # 청소한 묵은 의도
+    assert outcome.submitted == 0 and outcome.rejected == 0  # 발주 0건

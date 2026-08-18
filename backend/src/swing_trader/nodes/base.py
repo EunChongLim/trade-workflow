@@ -70,6 +70,18 @@ class ExecutionContext:
     # 막히지 않는다. 막히는 것은 ``False``, 즉 **로그인한 멤버**뿐이다.
     # API·WS 파이프라인 경로는 항상 True/False로 채운다.
     actor_is_owner: bool | None = None
+    # 발굴/발주 분리 (ADR 0005 개정 2026-08-18) — **주문을 지금 낼 것인가,
+    # 의도로 적을 것인가**.
+    #
+    # 무인 발굴 잡은 KST 15:40에 *확정 일봉*으로 판정해야 하고, 시장가 주문은
+    # 정규장(~15:30) 안에서만 낼 수 있다. 한 실행이 둘을 동시에 만족할 수
+    # 없으므로 판정과 발주를 두 잡으로 가른다: 발굴 잡은 ``True``로 돌아
+    # 원장에 ``pending`` 의도만 적고, 익일 개장 직후 발주 잡이 그 의도를
+    # 집행한다. 백테스트 기본값 ``entry_rule="next_day_open"``과 시점이
+    # 맞아떨어지는 것이 이 분리의 부수효과가 아니라 목적이다.
+    #
+    # 기본 ``False`` = 예전 동작(캔버스 수동 실행·HITL) 그대로.
+    defer_orders: bool = False
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""
