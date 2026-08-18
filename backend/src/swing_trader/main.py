@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -29,6 +30,9 @@ from .user_data import UserStoreRegistry
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
 # 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+
+# 무인 EOD 스케줄러의 배선 로그 — 틱마다 무엇을 했는지 남긴다(감사 P0 #7).
+_scheduler_logger = logging.getLogger("swing_trader.autotrade.tick")
 
 
 @asynccontextmanager
@@ -96,19 +100,38 @@ async def lifespan(app: FastAPI):
 
     from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
 
-    def _tick() -> None:
-        eod_tick(
-            settings=app.state.settings,
-            ledger=app.state.ledger,
-            data_source=app.state.data_source,
-            trade_client=app.state.trade_client,
-        )
+    def _tick(trigger: str) -> None:
+        # 반환값을 버리지 않는다 (감사 P0 #7) — 무인 실행이라 이 로그가
+        # "그날 무슨 일이 있었나"의 유일한 기록이다. eod_tick 자신이 예외를
+        # 잡아 표면화하지만, APScheduler가 조용히 삼키는 경로를 확실히
+        # 없애기 위해 여기서도 한 번 더 감싼다.
+        try:
+            result = eod_tick(
+                settings=app.state.settings,
+                ledger=app.state.ledger,
+                data_source=app.state.data_source,
+                trade_client=app.state.trade_client,
+                trigger=trigger,
+            )
+            _scheduler_logger.info(
+                "자동매매 EOD 틱(%s) 결과: %s", trigger, result
+            )
+        except Exception:
+            _scheduler_logger.exception("자동매매 EOD 틱(%s) 예외", trigger)
 
     scheduler = BackgroundScheduler()
     scheduler.add_job(
-        _tick, "cron", hour=EOD_HOUR, minute=EOD_MINUTE, timezone=KST
+        _tick,
+        "cron",
+        args=["cron"],
+        hour=EOD_HOUR,
+        minute=EOD_MINUTE,
+        timezone=KST,
     )
-    scheduler.add_job(_tick, "date")  # 기동 catch-up — 즉시 1회(비차단)
+    # 기동 catch-up — 즉시 1회(비차단). run_eod가 "EOD 시각 이후"인지 스스로
+    # 판정하므로(is_after_eod) 오전 재기동은 여기서 실행되지 않고 그날의
+    # 정규 15:40 실행이 담당한다 (감사 P0 #3).
+    scheduler.add_job(_tick, "date", args=["startup-catchup"])
     scheduler.start()
     app.state.scheduler = scheduler
     yield

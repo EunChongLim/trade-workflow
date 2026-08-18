@@ -23,6 +23,37 @@ _TELEGRAM_TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
 _SEND_TIMEOUT_SECONDS = 10.0
 
 
+def send_telegram_message(chat_id: str, text: str) -> bool:
+    """텔레그램 봇 1건 전송 — 성공 True / 실패·토큰미설정 False.
+
+    **절대 raise하지 않는다.** 이 노드의 fault-tolerance 규약(전송 실패는
+    경고 로깅 후 흐름 통과)을 함수로 뽑아, 파이프라인 밖(무인 EOD 실행
+    결과 알림)에서도 **같은 전송 경로를 재사용**하게 한다 — 알림 인프라를
+    새로 만들지 않는다. 토큰은 로그에 남기지 않는다.
+    """
+    token = os.environ.get(_TELEGRAM_TOKEN_ENV)
+    if not token:
+        _logger.warning(
+            "텔레그램 전송 생략 — %s 미설정 (chat_id=%s)",
+            _TELEGRAM_TOKEN_ENV,
+            chat_id,
+        )
+        return False
+    try:
+        resp = httpx.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": text},
+            timeout=_SEND_TIMEOUT_SECONDS,
+        )
+        resp.raise_for_status()
+    except Exception as e:  # noqa: BLE001 — 외부 API 장애가 호출자를 막지 않는다
+        _logger.warning(
+            "텔레그램 전송 실패: chat_id=%s err=%s", chat_id, e
+        )
+        return False
+    return True
+
+
 class TelegramNotifyParams(ParamsBase):
     chat_id: str = Field(
         min_length=1,
@@ -75,20 +106,9 @@ class TelegramNotifyOutputNode(OutputNode):
                 )
 
         message = _format_message(df, params.include_columns, params.top_n)
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
-        try:
-            resp = httpx.post(
-                url,
-                json={"chat_id": params.chat_id, "text": message},
-                timeout=_SEND_TIMEOUT_SECONDS,
-            )
-            resp.raise_for_status()
-        except Exception as e:  # noqa: BLE001 — 외부 API 장애는 결과를 버리지 않고 경고만
-            _logger.warning(
-                "텔레그램 전송 실패 (passthrough): chat_id=%s err=%s",
-                params.chat_id,
-                e,
-            )
+        # 전송 실패는 경고 로깅 후 passthrough — 외부 API 장애가 발굴 결과를
+        # 버리지 않게 한다 (send_telegram_message가 raise하지 않는다).
+        send_telegram_message(params.chat_id, message)
 
 
 def _format_message(

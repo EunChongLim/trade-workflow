@@ -8,10 +8,16 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# 무인 실행이라 원장 쓰기가 사후 재구성의 1차 근거다 — 발주 시도·결과와
+# 거래일 완주를 로그로도 남긴다(감사 P0 #7). **비밀은 남기지 않는다**:
+# 토큰·계좌번호는 이 계층에 애초에 오지 않고, 주문번호는 비밀이 아니다.
+_logger = logging.getLogger(__name__)
 
 # 이 원장이 소유한 테이블 — **거래 평면**이라 전역 `.cache/swing-trader.db`
 # 한 벌만이 진실이다 (이슈 15 D항). 같은 파일에 발굴 기록(persist.py)이
@@ -72,6 +78,32 @@ class PaperLedger:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+        log = _logger.warning if submit_status != "submitted" else _logger.info
+        log(
+            "주문 기록 — %s %s %s %d주 order_no=%s status=%s",
+            trade_date.isoformat(),
+            ticker,
+            side,
+            qty,
+            kis_order_no or "-",
+            submit_status,
+        )
+
+    def orders_for_day(self, trade_date: date) -> list[dict[str, Any]]:
+        """그날의 주문 의도 전부 — 무인 EOD 실행 결과 요약(제출/거부 건수)의
+        출처. 원장이 이미 진실을 갖고 있어 별도 카운터를 만들지 않는다."""
+        cols = (
+            "trade_date, ticker, side, ordered_qty, "
+            "kis_order_no, submit_status, recorded_at"
+        )
+        with sqlite3.connect(self._db_path) as conn:
+            rows = conn.execute(
+                f"SELECT {cols} FROM paper_order_intent "
+                "WHERE trade_date = ? ORDER BY rowid",
+                (trade_date.isoformat(),),
+            ).fetchall()
+        keys = cols.replace(" ", "").split(",")
+        return [dict(zip(keys, r)) for r in rows]
 
     def is_trade_day_processed(self, trade_date: date) -> bool:
         with sqlite3.connect(self._db_path) as conn:
@@ -118,3 +150,4 @@ class PaperLedger:
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
+        _logger.info("거래일 처리 완료 마킹 — %s", trade_date.isoformat())

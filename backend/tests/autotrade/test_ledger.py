@@ -104,3 +104,18 @@ def test_last_processed_trade_day_none_then_latest(tmp_path):
     led.mark_trade_day_processed(date(2026, 5, 20))
     led.mark_trade_day_processed(date(2026, 5, 19))
     assert led.last_processed_trade_day() == date(2026, 5, 20)
+
+
+def test_orders_for_day_returns_that_days_intents_in_order(tmp_path):
+    # 무인 EOD 결과 요약(제출/거부 건수)의 출처 — 별도 카운터를 만들지
+    # 않고 원장이 이미 가진 진실을 그날치만 잘라 준다.
+    led = PaperLedger(tmp_path / "swing-trader.db")
+    assert led.orders_for_day(date(2026, 5, 20)) == []
+    led.record_order(date(2026, 5, 19), "000660", "sell", 2, "B", "rejected")
+    led.record_order(date(2026, 5, 20), "005930", "buy", 1, "A", "submitted")
+    led.record_order(date(2026, 5, 20), "035420", "buy", 3, "", "rejected")
+
+    rows = led.orders_for_day(date(2026, 5, 20))
+    assert [r["ticker"] for r in rows] == ["005930", "035420"]  # 기록 순
+    assert [r["submit_status"] for r in rows] == ["submitted", "rejected"]
+    assert rows[0]["ordered_qty"] == 1 and rows[1]["kis_order_no"] == ""

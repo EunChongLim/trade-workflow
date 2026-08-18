@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pandas as pd
 import pytest
 
@@ -153,3 +155,49 @@ def test_registered_in_library():
     from swing_trader.nodes.library import ALL_LIBRARY_NODES
 
     assert TelegramNotifyOutputNode in ALL_LIBRARY_NODES
+
+
+def test_send_telegram_message_returns_false_without_token(monkeypatch, caplog):
+    # 파이프라인 밖(무인 EOD 알림) 재사용 표면 — 토큰 미설정은 조용히
+    # 건너뛰되 **로그에는 남긴다**. 절대 raise하지 않는다.
+    from swing_trader.nodes.library.notify import send_telegram_message
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    with caplog.at_level(logging.WARNING):
+        assert send_telegram_message("chat-1", "hello") is False
+    assert "TELEGRAM_BOT_TOKEN" in caplog.text
+    assert "chat-1" in caplog.text
+
+
+def test_send_telegram_message_posts_and_returns_true(monkeypatch):
+    from swing_trader.nodes.library import notify as mod
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok-1")
+    seen: dict = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, json, timeout):
+        seen.update(url=url, json=json)
+        return _Resp()
+
+    monkeypatch.setattr(mod.httpx, "post", fake_post)
+    assert mod.send_telegram_message("chat-1", "hello") is True
+    assert seen["json"] == {"chat_id": "chat-1", "text": "hello"}
+    assert seen["url"].endswith("/bottok-1/sendMessage")
+
+
+def test_send_telegram_message_swallows_transport_error(monkeypatch, caplog):
+    from swing_trader.nodes.library import notify as mod
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok-1")
+
+    def boom(*a, **k):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(mod.httpx, "post", boom)
+    with caplog.at_level(logging.WARNING):
+        assert mod.send_telegram_message("chat-1", "hello") is False
+    assert "network down" in caplog.text

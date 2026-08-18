@@ -6,7 +6,7 @@ run_pipeline. APScheduler·실시간 비의존 (ADR 0005 개정 2026-05-20 S4).
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from swing_trader.autotrade.scheduler import AutotradeStore, eod_tick, run_eod
 from swing_trader.settings import SettingsStore
@@ -215,3 +215,212 @@ def test_eod_tick_composes_run_eod(tmp_path):
         now=datetime(2026, 5, 20, 15, 40),
     )
     assert out == "no_active_spec"  # 빈 store → run_eod 무활성 경로 도달
+
+
+# ─── 기동 catch-up 시각 가드 (감사 P0 #3) ────────────────────────────
+
+
+def test_run_eod_skips_before_eod_time(tmp_path):
+    # 오전 재기동 = 미완성 일봉으로 그날을 확정해 버리는 경로. EOD 시각
+    # 전이면 아무것도 하지 않는다 — 정규 15:40 실행이 그대로 담당한다.
+    st = _store(tmp_path)
+    st.set_active_spec({"nodes": [], "edges": []})
+    calls: list = []
+    out = run_eod(
+        now=datetime(2026, 5, 20, 10, 0),
+        store=st,
+        ledger=_FakeLedger(),
+        data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=object(),
+        run_pipeline=lambda *a, **k: calls.append(1),
+    )
+    assert out == "before_eod"
+    assert calls == []
+
+
+def test_before_eod_guard_precedes_business_day_lookup(tmp_path):
+    # 영업일 조회보다 **앞**이어야 한다 — 오전 조회가 "오늘 없음"을 캐시에
+    # 굳혀 그날 EOD를 통째로 없애는 경로(감사 3-3)를 아예 만들지 않는다.
+    st = _store(tmp_path)
+    st.set_active_spec({"nodes": [], "edges": []})
+
+    class _CountingCal(_Cal):
+        def __init__(self, bdays):
+            super().__init__(bdays)
+            self.calls = 0
+
+        def get_business_days(self, s, e):
+            self.calls += 1
+            return super().get_business_days(s, e)
+
+    cal = _CountingCal([date(2026, 5, 20)])
+    run_eod(
+        now=datetime(2026, 5, 20, 9, 30), store=st, ledger=_FakeLedger(),
+        data_source=cal, trade_client=object(),
+        run_pipeline=lambda *a, **k: None,
+    )
+    assert cal.calls == 0  # 달력을 아예 묻지 않았다
+
+
+def test_run_eod_runs_at_exact_eod_minute_and_after(tmp_path):
+    # 경계: 15:40 정각(cron 발화) 통과, 15:39는 차단, 16:00(마감 후 재기동)
+    # 은 catch-up으로 통과.
+    for hh, mm, expected in [(15, 39, "before_eod"), (15, 40, "ran"),
+                             (16, 0, "ran")]:
+        st = _store(tmp_path / f"{hh}{mm}")
+        st.set_active_spec({"nodes": [], "edges": []})
+        out = run_eod(
+            now=datetime(2026, 5, 20, hh, mm), store=st,
+            ledger=_FakeLedger(), data_source=_Cal([date(2026, 5, 20)]),
+            trade_client=object(), run_pipeline=lambda *a, **k: None,
+        )
+        assert out == expected, (hh, mm)
+
+
+def test_run_eod_time_guard_uses_kst_for_aware_now(tmp_path):
+    # UTC 06:50 = KST 15:50 → 통과. tz-aware 입력도 KST 벽시계로 판정.
+    st = _store(tmp_path)
+    st.set_active_spec({"nodes": [], "edges": []})
+    out = run_eod(
+        now=datetime(2026, 5, 20, 6, 50, tzinfo=timezone.utc), store=st,
+        ledger=_FakeLedger(), data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=object(), run_pipeline=lambda *a, **k: None,
+    )
+    assert out == "ran"
+
+
+# ─── eod_tick 결과 표면화 (감사 P0 #6·#7) ───────────────────────────
+
+
+class _CountingLedger(_FakeLedger):
+    """orders_for_day를 갖춘 원장 스텁 — 실행 후 집계 출처."""
+
+    def __init__(self, rows=(), **kw):
+        super().__init__(**kw)
+        self.rows = list(rows)
+
+    def orders_for_day(self, d):
+        return [r for r in self.rows if r["trade_date"] == d.isoformat()]
+
+
+def _capture_notify(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.notify_eod",
+        lambda settings, outcome: seen.append(outcome) or True,
+    )
+    return seen
+
+
+def test_eod_tick_reports_order_counts_from_ledger(tmp_path, monkeypatch):
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+    led = _CountingLedger()
+
+    def fake_pipeline(*a, **k):
+        # 실행 중 원장에 주문 의도가 쌓이는 것을 흉내낸다.
+        led.rows.extend(
+            [
+                {"trade_date": "2026-05-20", "submit_status": "submitted"},
+                {"trade_date": "2026-05-20", "submit_status": "rejected"},
+            ]
+        )
+
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline", fake_pipeline
+    )
+    out = eod_tick(
+        settings=settings, ledger=led, data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=None, now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert out == "ran"
+    assert len(seen) == 1
+    o = seen[0]
+    assert o.result == "ran" and o.submitted == 1 and o.rejected == 1
+    assert o.trade_day == date(2026, 5, 20)
+
+
+def test_eod_tick_counts_only_this_run(tmp_path, monkeypatch):
+    # 같은 날 캔버스 수동 실행이 남긴 기존 행은 이번 실행 집계에서 빠진다.
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+    led = _CountingLedger(
+        rows=[{"trade_date": "2026-05-20", "submit_status": "submitted"}]
+    )
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline",
+        lambda *a, **k: led.rows.append(
+            {"trade_date": "2026-05-20", "submit_status": "rejected"}
+        ),
+    )
+    eod_tick(
+        settings=settings, ledger=led, data_source=_Cal([date(2026, 5, 20)]),
+        trade_client=None, now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert seen[0].submitted == 0 and seen[0].rejected == 1
+
+
+def test_eod_tick_surfaces_blocked_orders(tmp_path, monkeypatch):
+    # 장 시간 밖 발주는 가드가 로컬에서 막고, 그 사실이 결과 요약에 실린다.
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+
+    def fake_pipeline(spec, *, reference_time, data_source, trade_client,
+                      ledger):
+        try:
+            trade_client.order_cash_buy("005930", 3)
+        except Exception:
+            pass  # trade 노드와 동일 — 거부는 원장에 남기고 계속 간다
+
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline", fake_pipeline
+    )
+    out = eod_tick(
+        settings=settings, ledger=_CountingLedger(),
+        data_source=_Cal([date(2026, 5, 20)]), trade_client=object(),
+        now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert out == "ran"
+    assert seen[0].blocked == ("매수 005930 3주",)
+
+
+def test_eod_tick_surfaces_stop_reason(tmp_path, monkeypatch):
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+
+    def boom(*a, **k):
+        raise RuntimeError("KIS persistently down")
+
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline", boom
+    )
+    out = eod_tick(
+        settings=settings, ledger=_CountingLedger(),
+        data_source=_Cal([date(2026, 5, 20)]), trade_client=None,
+        now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert out == "stopped_on_error"
+    assert "KIS persistently down" in seen[0].error
+
+
+def test_eod_tick_surfaces_eligibility_stage_failure(tmp_path, monkeypatch):
+    # 감사 2-4: 영업일 조회가 죽으면 예외가 run_eod를 뚫고 나가 APScheduler가
+    # 조용히 삼켰다. 이제 tick이 잡아 결과로 표면화한다.
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+
+    class _DeadCal:
+        def get_business_days(self, s, e):
+            raise RuntimeError("KIS calendar down")
+
+    out = eod_tick(
+        settings=settings, ledger=_CountingLedger(), data_source=_DeadCal(),
+        trade_client=None, now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert out == "tick_failed"
+    assert "KIS calendar down" in seen[0].error
