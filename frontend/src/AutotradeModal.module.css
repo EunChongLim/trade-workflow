@@ -100,10 +100,63 @@
   color: var(--text-muted);
 }
 
+/* 조회가 닿지 않는 상태 — "대기"(회색)와 같은 색이면 감사가 최고 심각도로
+   꼽은 함정("장애를 비활성으로 표시")이 색으로 되살아난다. */
+.badgeUnreachable {
+  background: var(--warning-tint);
+  color: var(--warning-fg-brown);
+}
+
 .muted {
   font-size: 12px;
   color: var(--text-muted);
   line-height: 1.5;
+}
+
+/* 섹션 제목 + 그 섹션만의 조작(KIS 명시 조회) */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inlineButton {
+  flex-shrink: 0;
+  background: var(--bg-hover);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+.inlineButton:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+/* **"조회 실패"는 "데이터 없음"이 아니다** (감사 마찰 #2).
+   `.empty`(점선·흐린 글씨 = 정상 무거래)와 눈으로 갈리도록 붉은 실선을 준다. */
+.failure {
+  margin: 6px 0 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger-fg);
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border-strong);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.failureDetail {
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  word-break: break-all;
 }
 
 /* 활성화 전 고지 — "무인 경로가 실제로 실행하는 것"을 숨기지 않는 자리.

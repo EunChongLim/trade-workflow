@@ -16,8 +16,13 @@
  *  KIS를 부르지 않는다: `/autotrade/status`는 SettingsStore 2키 + 로컬 원장의
  *  마지막 처리 거래일만 읽는다. 모달이 열자마자 KIS 잔고를 쏘던 것(감사 F1)과
  *  달리 폴링해도 레이트 리밋에 닿지 않는다.
+ *
+ *  **활성화 확인 문구도 여기 산다**(마찰 #4): "무엇이 일어나는가"의 핵심이
+ *  *다음 무인 실행이 언제인가*라서, 그 계산을 소유한 이 파일이 문구도 만든다.
+ *  두 벌이 되면 배지는 "8월 19일 15:40"인데 확인창은 다른 시각을 말하게 된다.
  */
 
+import { accountLabel } from "./live-order";
 import type { AutotradeStatus } from "./types";
 
 /** 백엔드 `autotrade/scheduler.py`의 `EOD_HOUR`/`EOD_MINUTE` 미러.
@@ -170,4 +175,51 @@ export function deriveAutotradeBadge(args: {
       "캔버스를 활성화하면 매 영업일 EOD에 무인 실행됩니다.\n" +
       `마지막 처리 거래일: ${lastDay}`,
   };
+}
+
+/** 자동매매를 켜기 직전에 읽는 사실들 — 확인 대화상자 하나로 모은다. */
+export interface ActivationConfirmArgs {
+  /** 활성화될 스펙의 노드 수. */
+  nodeCount: number;
+  /** 그 스펙의 Trade 노드 실행 모드들 — 어느 계좌로 나가는지의 근거. */
+  tradeModes: string[];
+  /** 이미 활성 스펙이 있나 — **모르면 `null`**(조회 실패). */
+  replacing: boolean | null;
+  now: Date;
+}
+
+/** 활성화 확인 문구 — 마찰 #4.
+ *
+ *  감사가 실측한 위계 역전: 화면 배치만 바꾸는 노드 자동 정렬에는 확인이 있고,
+ *  **계좌에 주문을 내는 무인 데몬을 켜는 데는** 없었다. 실행 버튼 쪽
+ *  (`live-order.ts`의 `orderPlacingRunConfirm`)과 같은 패턴으로 적는다:
+ *  아는 것(계좌·스펙·다음 실행 시각·덮어쓰기 여부)만 적고, 모르는 것은
+ *  **모른다고 적는다**.
+ *
+ *  중지에는 확인이 없다 — 안전한 방향에는 마찰을 두지 않는다. */
+export function activationConfirmText(a: ActivationConfirmArgs): string {
+  const accounts = Array.from(new Set(a.tradeModes.map(accountLabel)));
+  const account =
+    accounts.length > 0
+      ? accounts.join(" · ")
+      : "Trade 노드 없음 — 백엔드가 거부합니다";
+  const replaceLine =
+    a.replacing === null
+      ? "기존 활성 스펙: 조회에 실패해 알 수 없음 — 있었다면 이 스펙이 덮어씁니다 (되돌리기 없음)."
+      : a.replacing
+        ? "기존 활성 스펙이 이 스펙으로 교체됩니다 (되돌리기 없음)."
+        : "현재 활성 스펙은 없습니다.";
+  return (
+    "⚠ 자동매매 활성화 — 이후 사람 확인 없이 주문이 나갑니다.\n\n" +
+    `대상 계좌: ${account}\n` +
+    `활성화할 스펙: 노드 ${a.nodeCount}개 · Trade 모드 ${
+      a.tradeModes.length > 0 ? a.tradeModes.join(", ") : "없음"
+    }\n` +
+    `${replaceLine}\n` +
+    `다음 무인 실행: ${formatEodRun(
+      nextEodRun(a.now),
+    )} (가장 이른 후보 · 공휴일이면 다음 영업일)\n\n` +
+    "이후 매 영업일 EOD마다 이 스펙이 무인 실행됩니다.\n\n" +
+    "활성화할까요?"
+  );
 }

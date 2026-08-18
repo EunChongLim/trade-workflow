@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   EOD_HOUR,
   EOD_MINUTE,
+  activationConfirmText,
   deriveAutotradeBadge,
   formatEodRun,
   nextEodRun,
@@ -154,5 +155,55 @@ describe("deriveAutotradeBadge", () => {
     });
     expect(b.tone).toBe("idle");
     expect(b.hint).toBeNull();
+  });
+});
+
+describe("activationConfirmText", () => {
+  const now = kst(2026, 8, 19, 9, 0);
+
+  it("어느 계좌·어떤 스펙·다음 실행 시각을 적는다 (감사 마찰 #4)", () => {
+    const t = activationConfirmText({
+      nodeCount: 7,
+      tradeModes: ["실테스트"],
+      replacing: false,
+      now,
+    });
+    expect(t).toContain("KIS 모의계좌");
+    expect(t).toContain("노드 7개");
+    expect(t).toContain("8월 19일(수) 15:40");
+    expect(t).toContain("현재 활성 스펙은 없습니다");
+  });
+
+  it("덮어쓰기는 되돌릴 수 없다고 적는다", () => {
+    expect(
+      activationConfirmText({
+        nodeCount: 3,
+        tradeModes: ["실테스트"],
+        replacing: true,
+        now,
+      }),
+    ).toContain("교체됩니다 (되돌리기 없음)");
+  });
+
+  it("기존 스펙을 모르면 모른다고 적는다 — 조회 실패를 '없음'으로 찍지 않는다", () => {
+    const t = activationConfirmText({
+      nodeCount: 3,
+      tradeModes: ["실테스트"],
+      replacing: null,
+      now,
+    });
+    expect(t).toContain("알 수 없음");
+    expect(t).not.toContain("현재 활성 스펙은 없습니다");
+  });
+
+  it("실운영은 실계좌라고 적는다 — 계좌 이름은 live-order.ts 한 곳에서 온다", () => {
+    expect(
+      activationConfirmText({
+        nodeCount: 3,
+        tradeModes: ["실운영"],
+        replacing: false,
+        now,
+      }),
+    ).toContain("실계좌");
   });
 });

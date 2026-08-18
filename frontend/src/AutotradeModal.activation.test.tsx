@@ -8,7 +8,7 @@
 
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AutotradeModal } from "./AutotradeModal";
 import type { PipelineSpec } from "./types";
@@ -52,6 +52,13 @@ function renderModal(spec: PipelineSpec) {
 
 beforeEach(() => {
   putActiveSpec.mockClear();
+  // 활성화는 확인 대화상자를 탄다 (감사 마찰 #4). 여기서 재는 것은 조기
+  // 차단이므로 확인은 통과시킨다 — 확인 자체는 resilience 테스트가 잰다.
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("AutotradeModal — 활성화 전 고지", () => {
