@@ -10,7 +10,7 @@ import {
   type FieldShape,
 } from "./schema-utils";
 import type { JsonSchemaProperty, NodeMeta } from "./types";
-import { bypassBlockedReason, isEmptyParamValue } from "./validate";
+import { bypassBlockedReason, isEmptyParamValue, ownerOnlyModeReason } from "./validate";
 
 export interface ParameterPanelProps {
   library: NodeMeta[];
@@ -24,6 +24,13 @@ export interface ParameterPanelProps {
   /** ``claude/*`` 워크스페이스 로드 시 true — 삭제 버튼 숨김 + 모든 입력 disabled
    *  (ADR 0007 결정 4번, .scratch/claude-canvas-sync/issues/02 그릴 3). */
   readOnly?: boolean;
+  /** 현재 사용자가 소유자인가 (이슈 15 E항).
+   *
+   *  거래 평면 선택지(`Trade.mode` = 실테스트·실운영)를 **숨기지 않고 비활성**
+   *  하는 데 쓴다. 숨기면 소유자가 만든 실테스트 스펙을 멤버가 열었을 때
+   *  "왜 이 노드가 안 도나"를 알 길이 없어진다 — 존재는 보이고 사유가 붙는다.
+   *  `validatePipelineForRun`과 기본값 규약이 같다(미지정=소유자, fail-open). */
+  isOwner?: boolean;
 }
 
 export function ParameterPanel({
@@ -34,6 +41,7 @@ export function ParameterPanel({
   onDeleteNode,
   onToggleBypass,
   readOnly = false,
+  isOwner = true,
 }: ParameterPanelProps) {
   if (!selectedNodeId || !selectedData) {
     return <p className={styles.empty}>노드를 선택하세요</p>;
@@ -51,6 +59,12 @@ export function ParameterPanel({
   // 금지 카테고리(source/combine/meta)는 토글 자체를 잠근다 — 백엔드도 422로
   // 거부하므로, 만들 수 없는 상태를 UI에서 먼저 못 만들게 한다.
   const bypassBlocked = bypassBlockedReason(selectedData.category);
+  // 선택지 하나가 막히는 사유 — 지금은 Trade의 실행 모드뿐이다. 스키마의
+  // enum 값을 그대로 받아 판정하므로 백엔드가 모드를 늘려도 따라온다.
+  const blockedOption = (fieldKey: string, option: string): string | null =>
+    selectedData.type === "trade" && fieldKey === "mode"
+      ? ownerOnlyModeReason(option, isOwner)
+      : null;
 
   return (
     <div className={styles.panel}>
@@ -124,6 +138,7 @@ export function ParameterPanel({
                   required={requiredKeys.includes(key)}
                   value={selectedData.params[key]}
                   onChange={(v) => onParamChange(selectedNodeId, key, v)}
+                  blockedOption={blockedOption}
                 />
               );
               const view = groupParamEntries(propEntries);
@@ -211,15 +226,24 @@ function ParamField({
   required = false,
   value,
   onChange,
+  blockedOption,
 }: {
   fieldKey: string;
   prop: JsonSchemaProperty;
   required?: boolean;
   value: unknown;
   onChange: (v: unknown) => void;
+  /** 이 필드의 선택지 하나가 막히는 사유 — 없으면 null (이슈 15 E항). */
+  blockedOption?: (fieldKey: string, option: string) => string | null;
 }) {
   const label = prop.title ?? fieldKey;
   const shape = classifyField(prop);
+  // 막힌 선택지가 **지금 선택돼 있으면** 사유를 필드 아래에 띄운다. 비활성
+  // <option>은 title이 브라우저마다 안 뜨므로, 보이는 자리에 한 줄로 남긴다.
+  const blockedReason =
+    blockedOption && (shape.enumValues ?? []).length > 0
+      ? blockedOption(fieldKey, String(value ?? ""))
+      : null;
   // 실행 시점 검증(validatePipelineForRun)과 같은 기준 — 입력 시점 경고만.
   const missingRequired = required && isEmptyParamValue(value);
 
@@ -238,7 +262,15 @@ function ParamField({
           <span className={styles.description}> · {prop.description}</span>
         )}
       </span>
-      <FieldInput shape={shape} value={value} onChange={onChange} />
+      <FieldInput
+        shape={shape}
+        value={value}
+        onChange={onChange}
+        blockedOption={
+          blockedOption ? (option) => blockedOption(fieldKey, option) : undefined
+        }
+      />
+      {blockedReason && <span className={styles.blockedNote}>{blockedReason}</span>}
     </label>
   );
 }
@@ -247,10 +279,12 @@ function FieldInput({
   shape,
   value,
   onChange,
+  blockedOption,
 }: {
   shape: FieldShape;
   value: unknown;
   onChange: (v: unknown) => void;
+  blockedOption?: (option: string) => string | null;
 }) {
   switch (shape.kind) {
     case "boolean":
@@ -289,11 +323,15 @@ function FieldInput({
               선택…
             </option>
           )}
-          {(shape.enumValues ?? []).map((opt) => (
-            <option key={String(opt)} value={String(opt)}>
-              {String(opt)}
-            </option>
-          ))}
+          {(shape.enumValues ?? []).map((opt) => {
+            const blocked = blockedOption?.(String(opt)) ?? null;
+            return (
+              <option key={String(opt)} value={String(opt)} disabled={blocked !== null}>
+                {String(opt)}
+                {blocked !== null ? " — 소유자 전용" : ""}
+              </option>
+            );
+          })}
         </select>
       );
 

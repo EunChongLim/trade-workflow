@@ -76,6 +76,16 @@ OWNER_ONLY_PREFIXES: tuple[tuple[str, str], ...] = (
     ("PATCH", "/auth/users/"),
 )
 
+# **메서드 무관** 소유자 전용 서브트리 — 거래 평면 전체 (이슈 15 A항, PRD "거래
+# 평면 = 소유자 전용"). 위의 (메서드, 경로) 목록과 달리 메서드를 적지 않는 이유가
+# 곧 이 상수의 존재 이유다: ``/autotrade/*``에 라우트가 하나 늘거나 기존 라우트에
+# 메서드가 붙어도 **자동으로** 잠겨야 한다. 손으로 세는 목록은 다음에 뚫린다.
+#
+# 게이트는 이 이슈의 **바깥쪽 겹**일 뿐이다. 안쪽 겹은 라우터 레벨
+# ``dependencies=[Depends(require_owner)]``(api/autotrade.py) — 경로 접두사가
+# 바뀌면 여기 규칙은 빗나가지만 그쪽은 따라온다.
+OWNER_ONLY_PATH_PREFIXES: tuple[str, ...] = ("/autotrade",)
+
 # 상태를 바꾸는 HTTP 메서드 — CSRF 검사 대상.
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -236,9 +246,17 @@ class AuthGateMiddleware:
     def _is_owner_only(method: str, path: str) -> bool:
         if (method, path) in OWNER_ONLY_ROUTES:
             return True
-        return any(
+        if any(
             method == m and path.startswith(prefix)
             for m, prefix in OWNER_ONLY_PREFIXES
+        ):
+            return True
+        # 서브트리 전체 — ``/autotrade`` 자기 자신과 그 아래만. ``startswith``를
+        # 그냥 쓰면 ``/autotrade-public`` 같은 **다른** 경로까지 삼킨다(반대로
+        # 과잉 차단). 경계를 ``/``로 못 박는다.
+        return any(
+            path == prefix or path.startswith(prefix + "/")
+            for prefix in OWNER_ONLY_PATH_PREFIXES
         )
 
     # ── 거부 응답 ──

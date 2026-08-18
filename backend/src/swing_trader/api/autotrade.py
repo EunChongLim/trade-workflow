@@ -10,10 +10,19 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..autotrade.scheduler import AutotradeStore
-from ..dependencies import get_ledger, get_settings, get_trade_client
+from ..dependencies import get_ledger, get_settings, get_trade_client, require_owner
 from ..nodes import PipelineSpec
 from ..settings import SettingsStore
 
+# 자동매매는 **거래 평면**이다 — 소유자의 KIS 모의계좌에 무인으로 주문을 내는
+# 스펙을 갈아 끼우고 데몬을 멈추는 자리 (PRD "거래 평면 = 소유자 전용",
+# 이슈 15 A항). 두 겹으로 막는다:
+#   1. `accounts/gate.py`의 `OWNER_ONLY_PATH_PREFIXES` — 경로 기반 바깥 겹
+#   2. 여기 라우터 레벨 `require_owner` — **경로가 바뀌어도 따라오는** 진짜 판정
+# 라우터를 하나 더 두는 이유가 그 이중성이다. 새 자동매매 라우트는
+# `owner_router`에 달기만 하면 자동으로 잠긴다 (`router`에 달면 뚫린다 —
+# tests/api/test_trading_plane_owner_only.py가 전수로 막는다).
+owner_router = APIRouter(dependencies=[Depends(require_owner)])
 router = APIRouter()
 
 
@@ -44,14 +53,14 @@ def _reject_bypassed_nodes(spec: PipelineSpec) -> None:
         )
 
 
-@router.get("/autotrade/active-spec")
+@owner_router.get("/autotrade/active-spec")
 def get_active_spec(
     settings: SettingsStore = Depends(get_settings),
 ) -> dict | None:
     return AutotradeStore(settings).get_active_spec()
 
 
-@router.get("/autotrade/recent-orders")
+@owner_router.get("/autotrade/recent-orders")
 def get_recent_orders(
     limit: int = 20,
     ledger=Depends(get_ledger),
@@ -59,7 +68,7 @@ def get_recent_orders(
     return {"items": ledger.recent_orders(limit)}
 
 
-@router.get("/autotrade/recent-fills")
+@owner_router.get("/autotrade/recent-fills")
 def get_recent_fills(
     limit: int = 20,
     trade_client=Depends(get_trade_client),
@@ -69,7 +78,7 @@ def get_recent_fills(
     return {"kis_connected": True, "items": trade_client.recent_fills(limit)}
 
 
-@router.get("/autotrade/paper-balance")
+@owner_router.get("/autotrade/paper-balance")
 def get_paper_balance(
     trade_client=Depends(get_trade_client),
 ) -> dict:
@@ -78,7 +87,7 @@ def get_paper_balance(
     return {"kis_connected": True, "items": trade_client.inquire_balance()}
 
 
-@router.get("/autotrade/status")
+@owner_router.get("/autotrade/status")
 def get_status(
     settings: SettingsStore = Depends(get_settings),
     ledger=Depends(get_ledger),
@@ -86,7 +95,7 @@ def get_status(
     return AutotradeStore(settings).status(ledger)
 
 
-@router.delete("/autotrade/active-spec")
+@owner_router.delete("/autotrade/active-spec")
 def delete_active_spec(
     settings: SettingsStore = Depends(get_settings),
     ledger=Depends(get_ledger),
@@ -96,7 +105,7 @@ def delete_active_spec(
     return store.status(ledger)
 
 
-@router.put("/autotrade/active-spec")
+@owner_router.put("/autotrade/active-spec")
 def put_active_spec(
     spec: PipelineSpec,
     settings: SettingsStore = Depends(get_settings),
@@ -114,3 +123,6 @@ def put_active_spec(
     store = AutotradeStore(settings)
     store.set_active_spec(spec.model_dump(mode="json"))
     return store.status(ledger)
+
+
+router.include_router(owner_router)

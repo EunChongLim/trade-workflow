@@ -50,6 +50,37 @@ export function isBypassAllowed(category: NodeCategory): boolean {
   return bypassBlockedReason(category) === null;
 }
 
+/** 주문을 내는 Trade 실행 모드 — 백엔드 `ORDER_PLACING_TRADE_MODES`
+ *  (nodes/pipeline.py)의 미러. `백테스트`는 순수 시뮬레이션이라 여기 없다:
+ *  분석 평면이고 **누구에게나 열려 있어야** 한다. */
+export const ORDER_PLACING_TRADE_MODES = ["실테스트", "실운영"] as const;
+
+/** Trade `mode` 하나에 대한 소유자 전용 사유 — 아니면 null.
+ *
+ *  파라미터 패널의 선택지 비활성 사유와 실행 전 검증이 이 한 함수를 공유한다
+ *  (bypassBlockedReason과 같은 패턴 — 이중 정의 금지). 백엔드
+ *  `format_owner_only_violations`와 사유가 같아야 사용자가 두 번 놀라지 않는다. */
+export function ownerOnlyModeReason(mode: string, isOwner: boolean): string | null {
+  if (isOwner) return null;
+  if (!(ORDER_PLACING_TRADE_MODES as readonly string[]).includes(mode)) return null;
+  return (
+    `${mode}는 소유자 계정만 실행할 수 있습니다 — 증권 계좌는 소유자의 것 ` +
+    "한 벌뿐입니다. mode를 백테스트로 바꾸면 그대로 실행됩니다."
+  );
+}
+
+/** 노드 하나가 거래 평면이라 막히는지 — `mode` 기본값(백테스트)까지 백엔드와 일치. */
+export function ownerOnlyNodeReason(
+  nodeType: string,
+  params: Record<string, unknown>,
+  isOwner: boolean,
+): string | null {
+  if (nodeType !== "trade") return null;
+  const raw = params["mode"];
+  const mode = raw === undefined || raw === null || raw === "" ? "백테스트" : String(raw);
+  return ownerOnlyModeReason(mode, isOwner);
+}
+
 /** 필수 파라미터 "비어 있음" 판정 — validatePipelineForRun과 ParameterPanel
  *  필수 표식이 공유하는 단일 기준. 0/false/빈 배열은 유효한 값. */
 export function isEmptyParamValue(v: unknown): boolean {
@@ -103,6 +134,13 @@ export function validatePipelineForRun(
   nodes: Node[],
   edges: Edge[],
   library: NodeMeta[],
+  /** 현재 사용자가 소유자인가 (이슈 15 C항).
+   *
+   *  기본값이 `true`인 것은 **의도된 fail-open**이다. 이 함수는 조기 안내이고
+   *  최종 방어선은 백엔드(`/pipeline/run` 403 · `/ws/pipeline/run` fatal ·
+   *  TradeNode 자신)다. 여기서 기본을 `false`로 두면 이 인자를 잊은 호출
+   *  하나가 **소유자의 실테스트를 막는** 반대 방향 사고를 낸다. */
+  { isOwner = true }: { isOwner?: boolean } = {},
 ): ValidationIssue[] {
   const libByType = new Map(library.map((m) => [m.type, m]));
   const incomingCount = new Map<string, number>();
@@ -130,6 +168,14 @@ export function validatePipelineForRun(
         });
         continue;
       }
+    }
+
+    // 거래 평면 — 백엔드가 실행 전에 403으로 끊는 자리다. 여기서 먼저
+    // 빨간 노드로 만들어 "실행 눌렀는데 거절"보다 한 박자 빠르게 알린다.
+    const ownerOnly = ownerOnlyNodeReason(data.type, data.params, isOwner);
+    if (ownerOnly) {
+      issues.push({ nodeId: node.id, reason: ownerOnly });
+      continue;
     }
 
     const inDeg = incomingCount.get(node.id) ?? 0;

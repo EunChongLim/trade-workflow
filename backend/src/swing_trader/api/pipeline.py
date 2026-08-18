@@ -14,6 +14,8 @@ from pydantic import ValidationError
 
 from ..data_sources import DataSource
 from ..dependencies import (
+    current_user_of,
+    get_current_user,
     get_data_source,
     get_disclosure_source,
     get_issue_judge,
@@ -29,6 +31,8 @@ from ..nodes import (
     PipelineSpec,
     forbidden_bypass_nodes,
     format_bypass_violations,
+    format_owner_only_violations,
+    owner_only_trade_nodes,
 )
 from ..nodes.errors import (
     NodeContractError,
@@ -67,6 +71,24 @@ def reject_forbidden_bypass(spec: PipelineSpec) -> None:
         )
 
 
+def owner_only_violation_message(spec: PipelineSpec, *, is_owner: bool) -> str | None:
+    """거래 평면 노드가 섞인 스펙을 **비소유자가** 실행하려 할 때의 사유 (이슈 15 C항).
+
+    소유자면 언제나 ``None`` — ``실운영``의 전원 차단(ADR 0006)은 여기가 아니라
+    노드 안이 판정한다. 두 가드를 겹치면 소유자에게 "소유자 전용입니다"라는
+    엉뚱한 사유가 나가기 때문이다.
+
+    REST와 WS가 **같은 함수**를 부른다. 실행 경로가 둘인데 판정이 하나여야
+    한다는 것이 이 이슈의 핵심이라, 여기서 갈라지면 한쪽만 막힌 채로 남는다.
+    """
+    if is_owner:
+        return None
+    violations = owner_only_trade_nodes(spec)
+    if not violations:
+        return None
+    return format_owner_only_violations(violations)
+
+
 def _dump_event(event: dict[str, Any]) -> str:
     # starlette ``send_json``과 동일 파라미터 + date-safe 기본 인코더
     return json.dumps(
@@ -84,12 +106,18 @@ def run_pipeline(
     disclosure_source=Depends(get_disclosure_source),
     issue_judge=Depends(get_issue_judge),
     stores=Depends(get_user_stores),
+    user=Depends(get_current_user),
 ) -> PipelineResult:
     # workspace(캔버스 키)는 검증 없이 그대로 기록 — None=외부 호출의 정직한
     # 표현 (스펙 §1). 형식 검증은 채팅 도구 경로의 몫.
     # `?workspace=`(빈 문자열)가 제3의 유령 값으로 기록되지 않도록 — WS 경로의 or None과 대칭.
     workspace = workspace or None
     reject_forbidden_bypass(spec)
+    is_owner = user.role == "owner"
+    # 실행 **전에** 거부한다 — 데이터 소스 호출도, 실행 이력 기록도 없이.
+    denied = owner_only_violation_message(spec, is_owner=is_owner)
+    if denied is not None:
+        raise HTTPException(status_code=403, detail=denied)
     context = ExecutionContext(
         data_source=data_source,
         reference_time=spec.reference_time,
@@ -99,6 +127,8 @@ def run_pipeline(
         issue_judge=issue_judge,
         # 이슈 14 D항 — 파일 쓰기 노드(엑셀·발굴 DB)의 경계. 이 밖으로는 못 쓴다.
         user_data_root=stores.root,
+        # 이슈 15 C항 — 노드 안의 마지막 방어선이 볼 실행 주체.
+        actor_is_owner=is_owner,
     )
     result = Pipeline(spec).run(context)
     stores.run_history.record(spec, result, workspace=workspace)
@@ -195,6 +225,17 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
         await websocket.close()
         return
 
+    # 이슈 15 C항 — 거래 평면 가드. **워커 스레드를 띄우기 전에** 판정한다:
+    # 실행이 시작되면 데이터 소스 호출·주문이 뒤따르므로 "실행 중 취소"로는
+    # 늦다. REST와 같은 `owner_only_violation_message`를 쓴다.
+    ws_user = current_user_of(websocket)
+    ws_is_owner = getattr(ws_user, "role", None) == "owner"
+    denied = owner_only_violation_message(spec, is_owner=ws_is_owner)
+    if denied is not None:
+        await websocket.send_json({"type": "fatal", "message": denied})
+        await websocket.close()
+        return
+
     data_source: DataSource = websocket.app.state.data_source
     trade_client = getattr(websocket.app.state, "trade_client", None)
     ledger = getattr(websocket.app.state, "ledger", None)
@@ -230,6 +271,7 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 issue_judge=issue_judge,
                 cancel_event=cancel_event,
                 user_data_root=stores.root,
+                actor_is_owner=ws_is_owner,
             )
             result = Pipeline(spec).run_with_progress(
                 context=context,

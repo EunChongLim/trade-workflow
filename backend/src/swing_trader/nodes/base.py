@@ -60,6 +60,16 @@ class ExecutionContext:
     # (엔진 직접 사용·스크립트·자동매매 스케줄러) — 예전 동작 그대로다.
     # API·WS 파이프라인 경로는 항상 채운다(tests/api/test_output_sandbox.py).
     user_data_root: Path | None = None
+    # 이슈 15 C항 — **실행 주체가 소유자인가**. 거래 평면(mode=실테스트/실운영)은
+    # 소유자만 돌릴 수 있다: 소유자의 KIS 모의계좌에 실제 주문이 나가는 자리이고,
+    # 계좌는 `.env` 한 벌뿐이라 "누가 눌렀든 소유자 계좌"다 (PRD 경계).
+    #
+    # 3-값인 것이 계약이다. ``None``은 "사용자 컨텍스트가 없는 호출"이고, 그건
+    # 곧 소유자 본인의 자동화다 — EOD 스케줄러·스크립트·엔진 직접 사용.
+    # ``user_data_root``와 같은 규약(=예전 동작 그대로)이라 기존 배선이 조용히
+    # 막히지 않는다. 막히는 것은 ``False``, 즉 **로그인한 멤버**뿐이다.
+    # API·WS 파이프라인 경로는 항상 True/False로 채운다.
+    actor_is_owner: bool | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""

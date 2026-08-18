@@ -50,6 +50,7 @@ import { SettingsModal } from "./SettingsModal";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { UserMenu } from "./UserMenu";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
+import { isOwner, useAuth } from "./auth-context";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { ResultPanel } from "./ResultPanel";
 import { stripHeavyColumns } from "./run-result-cache";
@@ -194,6 +195,10 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export default function App() {
+  // 거래 평면(자동매매·Trade 실테스트) 노출의 **단일 판정점** (이슈 15 E항).
+  // 최종 방어선은 백엔드다 — 여기서 하는 일은 못 쓸 것을 내밀지 않는 것뿐.
+  const { user } = useAuth();
+  const owner = isOwner(user);
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   // 드래프트 복원은 노드·엣지를 **같은 읽기에서 한 번에** 시드한다.
@@ -222,13 +227,13 @@ export default function App() {
   useEffect(() => {
     if (library.length === 0) return; // 라이브러리 로드 전 오탐 방지
     const t = setTimeout(() => {
-      const issues = validatePipelineForRun(nodes, edges, library);
+      const issues = validatePipelineForRun(nodes, edges, library, { isOwner: owner });
       const map: Record<string, string> = {};
       for (const i of issues) if (!(i.nodeId in map)) map[i.nodeId] = i.reason;
       setEditWarnings(map);
     }, 400);
     return () => clearTimeout(t);
-  }, [nodes, edges, library]);
+  }, [nodes, edges, library, owner]);
   // 노드 내부 종목 단위 진행 (있으면 진행률 바를 종목 기준으로 교체)
   const [nodeProgress, setNodeProgress] = useState<{
     node_id: string;
@@ -490,7 +495,7 @@ export default function App() {
     if (runHandleRef.current !== null || _coverageCheckingRef.current) return;
 
     // 실행 전 검증 — 입력 연결/필수 파라미터
-    const issues = validatePipelineForRun(nodes, edges, library);
+    const issues = validatePipelineForRun(nodes, edges, library, { isOwner: owner });
     if (issues.length > 0) {
       const invalidStatus: Record<string, NodeRunStatus> = {};
       for (const n of nodes) invalidStatus[n.id] = "pending";
@@ -639,20 +644,20 @@ export default function App() {
       }
     });
     runHandleRef.current = handle;
-  }, [nodes, edges, library, focusAndSelect, referenceTime, wsKey]);
+  }, [nodes, edges, library, focusAndSelect, referenceTime, wsKey, owner]);
 
   // 자동매매 활성화용 — 구조검증(validate.ts 재사용, Run과 동일)
   // 통과 시 캔버스 스펙. autotrade 정책(Trade 실테스트)은 백엔드 422.
   // reference_time은 안 박는다 — 스케줄러가 매 EOD today 기준 구동.
   const buildActivationSpec = useCallback((): ActivationSpec => {
-    const issues = validatePipelineForRun(nodes, edges, library);
+    const issues = validatePipelineForRun(nodes, edges, library, { isOwner: owner });
     if (issues.length > 0) {
       return {
         issues: issues.map((i) => `[${i.nodeId}] ${i.reason}`),
       };
     }
     return { spec: buildPipelineSpec(nodes, edges) };
-  }, [nodes, edges, library]);
+  }, [nodes, edges, library, owner]);
 
   const onCancel = useCallback(() => {
     runHandleRef.current?.cancel();
@@ -1332,11 +1337,17 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         focusClaudeAuth={settingsFocusAuth}
       />
-      <AutotradeModal
-        open={autotradeOpen}
-        onClose={() => setAutotradeOpen(false)}
-        buildActivationSpec={buildActivationSpec}
-      />
+      {/* 자동매매는 거래 평면 — 멤버에겐 **아예 마운트하지 않는다** (이슈 15 E항).
+          비활성 버튼을 남기지 않는 이유: 소유자의 증권 계좌는 권한을 요청해서
+          열리는 종류가 아니라 영구히 남의 것이다. "언젠가 될지도"를 암시하는
+          잿빛 버튼보다 없는 편이 정직하다. */}
+      {owner && (
+        <AutotradeModal
+          open={autotradeOpen}
+          onClose={() => setAutotradeOpen(false)}
+          buildActivationSpec={buildActivationSpec}
+        />
+      )}
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
@@ -1447,15 +1458,17 @@ export default function App() {
           >
             🤖 AI
           </button>
-          <button
-            type="button"
-            className={styles.settingsButton}
-            onClick={() => setAutotradeOpen(true)}
-            title="자동매매"
-            aria-label="자동매매"
-          >
-            📡
-          </button>
+          {owner && (
+            <button
+              type="button"
+              className={styles.settingsButton}
+              onClick={() => setAutotradeOpen(true)}
+              title="자동매매"
+              aria-label="자동매매"
+            >
+              📡
+            </button>
+          )}
           <button
             type="button"
             className={styles.settingsButton}
@@ -1713,6 +1726,7 @@ export default function App() {
                 onDeleteNode={onDeleteNode}
                 onToggleBypass={onToggleBypass}
                 readOnly={isReadOnly}
+                isOwner={owner}
               />
             </div>
             <div className={styles.sidebarSection}>

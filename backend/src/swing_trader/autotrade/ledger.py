@@ -13,6 +13,13 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# 이 원장이 소유한 테이블 — **거래 평면**이라 전역 `.cache/swing-trader.db`
+# 한 벌만이 진실이다 (이슈 15 D항). 같은 파일에 발굴 기록(persist.py)이
+# 동거하는 탓에 이슈 14의 사용자별 이관이 파일을 통째로 복사했고, 그 사본에
+# 이 테이블들이 딸려 갔다. `user_data.prune_ledger_tables`가 사본 쪽을 걷어내며
+# 어느 테이블이 원장의 것인지 여기서 읽는다 — 이름을 두 곳에 적지 않는다.
+LEDGER_TABLES: tuple[str, ...] = ("paper_order_intent", "processed_trade_day")
+
 
 class PaperLedger:
     def __init__(self, db_path: str | Path) -> None:

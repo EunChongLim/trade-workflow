@@ -35,6 +35,7 @@ import json
 import logging
 import re
 import shutil
+import sqlite3
 import threading
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,84 @@ def _migrate_file(src: Path, dst: Path, counter) -> int | None:
     return expected
 
 
+# ── 원장 사본 정리 (이슈 15 D항) ────────────────────────────────────────────
+
+
+def _table_exists(conn, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def _row_count(conn, table: str) -> int:
+    # 테이블명은 LEDGER_TABLES 상수 — 사용자 입력이 아니다(SQL 조립 안전).
+    return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+
+def prune_ledger_tables(user_db: Path, global_db: Path) -> dict[str, int]:
+    """사용자 DB 사본에서 **원장 테이블만** 걷어낸다 — 전역 한 벌이 진실이다.
+
+    이슈 14가 발굴 기록 DB를 사용자별로 가를 때 `.cache/swing-trader.db`를
+    통째로 복사했다(그 파일에 원장이 동거해서 옮기면 유실됐다). 그 결과 원장이
+    두 벌 남았는데, 읽는 쪽은 `main.py`가 전역 경로로 만든 `PaperLedger`
+    하나뿐이다 — 사본은 **아무도 읽지 않는 유령 진실**이라 지운다.
+
+    **개수 검증이 지우기의 전제다**(스펙: "어느 쪽이 진실인지 확인하고, 지우기
+    전에 개수를 검증하라"). 전역 쪽 행 수가 사본보다 적으면 사본에만 있는
+    기록이 존재한다는 뜻이므로 **아무것도 지우지 않고** 시끄럽게 로그를
+    남긴다. 사본은 전역의 스냅샷이라 정상적으로는 전역 ⊇ 사본이다.
+
+    반환: 지운 테이블 → 지운 행 수. 지울 것이 없으면 빈 dict.
+    """
+    from .autotrade.ledger import LEDGER_TABLES
+
+    user_db, global_db = Path(user_db), Path(global_db)
+    if not user_db.is_file():
+        return {}
+
+    try:
+        return _prune_verified(user_db, global_db, LEDGER_TABLES)
+    except sqlite3.DatabaseError:
+        # SQLite가 아닌 파일(옛 잔재·손상)일 수 있다. 정리는 부수적 작업이라
+        # 여기서 이관 전체를 넘어뜨리면 안 된다 — 사본은 그대로 남는다.
+        logger.warning("원장 사본 정리 건너뜀(DB로 열 수 없음): %s", user_db)
+        return {}
+
+
+def _prune_verified(
+    user_db: Path, global_db: Path, ledger_tables: tuple[str, ...]
+) -> dict[str, int]:
+    """`prune_ledger_tables`의 알맹이 — 검증 → DROP. 예외는 호출자가 흡수한다."""
+    dropped: dict[str, int] = {}
+    with sqlite3.connect(user_db) as ucon:
+        present = [t for t in ledger_tables if _table_exists(ucon, t)]
+        if not present:
+            return {}
+        counts = {t: _row_count(ucon, t) for t in present}
+        if not global_db.is_file():
+            # 전역 원장이 없다 = 대조할 진실이 없다. 사본이 유일본일 수 있으므로
+            # 손대지 않는다(조용한 유실보다 중복이 낫다).
+            logger.warning(
+                "원장 사본 정리 보류 — 전역 원장 없음: %s (사본 %s)", global_db, counts
+            )
+            return {}
+        with sqlite3.connect(global_db) as gcon:
+            for table, n in counts.items():
+                if not _table_exists(gcon, table) or _row_count(gcon, table) < n:
+                    logger.error(
+                        "원장 사본 정리 보류 — 전역(%s)이 사본(%s %d행)보다 적다: %s",
+                        global_db, user_db, n, table,
+                    )
+                    return {}
+        for table in present:
+            ucon.execute(f"DROP TABLE {table}")
+            dropped[table] = counts[table]
+    if dropped:
+        logger.info("원장 사본 정리 완료: %s → %s", user_db, dropped)
+    return dropped
+
+
 def _split_settings(cache_dir: Path, dest: Path) -> dict[str, Any]:
     """전역 `settings.json`에서 **개인 키만** 사용자 쪽으로 옮긴다.
 
@@ -252,14 +331,16 @@ def migrate_global_to_owner(cache_dir: Path, owner_id: str) -> dict[str, Any]:
         count_json_files,
     )
 
-    # 발굴 DB는 **복사**한다 — 같은 파일에 원장(이슈 15의 소유자 전용 자원)이
-    # 함께 들어 있어 옮기면 그쪽이 사라진다. 양쪽에 남으므로 유실은 0이다.
+    # 발굴 DB는 **복사**한다 — 같은 파일에 원장(거래 평면, 소유자 전용)이 함께
+    # 들어 있어 옮기면 그쪽이 사라진다. 복사로 유실을 0으로 만든 뒤,
+    # 사본 쪽 원장 테이블은 곧바로 걷어낸다(이슈 15 D항) — 원장은 전역 한 벌.
     db_src = cache_dir / "swing-trader.db"
     db_dst = dest / "swing-trader.db"
     if db_src.is_file() and not db_dst.exists():
         db_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(db_src, db_dst)
         counts["discovery_db_copied"] = 1
+        prune_ledger_tables(db_dst, db_src)
 
     personal = _split_settings(cache_dir, dest)
 
@@ -400,6 +481,17 @@ class UserStoreRegistry:
                     # 다음 기동에서 재시도된다(로그로 시끄럽게 남긴다).
                     logger.exception("전역 데이터 이관 실패 — 원본 보존")
                 self._migrated_owners.add(user_id)
+            # 이슈 15 D항 — 이미 이관을 마친 설치본(마커가 있어 위 이관이 돌지
+            # 않는다)에도 원장 사본이 남아 있다. 정리는 **여기서** 한 번 더
+            # 돈다: 이관 안쪽에만 두면 기존 사용자는 영원히 두 벌을 갖는다.
+            # 사용자당 1회(스토어 캐시)이고 파일이 없으면 즉시 반환한다.
+            try:
+                prune_ledger_tables(
+                    self.root_for(user_id) / "swing-trader.db",
+                    self._cache_dir / "swing-trader.db",
+                )
+            except (sqlite3.Error, OSError):
+                logger.exception("원장 사본 정리 실패 — 사본 보존")
             stores = UserStores(
                 user_id, self.root_for(user_id), scratch_root=self._scratch_root
             )
@@ -418,6 +510,7 @@ __all__ = [
     "count_json_files",
     "count_jsonl_lines",
     "migrate_global_to_owner",
+    "prune_ledger_tables",
     "user_root",
     "validate_user_id",
 ]

@@ -223,6 +223,22 @@ class TradeNode(MetaNode):
                 ),
             )
         if params.mode == "실테스트":
+            # 이슈 15 C항 — **주문 직전의 마지막 방어선**. API·WS가 이미 실행
+            # 전에 거부하지만(그쪽이 사용자에게 사유를 보여 주는 자리다), 여기
+            # 노드 안에도 두는 이유는 주문을 내는 코드가 이 함수 아래에 있기
+            # 때문이다. 새 실행 경로가 생겨도 계좌에 닿으려면 여기를 지나야 한다.
+            #
+            # ``is False``인 것이 계약이다 — ``None``(사용자 컨텍스트 없음 =
+            # EOD 스케줄러·스크립트, 곧 소유자 본인의 자동화)은 통과시킨다.
+            if context.actor_is_owner is False:
+                raise NodeContractError(
+                    type_name=self.type_name,
+                    message=(
+                        "실테스트(모의계좌 주문)는 소유자 계정만 실행할 수 "
+                        "있습니다 — 증권 계좌는 소유자의 것 한 벌뿐입니다. "
+                        "mode=백테스트는 제한 없이 실행됩니다."
+                    ),
+                )
             return self._run_paper(sub_runner, context, params)
         # mode == "백테스트": 공유 규칙 엔진을 sim 어댑터로 구동
         # (ADR 0005 — BacktestNode 일원화). data_source 보장은 노드 책임.

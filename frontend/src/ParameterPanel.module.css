@@ -288,3 +288,11 @@ select.input {
   padding: 1px 8px;
   white-space: nowrap;
 }
+
+/* 거래 평면 선택지가 막힌 사유 (이슈 15 E항) — 숨기지 않고 비활성 + 사유.
+   비활성 <option>의 title은 브라우저마다 뜨지 않아 필드 아래에 한 줄로 남긴다. */
+.blockedNote {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--warning);
+}

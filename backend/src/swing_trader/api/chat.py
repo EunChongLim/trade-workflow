@@ -22,12 +22,21 @@ from ..dependencies import (
     get_claude_auth,
     get_snapshots,
     get_workspaces,
+    require_owner,
     user_stores_of,
 )
 from .workspaces import validate_name, validate_namespace
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# 이슈 13이 게이트(`OWNER_ONLY_ROUTES`)에만 걸어 둔 세 경로의 짝 — 당시 이 파일이
+# 다른 작업에 점유돼 라우터 레벨 방어선을 못 붙였다(이슈 15 B항).
+# 대상은 **프로세스 전역 Claude 자격**을 건드리는 것들이다: 서버 데스크톱에 콘솔
+# 창을 띄우거나(open-login), `oauth_token.json`과 `os.environ`을 갈아치우는
+# (token PUT/DELETE) 동작 — 멤버 한 명이 전원의 AI 패널을 죽일 수 있는 자리다.
+# 조회(status)·검증(verify)은 자기 세션 안의 읽기라 그대로 둔다.
+owner_router = APIRouter(dependencies=[Depends(require_owner)])
 
 
 def _validated(workspace: str) -> str:
@@ -207,7 +216,7 @@ class TokenBody(BaseModel):
     token: str
 
 
-@router.post("/chat/claude-auth/token")
+@owner_router.post("/chat/claude-auth/token")
 def claude_auth_save_token(body: TokenBody, auth=Depends(get_claude_auth)) -> dict:
     auth = _auth_or_503(auth)
     try:
@@ -217,7 +226,7 @@ def claude_auth_save_token(body: TokenBody, auth=Depends(get_claude_auth)) -> di
     return auth.status()  # 저장 직후 연결 판정 동반 — UI가 즉시 결과 표시
 
 
-@router.delete("/chat/claude-auth/token")
+@owner_router.delete("/chat/claude-auth/token")
 def claude_auth_clear_token(auth=Depends(get_claude_auth)) -> dict:
     _auth_or_503(auth).clear_token()
     return {"ok": True}
@@ -227,7 +236,7 @@ class OpenLoginBody(BaseModel):
     mode: str = "login"
 
 
-@router.post("/chat/claude-auth/open-login")
+@owner_router.post("/chat/claude-auth/open-login")
 def claude_auth_open_login(body: OpenLoginBody, auth=Depends(get_claude_auth)) -> dict:
     try:
         _auth_or_503(auth).open_login_window(body.mode)
@@ -330,3 +339,6 @@ async def _pump_turn(
             # cancel()된 태스크 예외 전파 차단
             await asyncio.gather(next_ev, recv, return_exceptions=True)
     return cancelled
+
+
+router.include_router(owner_router)

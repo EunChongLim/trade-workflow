@@ -171,6 +171,54 @@ def format_bypass_violations(violations: list[BypassViolation]) -> str:
     )
 
 
+# ── 거래 평면 실행 모드 (이슈 15 C항) ───────────────────────────────────────
+#
+# Trade 노드의 mode 중 **주문을 내는** 것들. `백테스트`는 순수 시뮬레이션이라
+# 여기 없다 — 분석 평면이고 멤버에게 완전히 열려 있어야 한다(PRD).
+#   실테스트 : KIS 모의계좌에 실제 주문. 계좌는 `.env` 한 벌 = 소유자 것.
+#   실운영   : ADR 0006 하드가드로 **전원** 차단(소유자 포함). 여기 넣는 이유는
+#             멤버에게 "소유자 전용"이 아니라 "차단됨"이 보이면 안 되어서가
+#             아니라, 사유가 무엇이든 실행 전에 걸러야 하기 때문이다.
+ORDER_PLACING_TRADE_MODES = frozenset({"실테스트", "실운영"})
+
+
+@dataclass(frozen=True)
+class OwnerOnlyNode:
+    """소유자만 실행할 수 있는 노드 — 어느 노드가 어떤 모드라서인지."""
+
+    node_id: str
+    mode: str
+
+
+def owner_only_trade_nodes(spec: PipelineSpec) -> list[OwnerOnlyNode]:
+    """스펙에서 주문을 내는 Trade 노드들. 비어 있으면 누구나 실행 가능.
+
+    노드 파라미터를 pydantic으로 파싱하지 않고 원본 dict를 본다 —
+    **파라미터가 잘못된 스펙도 판정 대상**이어야 하기 때문이다. 검증 실패를
+    먼저 내보내면 "고쳐서 다시 내면 통과하나?"라는 오해를 부른다.
+    우회(disabled)도 봐주지 않는다: 우회는 실행기가 해석하는 값이고, 여기서
+    믿어 주면 "우회로 표시했다가 곧바로 해제"가 통과 경로가 된다.
+    """
+    out: list[OwnerOnlyNode] = []
+    for n in spec.nodes:
+        if n.type != "trade":
+            continue
+        mode = str((n.params or {}).get("mode", "백테스트"))
+        if mode in ORDER_PLACING_TRADE_MODES:
+            out.append(OwnerOnlyNode(node_id=n.id, mode=mode))
+    return out
+
+
+def format_owner_only_violations(violations: list[OwnerOnlyNode]) -> str:
+    listed = ", ".join(f"{v.node_id}(mode={v.mode})" for v in violations)
+    return (
+        f"소유자만 실행할 수 있는 노드가 있습니다: {listed}. "
+        "실테스트·실운영은 소유자의 증권 계좌에 실제 주문을 내는 거래 평면이라 "
+        "소유자 계정에서만 실행됩니다 — mode를 백테스트로 바꾸면 그대로 "
+        "실행할 수 있습니다."
+    )
+
+
 def bypassed_node_ids(spec: PipelineSpec) -> list[str]:
     """우회 상태인 노드 id — 자동매매 활성 스펙 가드 등 경계에서 사용."""
     return [n.id for n in spec.nodes if n.disabled]
