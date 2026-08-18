@@ -9,8 +9,6 @@
 
 from __future__ import annotations
 
-import os
-
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -49,11 +47,15 @@ class UserPatch(BaseModel):
 
 
 def _cookie_secure() -> bool:
-    """개발 기본은 http라 off. 배포에서 https를 쓸 때 켠다(이슈 17 담당 영역).
+    """개발 기본은 http라 off. 배포에서 https를 쓸 때 켠다.
 
-    ``SWING_TRADER_COOKIE_SECURE=1``로 켜면 브라우저가 https에서만 쿠키를 보낸다.
+    판정은 ``deployment.cookie_secure_enabled`` 하나만 본다 — 같은 보안 플래그를
+    두 곳에서 해석하면 언젠가 한쪽만 고쳐진다. 기동 시 "비루프백인데 이게 꺼져
+    있다"는 경고도 같은 함수를 근거로 나간다 (이슈 17 B항).
     """
-    return os.environ.get("SWING_TRADER_COOKIE_SECURE", "").strip() in ("1", "true", "yes")
+    from ..deployment import cookie_secure_enabled
+
+    return cookie_secure_enabled()
 
 
 def _set_session_cookie(response: Response, token: str, accounts: AccountService) -> None:

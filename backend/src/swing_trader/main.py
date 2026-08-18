@@ -18,9 +18,12 @@ from .api.settings import router as settings_router
 from .api.workspaces import router as workspaces_router
 from .data_sources import CachedDataSource, KisDataSource
 from .data_sources.errors import DataSourceError
+from .deployment import cors_origins, log_startup_warnings
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
+from .run_admission import RunAdmissionMiddleware, RunSlots
 from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
+from .static_site import ApiPrefixMiddleware, register_frontend_routes
 from .user_data import UserStoreRegistry
 
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
@@ -30,6 +33,10 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 배포 형태 경고 (이슈 17 B·C항) — 비루프백 바인드(HTTPS 미종단·평문 쿠키)와
+    # 다중 워커(프로세스 내 락이 갈려 원자적 쓰기가 깨짐)를 **기동 로그에서** 알린다.
+    # lifespan에 두는 이유: 어떤 진입점으로 떴든(serve.py / uvicorn 직접) 반드시 돈다.
+    log_startup_warnings()
     clear_registry()
     register_all_nodes()
     # KIS Open API 단독 (ADR 0004) — 실전 데이터 키(.env KIS_DATA_*).
@@ -131,17 +138,32 @@ app.state.user_stores = UserStoreRegistry(
     scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
 )
 
-# 게이트를 **CORS보다 먼저 추가**한다 — Starlette은 나중에 추가한 미들웨어가
-# 바깥쪽이므로, 이 순서라야 CORS가 게이트를 감싸 preflight/에러 응답에도
-# CORS 헤더가 붙는다 (게이트는 OPTIONS를 통과시킨다).
+# 미들웨어 순서 — Starlette은 **나중에 추가한 것이 바깥쪽**이다.
+# 바깥 → 안쪽:  ApiPrefixMiddleware → CORS → AuthGate → RunAdmission → 라우터
+#
+#  1. ApiPrefix가 가장 바깥: 프로덕션 단일 오리진에서 들어오는 ``/api/...``를
+#     Vite 프록시와 같은 규칙으로 벗긴다. 게이트보다 **반드시 바깥**이어야 한다 —
+#     접두사가 붙은 채로 게이트에 닿으면 화이트리스트·소유자 전용 목록 어디에도
+#     매칭되지 않아 인가가 fail-open 된다 (static_site.py 참조).
+#  2. CORS가 게이트를 감싸야 preflight/에러 응답에도 CORS 헤더가 붙는다
+#     (게이트는 OPTIONS를 통과시킨다).
+#  3. RunAdmission은 게이트 **안쪽**: 게이트가 scope에 심어 둔 사용자를 읽는다.
+#     실행 슬롯 카운터는 ``app.state``에도 걸어 둔다 — 미들웨어 스택을 파헤치지
+#     않고 상태를 관찰할 수 있게(테스트·향후 진단용). 같은 객체 하나다.
+app.state.run_slots = RunSlots()
+app.add_middleware(RunAdmissionMiddleware, slots=app.state.run_slots)
 app.add_middleware(AuthGateMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    # 하드코딩 제거 (이슈 17 B항). 기본은 개발 오리진 1건 — 기존 동작 그대로이고,
+    # 추가는 ``SWING_TRADER_ALLOWED_ORIGINS``(CSRF 판정과 같은 변수) 하나로 한다.
+    allow_origins=cors_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(ApiPrefixMiddleware)
 
 register_exception_handlers(app)
 app.include_router(accounts_router)
@@ -157,3 +179,9 @@ app.include_router(chat_router)
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# 프론트 빌드 서빙은 **맨 마지막**에 붙인다 (이슈 17 A항) — catch-all이라
+# 앞선 라우터가 항상 먼저 매칭돼야 한다. 빌드가 없으면(개발 모드) 이 라우트는
+# 404 안내를 낼 뿐이고, 화면은 Vite dev 서버(:5173)가 그린다.
+register_frontend_routes(app)

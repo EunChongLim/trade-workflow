@@ -53,6 +53,87 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# ── 정적 프론트 공개 예외 (이슈 17 A항) ────────────────────────────────────
+#
+# **왜 뚫어야 하는가**: 프로덕션 모드에서는 백엔드가 프론트 빌드까지 서빙한다.
+# 게이트가 여기까지 401을 걸면 **로그인 화면 자체를 받을 수 없어 아무도 못
+# 들어온다** — 리뷰어가 실측한 그대로다.
+#
+# **왜 데이터 유출이 아닌가**: 여기서 열리는 것은 `frontend/dist`의 빌드 산출물
+# (index.html + 컨텐츠 해시가 박힌 JS/CSS 번들 + 아이콘)뿐이다. 세 가지가 근거다.
+#   1. **사용자 무관** — 모든 방문자에게 같은 바이트다. 사용자별 데이터는 전부
+#      REST/WS로만 오고, 그 경로는 한 곳도 열리지 않는다(아래 세그먼트 제외).
+#   2. **로그인 화면과 같은 것** — 어차피 익명 방문자가 받아야 그릴 수 있는
+#      자산이다. 공개 로그인 페이지를 서빙하는 것과 같은 노출 수준이다.
+#   3. **안전 메서드 전용** — GET/HEAD만. 상태를 바꾸는 요청은 예외가 없다.
+#
+# **왜 조용히 넓어지지 않는가**: 이 예외의 경계가 손으로 센 목록이 아니다.
+# 백엔드가 소유한 첫 경로 세그먼트를 **런타임에 ``app.routes``에서 뽑아** 제외한다
+# (``backend_owned_segments``). 새 라우터를 include 하는 순간 그 세그먼트는
+# 자동으로 예외 밖이 된다 — 게이트의 "거부가 기본값" 설계가 그대로 유지된다.
+# tests/accounts/test_route_gate.py가 등록된 전 라우트에 대해 이걸 단언한다.
+
+# 안전 메서드만 — 정적 자산에 POST/PUT/DELETE가 있을 이유가 없다.
+PUBLIC_STATIC_METHODS = frozenset({"GET", "HEAD"})
+
+# 경로 세그먼트가 아니라 라우트 템플릿의 파라미터(``{run_id}``)인지 판정.
+_PATH_PARAM = "{"
+
+
+def first_segment(path: str) -> str:
+    """``/assets/index-a1b2.js`` → ``assets``. 루트(``/``)는 빈 문자열."""
+    return path.lstrip("/").split("/", 1)[0]
+
+
+def collect_route_segments(routes) -> set[str]:
+    """등록된 라우트들이 소유한 **첫 경로 세그먼트** 집합.
+
+    ``Mount``(서브앱·StaticFiles) 아래까지 내려간다. 첫 세그먼트가 경로 파라미터인
+    라우트(정적 폴백의 catch-all이 바로 그것)는 아무것도 소유하지 않는다.
+    """
+    owned: set[str] = set()
+    for route in routes:
+        path = getattr(route, "path", "")
+        segment = first_segment(path)
+        if segment and not segment.startswith(_PATH_PARAM):
+            owned.add(segment)
+        child = getattr(route, "routes", None)
+        if child:
+            owned |= collect_route_segments(child)
+    return owned
+
+
+def backend_owned_segments(app) -> frozenset[str]:
+    """``collect_route_segments``의 앱별 캐시.
+
+    라우트 수가 달라지면 다시 계산한다 — 늦게 include 된 라우터가 예외 밖으로
+    빠지지 않게 하는 자가 치유 장치다(캐시가 조용히 낡으면 그게 곧 구멍이다).
+    """
+    state = getattr(app, "state", None)
+    if state is None:  # pragma: no cover - 방어
+        return frozenset(collect_route_segments(getattr(app, "routes", [])))
+    routes = getattr(app, "routes", [])
+    cached = getattr(state, "route_segment_cache", None)
+    if cached is not None and cached[0] == len(routes):
+        return cached[1]
+    segments = frozenset(collect_route_segments(routes))
+    state.route_segment_cache = (len(routes), segments)
+    return segments
+
+
+def is_public_static(method: str, path: str, app) -> bool:
+    """이 요청이 "인증 없이 받아야 하는 프론트 자산"인가.
+
+    프론트를 실제로 서빙하도록 배선된 앱(``register_frontend_routes``)에서만
+    참이 된다. 라우터 격리용 소형 app이나 테스트 app에는 예외 자체가 없다.
+    """
+    if method not in PUBLIC_STATIC_METHODS:
+        return False
+    if not getattr(getattr(app, "state", None), "serves_frontend", False):
+        return False
+    return first_segment(path) not in backend_owned_segments(app)
+
+
 # 로그인만으로는 부족하고 role=owner여야 하는 경로.
 OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
@@ -188,6 +269,11 @@ class AuthGateMiddleware:
         self._check_origin(method, is_ws, headers)
 
         if (method, path) in PUBLIC_ROUTES:
+            return
+
+        # 프론트 번들 — 로그인 화면을 그리려면 익명으로 받아야 한다 (이슈 17 A항).
+        # 근거와 경계는 위 PUBLIC_STATIC_* 주석 참조.
+        if is_public_static(method, path, scope.get("app")):
             return
 
         accounts = getattr(getattr(scope.get("app"), "state", None), "accounts", None)

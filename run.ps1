@@ -30,22 +30,45 @@
 .EXAMPLE
     .\run.ps1 -Install
     의존성을 강제로 다시 설치한 뒤 실행한다.
+
+.EXAMPLE
+    .\run.ps1 -Prod
+    프로덕션 모드. 프론트를 빌드해서 백엔드(:8000) 하나가 화면까지 서빙한다.
+    Vite dev 서버가 없으므로 단일 오리진 — http://localhost:8000 으로 접속.
+    바인드는 기본 그대로 127.0.0.1(이 머신 전용).
+
+.EXAMPLE
+    .\run.ps1 -Prod -BindHost 0.0.0.0
+    같은 네트워크의 다른 사람도 접속할 수 있게 연다. **명시적 opt-in**이다.
+    이 앱은 HTTPS를 자체 종단하지 않으므로 리버스 프록시(nginx/Caddy) 뒤에 두세요.
 #>
 [CmdletBinding()]
 param(
     [switch] $Stop,
     [switch] $NoBrowser,
     [switch] $Install,
+    [switch] $Prod,
     [ValidateSet('all', 'backend', 'frontend')]
     [string] $Only = 'all',
     [int] $BackendPort = 8000,
-    [int] $FrontendPort = 5173
+    [int] $FrontendPort = 5173,
+    # 바인드 주소. 기본은 로컬 전용 — 외부 노출은 이 값을 바꾸는 명시적 결정이다.
+    # (`$Host` 는 PowerShell 자동 변수라 파라미터 이름으로 쓸 수 없다.)
+    [string] $BindHost = '127.0.0.1'
 )
 
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $Root
+
+# 프로덕션 모드는 백엔드 한 프로세스가 전부다 — 프론트 dev 서버가 없다.
+if ($Prod -and $Only -eq 'frontend') {
+    Write-Host ''
+    Write-Host '[중단] -Prod 는 백엔드 한 프로세스로 뜹니다. -Only frontend 와 함께 쓸 수 없습니다.' -ForegroundColor Red
+    Write-Host ''
+    exit 1
+}
 
 # ---------------------------------------------------------------
 # 출력 헬퍼
@@ -358,26 +381,64 @@ if ($Only -ne 'frontend') {
 }
 
 # ---------------------------------------------------------------
+# 4-b. 프론트 빌드 (프로덕션 모드에서만)
+# ---------------------------------------------------------------
+# 프로덕션은 Vite dev 서버가 없다. 백엔드가 `frontend/dist` 를 그대로 서빙하므로
+# 빌드가 없으면 화면이 404 안내로 뜬다 — 기동 전에 반드시 굽는다.
+if ($Prod) {
+    Write-Step '프론트 빌드 (vite build)'
+    Push-Location (Join-Path $Root 'frontend')
+    try {
+        pnpm run build
+        if ($LASTEXITCODE -ne 0) { Stop-WithError 'vite build 실패' }
+    }
+    finally { Pop-Location }
+    Write-Ok 'frontend/dist — 생성됨'
+}
+
+# ---------------------------------------------------------------
 # 5. 기동
 # ---------------------------------------------------------------
-$appUrl = "http://localhost:$FrontendPort"
+if ($Prod) {
+    # 단일 오리진 — 백엔드 하나가 API·WS·화면을 전부 낸다.
+    $appPort = $BackendPort
+}
+else {
+    $appPort = $FrontendPort
+}
+$appUrl = "http://localhost:$appPort"
 
 Write-Step '서버 기동'
-switch ($Only) {
-    'backend'  { Write-Ok "백엔드만 — http://localhost:$BackendPort/docs" }
-    'frontend' { Write-Ok "프론트만 — $appUrl" }
-    default {
-        Write-Ok "백엔드  http://localhost:$BackendPort/docs"
-        Write-Ok "프론트  $appUrl"
+if ($Prod) {
+    Write-Ok "프로덕션(단일 오리진) — $appUrl"
+    Write-Ok "API 문서 — $appUrl/docs"
+    Write-Ok '워커 1개 고정 — 저장소 락이 프로세스 안에 있어 늘리면 데이터가 깨집니다.'
+    if ($BindHost -ne '127.0.0.1' -and $BindHost -ne 'localhost' -and $BindHost -ne '::1') {
+        Write-Note "외부 노출 바인드($BindHost) — 이 앱은 HTTPS를 자체 종단하지 않습니다."
+        Write-Note 'nginx/Caddy 같은 리버스 프록시 뒤에 두고 프록시에서 TLS를 끝내세요.'
+        Write-Note 'https 로 서비스한다면 SWING_TRADER_COOKIE_SECURE=1 도 함께 켜세요.'
+    }
+    else {
+        Write-Ok "바인드 $BindHost — 이 머신에서만 접속 가능합니다."
+    }
+}
+else {
+    switch ($Only) {
+        'backend'  { Write-Ok "백엔드만 — http://localhost:$BackendPort/docs" }
+        'frontend' { Write-Ok "프론트만 — $appUrl" }
+        default {
+            Write-Ok "백엔드  http://localhost:$BackendPort/docs"
+            Write-Ok "프론트  $appUrl"
+        }
     }
 }
 Write-Host ''
 Write-Host '    Ctrl+C 로 종료합니다. 다시 띄우려면 이 스크립트를 그냥 다시 실행하세요.' -ForegroundColor DarkGray
 Write-Host ''
 
-# 프론트가 실제로 응답하면 브라우저를 연다 (백그라운드 잡).
+# 화면을 내는 서버가 실제로 응답하면 브라우저를 연다 (백그라운드 잡).
 $browserJob = $null
-if ((-not $NoBrowser) -and ($Only -ne 'backend')) {
+if ((-not $NoBrowser) -and ($Prod -or ($Only -ne 'backend'))) {
     $browserJob = Start-Job -ScriptBlock {
         param($Port, $Url)
         for ($attempt = 0; $attempt -lt 120; $attempt++) {
@@ -391,14 +452,25 @@ if ((-not $NoBrowser) -and ($Only -ne 'backend')) {
             }
             catch { Start-Sleep -Milliseconds 500 }
         }
-    } -ArgumentList $FrontendPort, $appUrl
+    } -ArgumentList $appPort, $appUrl
 }
 
 try {
-    switch ($Only) {
-        'backend'  { pnpm run dev:backend }
-        'frontend' { pnpm run dev:frontend }
-        default    { pnpm dev }
+    if ($Prod) {
+        # `.cache/` 는 cwd 상대 규약이라 backend/ 에서 띄워야 기존 데이터를 본다.
+        # 워커 수는 진입점이 고정한다(`--workers` 를 주면 거부한다).
+        Push-Location (Join-Path $Root 'backend')
+        try {
+            uv run python -m swing_trader.serve --host $BindHost --port $BackendPort
+        }
+        finally { Pop-Location }
+    }
+    else {
+        switch ($Only) {
+            'backend'  { pnpm run dev:backend }
+            'frontend' { pnpm run dev:frontend }
+            default    { pnpm dev }
+        }
     }
 }
 finally {

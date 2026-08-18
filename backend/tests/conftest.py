@@ -186,6 +186,29 @@ def scoped_app(*routers, root):
 
 
 @pytest.fixture
+def frontend_build(tmp_path, monkeypatch):
+    """가짜 프론트 빌드 산출물 (이슈 17 A항).
+
+    실제 ``frontend/dist``가 있느냐 없느냐에 따라 테스트 결과가 달라지면 안 된다
+    (개발자 머신엔 있고 CI엔 없다). ``SWING_TRADER_FRONTEND_DIST``로 tmp 디렉토리를
+    가리켜 **항상 같은 산출물**을 보게 만든다. 반환값의 부모 디렉토리는 빌드 밖이라
+    경로 탈출 검증에 쓴다.
+    """
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text(
+        '<!doctype html><html lang="ko"><head><title>swing-trader</title></head>'
+        '<body><div id="root"></div></body></html>',
+        encoding="utf-8",
+    )
+    (dist / "assets" / "index-deadbeef.js").write_text("export const x = 1;\n", encoding="utf-8")
+    (dist / "assets" / "index-deadbeef.css").write_text(":root{}\n", encoding="utf-8")
+    (dist / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    monkeypatch.setenv("SWING_TRADER_FRONTEND_DIST", str(dist))
+    return dist
+
+
+@pytest.fixture
 def as_member(auth_accounts):
     """비소유자(member) 클라이언트 팩토리 — 소유자 전용 경로 검증용."""
     from swing_trader.accounts.sessions import SESSION_COOKIE_NAME

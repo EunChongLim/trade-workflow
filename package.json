@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "concurrently -n backend,frontend -c blue,green \"pnpm run dev:backend\" \"pnpm run dev:frontend\"",
     "dev:backend": "cd backend && uv run uvicorn swing_trader.main:app --reload --port 8000",
-    "dev:frontend": "cd frontend && pnpm dev"
+    "dev:frontend": "cd frontend && pnpm dev",
+    "build": "cd frontend && pnpm run build",
+    "start": "cd backend && uv run python -m swing_trader.serve"
   },
   "devDependencies": {
     "concurrently": "^9.0.0"

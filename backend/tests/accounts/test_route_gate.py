@@ -27,7 +27,10 @@ from swing_trader.accounts.gate import (
     OWNER_ONLY_PREFIXES,
     OWNER_ONLY_ROUTES,
     PUBLIC_ROUTES,
+    PUBLIC_STATIC_METHODS,
     WS_METHOD,
+    backend_owned_segments,
+    is_public_static,
 )
 from swing_trader.main import app
 
@@ -72,6 +75,15 @@ def _http_routes() -> list[tuple[str, str]]:
     return sorted(set(found))
 
 
+def _is_static_exception(method: str, template: str) -> bool:
+    """이 (메서드, 경로 템플릿)이 정적 프론트 공개 예외에 해당하는가 (이슈 17 A항).
+
+    전수 검사에서 건너뛰는 유일한 근거를 **게이트 자신의 판정 함수**로 삼는다 —
+    테스트가 따로 목록을 들면 둘이 어긋나는 순간 검사가 거짓말을 시작한다.
+    """
+    return is_public_static(method, _concrete(template), app)
+
+
 def _ws_routes() -> list[str]:
     return sorted(
         {
@@ -106,10 +118,57 @@ def test_every_http_route_rejects_unauthenticated_requests(anonymous):
     for method, template in _http_routes():
         if (method, template) in PUBLIC_ROUTES:
             continue
+        if _is_static_exception(method, template):
+            continue  # 프론트 번들 — 아래 정적 예외 절이 별도로 못 박는다
         res = client.request(method, _concrete(template), json={})
         if res.status_code != 401:
             leaks.append(f"{method} {template} → {res.status_code}")
     assert leaks == [], "미인증으로 뚫리는 라우트:\n" + "\n".join(leaks)
+
+
+def test_every_http_route_rejects_unauthenticated_requests_under_api_prefix(anonymous):
+    """프로덕션 단일 오리진의 ``/api`` 접두사가 **게이트 우회로가 아니다** (이슈 17 A항).
+
+    프론트는 REST를 ``/api/...``로 부른다. 개발 모드는 Vite 프록시가 접두사를 떼고,
+    프로덕션은 ``ApiPrefixMiddleware``가 같은 일을 한다. 그 재작성이 게이트보다
+    바깥에서 일어나지 않으면 게이트가 낯선 경로를 보게 되고, 인가 판정이
+    fail-open 된다. 그래서 **두 번째 URL 표면 전체**를 같은 기준으로 훑는다.
+    """
+    client = anonymous(TestClient(app))
+    leaks: list[str] = []
+    for method, template in _http_routes():
+        if (method, template) in PUBLIC_ROUTES:
+            continue
+        if _is_static_exception(method, template):
+            continue
+        res = client.request(method, "/api" + _concrete(template), json={})
+        if res.status_code != 401:
+            leaks.append(f"{method} /api{template} → {res.status_code}")
+    assert leaks == [], "/api 접두사로 뚫리는 라우트:\n" + "\n".join(leaks)
+
+
+def test_api_prefix_owner_only_is_not_fail_open_for_members(as_member):
+    """``/api/auth/users``도 소유자 전용이다 — 접두사가 인가를 흐리지 않는다."""
+    member = as_member(TestClient(app))
+    leaks: list[str] = []
+    for method, template in sorted(OWNER_ONLY_ROUTES):
+        res = member.request(method, "/api" + _concrete(template), json={})
+        if res.status_code != 403:
+            leaks.append(f"{method} /api{template} → {res.status_code}")
+    for method, prefix in OWNER_ONLY_PREFIXES:
+        res = member.request(method, "/api" + prefix + "testowner", json={})
+        if res.status_code != 403:
+            leaks.append(f"{method} /api{prefix}* → {res.status_code}")
+    assert leaks == [], "/api 아래에서 소유자 전용이 뚫린다:\n" + "\n".join(leaks)
+
+
+def test_api_prefix_is_stripped_only_once(anonymous):
+    """``/api``는 **한 번만** 벗겨진다 — 겹쳐 써서 백엔드에 닿을 수 없다."""
+    client = anonymous(TestClient(app))
+    assert client.get("/api/health").json() == {"status": "ok"}
+    # 두 번 겹치면 ``/api/health``가 남고, 그건 백엔드가 소유하지 않은 경로라
+    # SPA 셸(또는 빌드 없음 404)로 떨어질 뿐 헬스체크 응답이 나오지 않는다.
+    assert '"status"' not in client.get("/api/api/health").text
 
 
 def test_every_websocket_route_rejects_unauthenticated_handshakes(anonymous):
@@ -165,6 +224,121 @@ def test_whitelisted_paths_all_exist_as_real_routes():
         assert any(
             m == method and p.startswith(prefix) for m, p in registered
         ), f"등록되지 않은 소유자 전용 접두사: {method} {prefix}"
+
+
+# ── 정적 프론트 공개 예외 (이슈 17 A항) ────────────────────────────────────
+#
+# 화이트리스트를 **넓히는** 변경이라 여기가 이 이슈에서 가장 조심할 자리다.
+# 아래 테스트들이 못 박는 것:
+#   1. 예외는 GET/HEAD 뿐이다.
+#   2. 예외는 프론트를 실제로 서빙하도록 배선된 앱에서만 존재한다.
+#   3. **등록된 어떤 백엔드 라우트도 예외에 걸리지 않는다** — 손으로 센 목록이
+#      아니라 ``app.routes`` 순회로 증명한다. 새 라우터가 늘면 자동으로 따라온다.
+#   4. 정적 서빙이 파일 읽기 프리미티브가 되지 않는다(경로 탈출 차단).
+
+
+def test_static_exception_never_covers_a_registered_backend_route():
+    """SPA 폴백이 백엔드 라우트를 가로채지 못한다 — 전 라우트 순회로 증명.
+
+    이 파일의 전수 검사가 정적 예외를 이유로 라우트를 건너뛰기 때문에, 예외가
+    넓어지면 검사 자체가 조용히 무력해진다. 그래서 "예외에 걸리는 백엔드 라우트는
+    한 건도 없다"를 여기서 독립적으로 단언한다.
+    """
+    static_fallback = "/{spa_path:path}"
+    leaks: list[str] = []
+    for method, template in _http_routes():
+        if template == static_fallback:
+            continue  # 폴백 자기 자신
+        if is_public_static(method, _concrete(template), app):
+            leaks.append(f"{method} {template}")
+    assert leaks == [], "정적 예외가 백엔드 라우트를 삼킨다:\n" + "\n".join(leaks)
+
+
+def test_static_exception_is_safe_methods_only():
+    for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        assert not is_public_static(method, "/index.html", app)
+    assert PUBLIC_STATIC_METHODS == frozenset({"GET", "HEAD"})
+
+
+def test_static_exception_only_exists_where_the_frontend_is_actually_served():
+    """프론트를 안 다는 앱(라우터 격리용 소형 app)에는 예외 자체가 없다."""
+    from fastapi import FastAPI
+
+    bare = FastAPI()
+    assert not is_public_static("GET", "/index.html", bare)
+    assert not is_public_static("GET", "/", bare)
+    assert getattr(app.state, "serves_frontend", False) is True
+
+
+def test_backend_owned_segments_are_derived_from_the_router_not_hand_counted():
+    segments = backend_owned_segments(app)
+    for owned in ("auth", "nodes", "pipeline", "ws", "settings", "run-history", "chat",
+                  "workspaces", "draft", "autotrade", "health", "openapi.json", "docs"):
+        assert owned in segments, f"{owned} 가 백엔드 소유로 잡히지 않았다"
+    # catch-all 폴백은 아무 세그먼트도 소유하지 않는다(그랬다면 예외가 죽는다).
+    assert "{spa_path:path}" not in segments
+
+
+def test_backend_owned_segments_follow_late_registered_routers():
+    """캐시가 낡아 새 라우터가 예외로 새지 않는지 — 라우트 수 변화로 자가 치유."""
+    from fastapi import FastAPI
+
+    from swing_trader.static_site import register_frontend_routes
+
+    probe = FastAPI()
+    register_frontend_routes(probe)
+    assert is_public_static("GET", "/late-arrival", probe)
+
+    @probe.get("/late-arrival/thing")
+    def _late() -> dict:
+        return {}
+
+    assert not is_public_static("GET", "/late-arrival/thing", probe)
+    assert not is_public_static("GET", "/late-arrival", probe)
+
+
+def test_login_shell_is_reachable_without_a_session(anonymous, frontend_build):
+    """리뷰어가 실측한 그 사고 — 로그인 화면 자체를 못 받으면 아무도 못 들어온다."""
+    client = anonymous(TestClient(app))
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "swing-trader" in root.text
+    assert client.get("/index.html").status_code == 200
+    assert client.get("/assets/index-deadbeef.js").status_code == 200
+    assert client.get("/favicon.svg").status_code == 200
+
+
+def test_the_static_exception_does_not_open_any_data_path(anonymous, frontend_build):
+    """번들은 열리지만 데이터는 한 곳도 열리지 않는다."""
+    client = anonymous(TestClient(app))
+    for path in (
+        "/nodes",
+        "/settings",
+        "/auth/users",
+        "/auth/me",
+        "/run-history",
+        "/run-history/abc",
+        "/workspaces",
+        "/draft",
+        "/chat/history",
+        "/autotrade/status",
+        "/openapi.json",
+    ):
+        assert client.get(path).status_code == 401, path
+
+
+def test_static_serving_cannot_escape_the_build_directory(anonymous, frontend_build):
+    """정적 서빙이 임의 파일 읽기가 되지 않는다."""
+    client = anonymous(TestClient(app))
+    secret = frontend_build.parent / "users.json"
+    secret.write_text('{"secret": "do-not-serve"}', encoding="utf-8")
+    for probe in (
+        "/../users.json",
+        "/assets/../../users.json",
+        "/%2e%2e/users.json",
+    ):
+        res = client.get(probe)
+        assert "do-not-serve" not in res.text, probe
 
 
 # ── 픽스처가 우회가 아니라는 증거 ──
@@ -288,6 +462,8 @@ def test_root_path_still_rejects_unauthenticated_requests(anonymous):
     client = anonymous(_rooted())
     for method, template in _http_routes():
         if (method, template) in PUBLIC_ROUTES:
+            continue
+        if _is_static_exception(method, template):
             continue
         res = client.request(method, ROOT_PATH + _concrete(template), json={})
         assert res.status_code == 401, f"{method} {ROOT_PATH}{template} → {res.status_code}"
