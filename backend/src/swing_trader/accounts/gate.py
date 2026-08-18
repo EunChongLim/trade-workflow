@@ -1,0 +1,232 @@
+"""전 경로 인증 게이트 (이슈 13 D항).
+
+**왜 미들웨어인가**: 라우터마다 ``dependencies=[Depends(...)]``를 붙이는 방식은
+"다음에 라우터가 하나 늘면 뚫린다". 여기선 순수 ASGI 미들웨어 하나가 **거부를
+기본값**으로 삼고, 통과시킬 경로만 아래 화이트리스트에 명시한다. 새 라우트는
+등록되는 즉시 자동으로 잠긴다 — 손으로 셀 목록이 없다.
+
+HTTP와 WebSocket을 **같은 자리에서** 판정한다는 점도 미들웨어를 고른 이유다.
+``BaseHTTPMiddleware``는 WS를 보지 못하고, FastAPI 의존성은 라우터별로 흩어진다.
+``/ws/pipeline/run`` · ``/ws/chat`` · ``/ws/workspaces``가 전부 같은 규칙을 받는다.
+
+**감사(multiuser-audit.md §1.4)의 구멍 3개가 여기서 함께 닫힌다**:
+  - ``POST /chat/claude-auth/open-login`` — 서버 데스크톱에 콘솔 창을 띄우는
+    동작이라 인증 + **소유자 전용**(아래 OWNER_ONLY_ROUTES).
+  - ``GET /run-history/{run_id}`` — 인증 필요(사용자별 격리 자체는 이슈 14).
+  - 워크스페이스 broker WS — 인증 필요(구독 필터 사용자화는 이슈 14).
+"""
+
+from __future__ import annotations
+
+import os
+from http.cookies import SimpleCookie
+from urllib.parse import urlsplit
+
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .sessions import SESSION_COOKIE_NAME
+
+# 요청 scope에 심는 키 — 라우트가 ``dependencies.get_current_user``로 꺼낸다.
+SCOPE_USER_KEY = "swing_trader_user"
+SCOPE_TOKEN_KEY = "swing_trader_session_token"
+
+# WS 표기 — (method, path) 튜플에서 HTTP 메서드 자리에 쓴다.
+WS_METHOD = "WEBSOCKET"
+
+# 인증 없이 도달 가능한 유일한 경로들. 스펙: "예외는 로그인·부트스트랩·헬스체크뿐".
+#   - /health          기동 확인(데이터 없음)
+#   - /auth/state      로그인 화면이 "부트스트랩인가 로그인인가"를 알아야 그려진다
+#   - /auth/bootstrap  최초 소유자 생성(소유자가 이미 있으면 라우터가 409)
+#   - /auth/login      로그인 그 자체
+# 이 집합은 tests/accounts/test_route_gate.py가 **정확히 이 값인지** 단언한다 —
+# 화이트리스트가 조용히 늘어나는 것을 막기 위해서다.
+PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/health"),
+        ("GET", "/auth/state"),
+        ("POST", "/auth/bootstrap"),
+        ("POST", "/auth/login"),
+    }
+)
+
+# 로그인만으로는 부족하고 role=owner여야 하는 경로.
+OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        # 서버 머신에 콘솔 창을 띄운다(subprocess, shell=True) — 소유자의 데스크톱.
+        ("POST", "/chat/claude-auth/open-login"),
+        # 사용자 관리
+        ("GET", "/auth/users"),
+        ("POST", "/auth/users"),
+    }
+)
+# path 파라미터가 있는 소유자 전용 경로는 접두사로 판정(경로 템플릿 매칭 불가 —
+# 미들웨어는 라우팅 이전에 돈다).
+OWNER_ONLY_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("DELETE", "/auth/users/"),
+    ("PATCH", "/auth/users/"),
+)
+
+# 상태를 바꾸는 HTTP 메서드 — CSRF 검사 대상.
+UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# 루프백 호스트는 같은 신뢰 경계로 본다. run.ps1의 ``-FrontendPort``로 포트가
+# 바뀌어도 동작해야 하고, 이 앱은 기본 바인드가 127.0.0.1이다(외부 노출은 이슈 17).
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
+
+
+def extra_allowed_origins() -> frozenset[str]:
+    raw = os.environ.get("SWING_TRADER_ALLOWED_ORIGINS", "")
+    return frozenset(o.strip() for o in raw.split(",") if o.strip())
+
+
+def is_allowed_origin(origin: str) -> bool:
+    """CSRF 판정용 Origin 허용 규칙.
+
+    루프백(localhost/127.0.0.1) 출처는 포트 무관 허용 — 프론트 dev 서버 포트가
+    설정 가능하고, 같은 머신의 다른 포트는 이미 같은 신뢰 경계다. 그 외 출처는
+    ``SWING_TRADER_ALLOWED_ORIGINS``에 명시된 것만.
+    """
+    if origin in extra_allowed_origins():
+        return True
+    parts = urlsplit(origin)
+    if parts.scheme not in ("http", "https"):
+        return False
+    return (parts.hostname or "") in _LOOPBACK_HOSTS
+
+
+def _headers(scope: Scope) -> dict[str, str]:
+    return {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+
+
+def session_token_from_cookie(cookie_header: str | None) -> str | None:
+    if not cookie_header:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(cookie_header)
+    except Exception:
+        return None
+    morsel = jar.get(SESSION_COOKIE_NAME)
+    return morsel.value if morsel else None
+
+
+class _Denied(Exception):
+    def __init__(self, status: int, code: str, detail: str, ws_code: int = 1008) -> None:
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.ws_code = ws_code
+
+
+class AuthGateMiddleware:
+    """거부가 기본값인 순수 ASGI 게이트. HTTP·WebSocket 공통."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        try:
+            self._authorize(scope)
+        except _Denied as denied:
+            await self._reject(scope, receive, send, denied)
+            return
+        await self.app(scope, receive, send)
+
+    # ── 판정 ──
+
+    def _authorize(self, scope: Scope) -> None:
+        is_ws = scope["type"] == "websocket"
+        method = WS_METHOD if is_ws else scope["method"].upper()
+        path = scope.get("path", "")
+        headers = _headers(scope)
+
+        # CORS preflight는 자격도 본문도 없다 — 통과시키지 않으면 브라우저가
+        # 교차 출처 요청 자체를 못 보낸다.
+        if method == "OPTIONS":
+            return
+
+        self._check_origin(method, is_ws, headers)
+
+        if (method, path) in PUBLIC_ROUTES:
+            return
+
+        accounts = getattr(getattr(scope.get("app"), "state", None), "accounts", None)
+        if accounts is None:
+            raise _Denied(
+                503, "accounts_unavailable", "계정 저장소가 배선되지 않았습니다.", 1013
+            )
+
+        token = session_token_from_cookie(headers.get("cookie"))
+        user = accounts.resolve(token)
+        if user is None:
+            raise _Denied(401, "unauthenticated", "로그인이 필요합니다.")
+
+        if self._is_owner_only(method, path) and user.role != "owner":
+            raise _Denied(
+                403,
+                "owner_only",
+                "소유자 계정만 사용할 수 있는 기능입니다.",
+            )
+
+        scope[SCOPE_USER_KEY] = user
+        scope[SCOPE_TOKEN_KEY] = token
+
+    def _check_origin(self, method: str, is_ws: bool, headers: dict[str, str]) -> None:
+        """CSRF 방어 — Origin 검증 (SameSite=Lax와 이중).
+
+        WS 핸드셰이크와 상태 변경 메서드가 대상이다. WS를 포함하는 게 핵심인데,
+        ``SameSite``는 WebSocket 핸드셰이크의 쿠키를 막아 주지 않기 때문이다.
+
+        Origin이 **없으면** 통과시킨다: 브라우저는 교차 출처 POST/PUT/DELETE와
+        WS 핸드셰이크에 Origin을 항상 붙인다. 즉 Origin 없는 요청은 브라우저가
+        만든 게 아니고, 브라우저 밖에는 피해자의 쿠키를 자동으로 실어 보낼
+        경로(ambient authority)가 없다 — CSRF의 전제 자체가 성립하지 않는다.
+        """
+        if not is_ws and method not in UNSAFE_METHODS:
+            return
+        origin = headers.get("origin")
+        if origin is None:
+            return
+        if not is_allowed_origin(origin):
+            raise _Denied(
+                403,
+                "bad_origin",
+                f"허용되지 않은 Origin입니다: {origin}",
+            )
+
+    @staticmethod
+    def _is_owner_only(method: str, path: str) -> bool:
+        if (method, path) in OWNER_ONLY_ROUTES:
+            return True
+        return any(
+            method == m and path.startswith(prefix)
+            for m, prefix in OWNER_ONLY_PREFIXES
+        )
+
+    # ── 거부 응답 ──
+
+    async def _reject(
+        self, scope: Scope, receive: Receive, send: Send, denied: _Denied
+    ) -> None:
+        if scope["type"] == "websocket":
+            # ASGI: websocket.connect를 받고 accept 없이 close하면 핸드셰이크 거부.
+            message = await receive()
+            if message["type"] != "websocket.connect":  # pragma: no cover - 방어
+                return
+            await send(
+                {
+                    "type": "websocket.close",
+                    "code": denied.ws_code,
+                    "reason": denied.code,
+                }
+            )
+            return
+        response = JSONResponse(
+            status_code=denied.status,
+            content={"detail": denied.detail, "code": denied.code},
+        )
+        await response(scope, receive, send)

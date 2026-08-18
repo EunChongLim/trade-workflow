@@ -5,6 +5,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .accounts.gate import AuthGateMiddleware
+from .accounts.service import AccountService
+from .api.accounts import router as accounts_router
 from .api.autotrade import router as autotrade_router
 from .api.chat import router as chat_router
 from .api.errors import register_exception_handlers
@@ -136,6 +139,20 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="swing-trader", lifespan=lifespan)
 
+# 계정·세션 저장소는 **lifespan이 아니라 import 시점**에 조립한다 (이슈 13).
+# 두 가지가 걸려 있다:
+#  1. 인증 게이트는 lifespan 실행 여부와 무관하게 살아 있어야 한다. 기존 API
+#     테스트 상당수가 lifespan 없이 ``TestClient(app)``을 쓴다 — 그때 게이트가
+#     조용히 열려 버리면 "테스트에선 통과, 운영에선 잠김"의 반대(더 나쁜 쪽)가 된다.
+#  2. 저장소는 경로만 받는 순수 파일 스토어라 조립 비용이 사실상 0이다.
+# 경로 규약은 나머지 저장소와 같은 cwd 상대 ``.cache/``.
+app.state.accounts = AccountService(Path(".cache"))
+
+# 게이트를 **CORS보다 먼저 추가**한다 — Starlette은 나중에 추가한 미들웨어가
+# 바깥쪽이므로, 이 순서라야 CORS가 게이트를 감싸 preflight/에러 응답에도
+# CORS 헤더가 붙는다 (게이트는 OPTIONS를 통과시킨다).
+app.add_middleware(AuthGateMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -144,6 +161,7 @@ app.add_middleware(
 )
 
 register_exception_handlers(app)
+app.include_router(accounts_router)
 app.include_router(nodes_router)
 app.include_router(pipeline_router)
 app.include_router(settings_router)

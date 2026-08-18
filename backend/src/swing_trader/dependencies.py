@@ -1,6 +1,6 @@
 """FastAPI Depends 함수들 — 테스트에서 app.dependency_overrides로 mock."""
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from .data_sources import DataSource
 from .settings import SettingsStore
@@ -92,3 +92,45 @@ def get_snapshots(request: Request):
 def get_claude_auth(request: Request):
     """lifespan이 세팅한 ClaudeAuthService — 앱 내 Claude 연결 (이슈 04)."""
     return getattr(request.app.state, "claude_auth", None)
+
+
+# ── 인증 (이슈 13) ──
+# 강제는 앱 레벨 게이트(accounts/gate.py)가 한다. 여기 있는 건 "게이트가 이미
+# 통과시킨 요청에서 사용자를 꺼내 쓰는" 읽기 창구다 — 이슈 14·15가 이 위에 올라간다.
+
+
+def get_accounts(request: Request):
+    """모듈 import 시점에 조립된 ``app.state.accounts`` (AccountService).
+
+    lifespan이 아니라 import 시점에 만드는 이유는 main.py 주석 참조 —
+    lifespan 없이 TestClient를 쓰는 기존 테스트에서도 게이트가 살아 있어야 한다.
+    """
+    return request.app.state.accounts
+
+
+def get_current_user(request: Request):
+    """게이트가 ``scope``에 심어 둔 현재 사용자(PublicUser).
+
+    게이트를 통과한 라우트에서만 호출된다 — 없으면 배선 사고이므로 401.
+    """
+    from .accounts.gate import SCOPE_USER_KEY
+
+    user = request.scope.get(SCOPE_USER_KEY)
+    if user is None:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    return user
+
+
+def require_owner(request: Request):
+    """소유자 전용 라우트용. 게이트의 경로 규칙과 이중 — 라우트가 옮겨져도 남는다."""
+    user = get_current_user(request)
+    if user.role != "owner":
+        raise HTTPException(status_code=403, detail="소유자 계정만 사용할 수 있는 기능입니다.")
+    return user
+
+
+def current_user_of(websocket) -> object | None:
+    """WS 핸들러에서 현재 사용자를 꺼낸다(게이트가 이미 미인증을 끊는다)."""
+    from .accounts.gate import SCOPE_USER_KEY
+
+    return websocket.scope.get(SCOPE_USER_KEY)

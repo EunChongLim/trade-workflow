@@ -1,0 +1,189 @@
+"""인증 API — 부트스트랩 / 로그인 / 로그아웃 / 사용자 관리 (이슈 13 B·C항).
+
+부트스트랩 계열은 "소유자가 아직 없는 앱"을 필요로 하므로, 이 파일 안에서
+``app.state.accounts``를 **빈** 저장소로 갈아 끼운다(루트 conftest가 넣어 준
+공용 저장소 대신). 게이트·미들웨어는 그대로 살아 있다.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from swing_trader.accounts.sessions import SESSION_COOKIE_NAME
+from swing_trader.accounts.service import AccountService
+from swing_trader.main import app
+
+PW = "bootstrap-pass-1234"
+
+
+@pytest.fixture
+def fresh(monkeypatch, tmp_path):
+    """소유자 계정이 아직 없는 앱 + 미인증(쿠키 없는) 클라이언트."""
+    monkeypatch.setattr(app.state, "accounts", AccountService(tmp_path / "acc"))
+    client = TestClient(app)
+    client.cookies.clear()
+    return client
+
+
+# ── B. 첫 기동 부트스트랩 ──
+
+
+def test_locked_app_reports_bootstrap_required(fresh):
+    state = fresh.get("/auth/state").json()
+    assert state == {
+        "bootstrap_required": True,
+        "authenticated": False,
+        "user": None,
+        "locked_reason": None,
+    }
+
+
+def test_data_routes_are_locked_before_bootstrap(fresh):
+    assert fresh.get("/nodes").status_code == 401
+
+
+def test_bootstrap_creates_owner_and_logs_in(fresh):
+    res = fresh.post("/auth/bootstrap", json={"username": "Eunchong", "password": PW})
+    assert res.status_code == 201
+    body = res.json()
+    assert body["id"] == "eunchong"
+    assert body["username"] == "Eunchong"
+    assert body["role"] == "owner"
+    # 이제 데이터 라우트에 도달한다 (쿠키는 응답의 Set-Cookie로 자동 저장)
+    assert fresh.get("/nodes").status_code == 200
+    assert fresh.get("/auth/state").json()["authenticated"] is True
+
+
+def test_bootstrap_is_rejected_once_an_owner_exists(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    again = TestClient(app)
+    again.cookies.clear()
+    res = again.post("/auth/bootstrap", json={"username": "attacker", "password": PW})
+    assert res.status_code == 409
+    assert again.get("/nodes").status_code == 401
+
+
+def test_bootstrap_validates_username_and_password(fresh):
+    assert fresh.post("/auth/bootstrap", json={"username": "a b", "password": PW}).status_code == 422
+    assert (
+        fresh.post("/auth/bootstrap", json={"username": "owner", "password": "short"}).status_code
+        == 422
+    )
+
+
+# ── C. 세션 쿠키 계약 ──
+
+
+def test_session_token_is_httponly_cookie_and_never_in_the_body(fresh):
+    res = fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    raw_cookie = res.headers["set-cookie"]
+    assert "HttpOnly" in raw_cookie
+    assert "SameSite=lax" in raw_cookie.replace("samesite", "SameSite")
+    assert "Path=/" in raw_cookie
+    # 본문에는 토큰도 비밀번호도 없다
+    body = res.text
+    token = fresh.cookies.get(SESSION_COOKIE_NAME)
+    assert token and token not in body
+    assert PW not in body
+    assert "password" not in res.json()
+
+
+def test_secure_flag_is_off_by_default_and_opt_in_by_env(fresh, monkeypatch):
+    plain = fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    assert "Secure" not in plain.headers["set-cookie"]
+
+    monkeypatch.setenv("SWING_TRADER_COOKIE_SECURE", "1")
+    secure = fresh.post("/auth/login", json={"username": "owner", "password": PW})
+    assert "Secure" in secure.headers["set-cookie"]
+
+
+def test_login_rejects_wrong_credentials_without_revealing_which(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    fresh.cookies.clear()
+    wrong_pw = fresh.post("/auth/login", json={"username": "owner", "password": "nope1234"})
+    no_user = fresh.post("/auth/login", json={"username": "ghost", "password": PW})
+    assert wrong_pw.status_code == no_user.status_code == 401
+    assert wrong_pw.json()["detail"] == no_user.json()["detail"]
+
+
+def test_logout_invalidates_the_session_server_side(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    stolen = fresh.cookies.get(SESSION_COOKIE_NAME)
+    assert fresh.post("/auth/logout").status_code == 200
+
+    # 쿠키를 훔쳐 두었어도 서버가 세션을 지웠으므로 통하지 않는다
+    replay = TestClient(app)
+    replay.cookies.set(SESSION_COOKIE_NAME, stolen)
+    assert replay.get("/nodes").status_code == 401
+
+
+def test_login_state_survives_a_new_client_with_the_same_cookie(fresh):
+    """새로고침(새 연결)에도 로그인 상태가 유지된다."""
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    token = fresh.cookies.get(SESSION_COOKIE_NAME)
+    reloaded = TestClient(app)
+    reloaded.cookies.set(SESSION_COOKIE_NAME, token)
+    assert reloaded.get("/auth/state").json()["authenticated"] is True
+
+
+# ── 사용자 관리 (소유자 전용) ──
+
+
+def test_owner_can_create_and_delete_members(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    created = fresh.post("/auth/users", json={"username": "Mate", "password": PW})
+    assert created.status_code == 201
+    assert created.json() == {
+        "id": "mate",
+        "username": "Mate",
+        "role": "member",
+        "created_at": created.json()["created_at"],
+        "disabled": False,
+    }
+    assert [u["id"] for u in fresh.get("/auth/users").json()] == ["mate", "owner"]
+    assert fresh.delete("/auth/users/mate").status_code == 204
+    assert [u["id"] for u in fresh.get("/auth/users").json()] == ["owner"]
+
+
+def test_owner_cannot_be_deleted_or_disabled(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    assert fresh.delete("/auth/users/owner").status_code == 409
+    assert fresh.patch("/auth/users/owner", json={"disabled": True}).status_code == 409
+
+
+def test_disabling_a_member_kills_their_live_session(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    fresh.post("/auth/users", json={"username": "mate", "password": PW})
+
+    mate = TestClient(app)
+    mate.cookies.clear()
+    mate.post("/auth/login", json={"username": "mate", "password": PW})
+    assert mate.get("/nodes").status_code == 200
+
+    fresh.patch("/auth/users/mate", json={"disabled": True})
+    assert mate.get("/nodes").status_code == 401
+
+
+def test_duplicate_username_is_409(fresh):
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    assert fresh.post("/auth/users", json={"username": "OWNER", "password": PW}).status_code == 409
+
+
+# ── 손상 저장소 ──
+
+
+def test_corrupt_user_store_locks_the_app_instead_of_opening_bootstrap(monkeypatch, tmp_path):
+    """빈 저장소로 '회복'하면 아무나 소유자를 만들 수 있게 된다 — 잠근다."""
+    root = tmp_path / "acc"
+    root.mkdir()
+    (root / "users.json").write_text("{ broken", encoding="utf-8")
+    monkeypatch.setattr(app.state, "accounts", AccountService(root))
+
+    client = TestClient(app)
+    client.cookies.clear()
+    state = client.get("/auth/state").json()
+    assert state["bootstrap_required"] is False
+    assert state["locked_reason"]
+    assert client.post("/auth/bootstrap", json={"username": "x", "password": PW}).status_code == 422
+    assert client.get("/nodes").status_code == 401

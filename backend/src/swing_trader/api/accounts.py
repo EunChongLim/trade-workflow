@@ -1,0 +1,191 @@
+"""인증·세션 API — 부트스트랩 / 로그인 / 로그아웃 / 사용자 관리 (이슈 13 B·C항).
+
+세션 토큰은 **HttpOnly 쿠키로만** 나간다. 응답 본문에 토큰을 싣지 않는다 —
+본문에 실리는 순간 XSS 한 번이 곧 세션 탈취가 되고, HttpOnly의 의미가 사라진다.
+
+인증 강제는 이 라우터가 아니라 앱 레벨 게이트(`accounts/gate.py`)가 한다.
+여기 있는 라우트도 같은 게이트를 통과한다 — 공개 경로 4개만 화이트리스트.
+"""
+
+from __future__ import annotations
+
+import os
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
+
+from ..accounts.gate import SCOPE_TOKEN_KEY
+from ..accounts.sessions import SESSION_COOKIE_NAME
+from ..accounts.service import AccountService
+from ..accounts.store import (
+    AccountError,
+    LastOwnerError,
+    OwnerExistsError,
+    PublicUser,
+    UsernameTakenError,
+)
+from ..dependencies import get_accounts, get_current_user
+
+router = APIRouter()
+
+
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+class UserPatch(BaseModel):
+    disabled: bool | None = None
+    password: str | None = None
+
+
+def _cookie_secure() -> bool:
+    """개발 기본은 http라 off. 배포에서 https를 쓸 때 켠다(이슈 17 담당 영역).
+
+    ``SWING_TRADER_COOKIE_SECURE=1``로 켜면 브라우저가 https에서만 쿠키를 보낸다.
+    """
+    return os.environ.get("SWING_TRADER_COOKIE_SECURE", "").strip() in ("1", "true", "yes")
+
+
+def _set_session_cookie(response: Response, token: str, accounts: AccountService) -> None:
+    max_age = int(accounts.sessions.ttl.total_seconds())
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(),
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+
+
+def _token_of(request: Request) -> str | None:
+    # 게이트가 심어 둔 값이 우선(공개 경로에선 비어 있어 쿠키를 직접 읽는다).
+    return request.scope.get(SCOPE_TOKEN_KEY) or request.cookies.get(SESSION_COOKIE_NAME)
+
+
+# ── 공개 경로 (gate.PUBLIC_ROUTES와 일치해야 한다) ──
+
+
+@router.get("/auth/state")
+def auth_state(request: Request, accounts: AccountService = Depends(get_accounts)) -> dict:
+    """로그인 화면이 무엇을 그릴지 결정하는 유일한 공개 정보.
+
+    "부트스트랩이 필요한가 / 이미 로그인했는가"만 알려 준다 —
+    사용자 목록·이름은 미인증 상태에서 노출하지 않는다.
+    """
+    return accounts.state(_token_of(request)).model_dump(mode="json")
+
+
+@router.post("/auth/bootstrap", status_code=201)
+def bootstrap(
+    body: Credentials,
+    response: Response,
+    accounts: AccountService = Depends(get_accounts),
+) -> dict:
+    """최초 1회 소유자 생성. 소유자가 이미 있으면 409 — 재실행 계정 탈취 차단."""
+    try:
+        token, user = accounts.bootstrap_owner(body.username, body.password)
+    except OwnerExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _set_session_cookie(response, token, accounts)
+    return user.model_dump(mode="json")
+
+
+@router.post("/auth/login")
+def login(
+    body: Credentials,
+    response: Response,
+    accounts: AccountService = Depends(get_accounts),
+) -> dict:
+    try:
+        result = accounts.login(body.username, body.password)
+    except AccountError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result is None:
+        # 사용자 없음/비밀번호 불일치/비활성을 구분하지 않는다 — 계정 열거 방지.
+        raise HTTPException(status_code=401, detail="사용자명 또는 비밀번호가 올바르지 않습니다.")
+    token, user = result
+    _set_session_cookie(response, token, accounts)
+    return user.model_dump(mode="json")
+
+
+# ── 인증 필요 ──
+
+
+@router.post("/auth/logout")
+def logout(
+    request: Request,
+    response: Response,
+    accounts: AccountService = Depends(get_accounts),
+) -> dict:
+    accounts.logout(_token_of(request))
+    _clear_session_cookie(response)
+    return {"ok": True}
+
+
+@router.get("/auth/me")
+def me(user: PublicUser = Depends(get_current_user)) -> dict:
+    return user.model_dump(mode="json")
+
+
+# ── 소유자 전용 (게이트의 OWNER_ONLY_ROUTES가 role을 강제) ──
+
+
+@router.get("/auth/users")
+def list_users(accounts: AccountService = Depends(get_accounts)) -> list[dict]:
+    return [u.model_dump(mode="json") for u in accounts.users.list()]
+
+
+@router.post("/auth/users", status_code=201)
+def create_user(
+    body: Credentials, accounts: AccountService = Depends(get_accounts)
+) -> dict:
+    try:
+        user = accounts.create_member(body.username, body.password)
+    except UsernameTakenError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return user.model_dump(mode="json")
+
+
+@router.delete("/auth/users/{user_id}", status_code=204)
+def delete_user(
+    user_id: str, accounts: AccountService = Depends(get_accounts)
+) -> Response:
+    try:
+        deleted = accounts.delete_user(user_id)
+    except LastOwnerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    return Response(status_code=204)
+
+
+@router.patch("/auth/users/{user_id}")
+def patch_user(
+    user_id: str, body: UserPatch, accounts: AccountService = Depends(get_accounts)
+) -> dict:
+    try:
+        if body.disabled is not None:
+            accounts.set_disabled(user_id, body.disabled)
+        if body.password is not None:
+            accounts.set_password(user_id, body.password)
+    except LastOwnerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    user = accounts.users.get(user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    return PublicUser.of(user).model_dump(mode="json")
