@@ -119,12 +119,12 @@ def test_bypassing_a_source_node_is_rejected_with_422(client):
     assert "src" in r.json()["detail"]
 
 
-def test_run_snapshot_records_disabled_flag(client, landmine_source):
+def test_run_snapshot_records_disabled_flag(client, stores, landmine_source):
     client.post(
         "/pipeline/run?workspace=user/bypass-test",
         json=_spec(disabled_filter=True),
     )
-    rec = client.app.state.run_history.latest_for("user/bypass-test")
+    rec = stores.run_history.latest_for("user/bypass-test")
     assert rec is not None
     by_id = {n["id"]: n for n in rec.spec_nodes}
     # 이슈 08의 스펙 diff가 「활성 → 우회」로 읽을 수 있는 근거

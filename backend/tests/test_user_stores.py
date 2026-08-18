@@ -1,0 +1,137 @@
+"""UserStoreRegistry — 인스턴스 수명과 락이 갈리지 않는다는 계약 (이슈 14 A항).
+
+스토어들이 전부 `threading.Lock`을 들고 있다. 같은 사용자에게 인스턴스가 둘이면
+락이 갈라져 원자적 쓰기 보장이 사라지고, `RunHistory`는 in-memory ring buffer까지
+갈린다("방금 돌린 백테스트가 목록에 없다"). 그래서 **사용자당 정확히 1묶음**이
+이 모듈의 계약이고, 여기가 그것을 못 박는다.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from swing_trader.user_data import (
+    MIGRATION_MARKER,
+    UserStoreRegistry,
+    user_root,
+    validate_user_id,
+)
+
+
+@pytest.fixture
+def registry(tmp_path):
+    return UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch")
+
+
+def test_same_user_always_gets_the_same_instances(registry):
+    a = registry.for_user("alice")
+    b = registry.for_user("alice")
+    assert a is b
+    assert a.workspaces is b.workspaces
+    assert a.run_history is b.run_history
+    assert a.settings is b.settings
+    assert a.broker is b.broker
+
+
+def test_different_users_get_different_instances_and_roots(registry):
+    a = registry.for_user("alice")
+    b = registry.for_user("bob")
+    assert a is not b
+    assert a.root != b.root
+    assert a.workspaces is not b.workspaces
+    assert a.run_history is not b.run_history
+
+
+def test_concurrent_first_access_does_not_split_the_instance(registry):
+    """같은 사용자의 동시 첫 요청 2건이 인스턴스를 둘로 만들면 락이 갈린다."""
+    seen: list = []
+    barrier = threading.Barrier(8)
+
+    def grab() -> None:
+        barrier.wait()
+        seen.append(registry.for_user("alice"))
+
+    threads = [threading.Thread(target=grab) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len({id(s) for s in seen}) == 1
+
+
+def test_run_history_ring_is_shared_across_accesses(registry, tmp_path):
+    from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
+
+    spec = PipelineSpec.model_validate({"nodes": [], "edges": []})
+    registry.for_user("alice").run_history.record(
+        spec, PipelineResult(node_results={}, terminal_node_ids=[]), workspace="draft"
+    )
+    # 두 번째 해석에서도 같은 ring을 본다(인스턴스가 갈렸다면 비어 있다)
+    assert len(registry.for_user("alice").run_history.list_for("draft")) == 1
+
+
+# ── 경로 안전 ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("bad", ["../etc", "a/b", "AB", "ab", "", "a" * 33, "-abc", "a b"])
+def test_unsafe_user_ids_are_rejected(registry, bad):
+    with pytest.raises(ValueError):
+        registry.for_user(bad)
+
+
+def test_valid_ids_match_the_issue_13_contract():
+    for good in ("abc", "a-b_c", "testowner", "0" * 32):
+        assert validate_user_id(good) == good
+
+
+def test_root_is_under_the_users_directory(tmp_path):
+    assert user_root(tmp_path, "alice") == tmp_path / "users" / "alice"
+
+
+# ── 소유자 첫 접근 시 이관 (이슈 14 B항 배선) ──────────────────────────────
+
+
+def test_owner_first_access_runs_the_migration_before_building_stores(tmp_path):
+    """이관이 스토어 조립보다 늦으면 소유자는 재시작 전까지 빈 이력을 본다."""
+    cache = tmp_path / "cache"
+    (cache / "workspaces" / "user").mkdir(parents=True)
+    (cache / "workspaces" / "user" / "old.json").write_text(
+        '{"namespace":"user","name":"old","spec":{"nodes":[],"edges":[]},'
+        '"created_at":"2026-01-01T00:00:00+00:00",'
+        '"updated_at":"2026-01-01T00:00:00+00:00"}',
+        encoding="utf-8",
+    )
+
+    registry = UserStoreRegistry(cache, scratch_root=tmp_path / "scratch")
+    stores = registry.for_user("testowner", is_owner=True)
+
+    assert [m.name for m in stores.workspaces.list("user")] == ["old"]
+    assert (stores.root / MIGRATION_MARKER).exists()
+
+
+def test_member_access_never_triggers_the_migration(tmp_path):
+    cache = tmp_path / "cache"
+    (cache / "workspaces" / "user").mkdir(parents=True)
+    (cache / "workspaces" / "user" / "old.json").write_text("{}", encoding="utf-8")
+
+    registry = UserStoreRegistry(cache, scratch_root=tmp_path / "scratch")
+    stores = registry.for_user("member1")
+
+    assert not (stores.root / MIGRATION_MARKER).exists()
+    assert (cache / "workspaces" / "user" / "old.json").exists()
+
+
+def test_a_failing_migration_does_not_break_the_app(tmp_path, monkeypatch):
+    """이관 실패로 앱 전체가 못 뜨면 안 된다 — 원본은 남고 로그로만 시끄럽다."""
+    from swing_trader import user_data
+
+    def boom(*_a, **_k):
+        raise user_data.MigrationError("일부러 실패")
+
+    monkeypatch.setattr(user_data, "migrate_global_to_owner", boom)
+    registry = UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch")
+    stores = registry.for_user("testowner", is_owner=True)
+    assert stores.workspaces.list("user") == []

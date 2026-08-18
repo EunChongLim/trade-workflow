@@ -14,7 +14,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from ..dependencies import get_snapshots, get_workspaces
+from ..dependencies import get_snapshots, get_workspaces, user_stores_of
 from ..nodes import PipelineSpec
 from ..workspaces import Workspace, WorkspaceBroker, WorkspaceMeta, WorkspaceStore
 
@@ -156,7 +156,13 @@ async def workspaces_ws(websocket: WebSocket) -> None:
         await websocket.close(code=1008, reason="invalid namespace prefix")
         return
 
-    broker: WorkspaceBroker = websocket.app.state.broker
+    # 이슈 14 A항 — broker가 사용자별이라 구독자는 **자기 워크스페이스 이벤트만**
+    # 받는다. 이전에는 모든 접속자가 모든 upsert를 받았다(감사 §1.3).
+    stores = user_stores_of(websocket)
+    if stores is None:  # pragma: no cover - 게이트가 먼저 끊는다
+        await websocket.close(code=1008, reason="unauthenticated")
+        return
+    broker: WorkspaceBroker = stores.broker
     await websocket.accept()
     queue = broker.subscribe(prefix)
 

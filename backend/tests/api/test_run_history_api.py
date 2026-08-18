@@ -5,12 +5,15 @@ workspaces API와 동일하게 작은 fake app으로 라우터 격리 검증.
 
 from __future__ import annotations
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from swing_trader.api.run_history import router as run_history_router
 from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
 from swing_trader.run_history import RunHistory
+
+from ..conftest import TEST_OWNER_USERNAME, scoped_app
+
+TEST_OWNER_ID = TEST_OWNER_USERNAME.lower()
 
 
 def _spec() -> PipelineSpec:
@@ -43,16 +46,20 @@ def _result(total_return: float = 0.11) -> PipelineResult:
     return PipelineResult(node_results={"bt": [row]}, terminal_node_ids=["bt"])
 
 
-def _app():
-    app = FastAPI()
-    app.include_router(run_history_router)
-    app.state.run_history = RunHistory(maxlen=10)
+def _app(tmp_path):
+    """이슈 14 — 이력은 사용자별이다. 소유자의 RunHistory를 인메모리로 갈아 끼운다.
+
+    ``stores.run_history``에 대입하는 것이 곧 라우트가 보는 인스턴스를 바꾸는
+    것이다(`get_run_history`가 같은 묶음에서 꺼낸다) — 우회 경로가 없다.
+    """
+    app, stores = scoped_app(run_history_router, root=tmp_path)
+    stores.run_history = RunHistory(maxlen=10)
     return app
 
 
-def test_list_returns_summaries_newest_first():
-    app = _app()
-    h: RunHistory = app.state.run_history
+def test_list_returns_summaries_newest_first(tmp_path):
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     h.record(_spec(), _result(0.05), workspace="user/a")
     h.record(_spec(), _result(0.11), workspace="user/a")
     h.record(_spec(), _result(0.99), workspace="draft")
@@ -72,10 +79,10 @@ def test_list_returns_summaries_newest_first():
         assert "trade_summaries" not in it
 
 
-def test_list_summary_exposes_v2_metric_keys():
+def test_list_summary_exposes_v2_metric_keys(tmp_path):
     """목록 요약은 신규(정직) 지표 기준 — 구버전 판별용 metrics_version 포함."""
-    app = _app()
-    h: RunHistory = app.state.run_history
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     h.record(_spec(), _result(), workspace="user/a")
     c = TestClient(app)
 
@@ -87,10 +94,10 @@ def test_list_summary_exposes_v2_metric_keys():
     assert s["metrics_version"] == 2
 
 
-def test_list_summary_marks_legacy_runs_with_missing_version():
+def test_list_summary_marks_legacy_runs_with_missing_version(tmp_path):
     """v1 기록엔 metrics_version이 없다 — 프론트가 '구버전 지표' 배지를 다는 근거."""
-    app = _app()
-    h: RunHistory = app.state.run_history
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     legacy = PipelineResult(
         node_results={
             "bt": [{"ticker": "005930", "metrics": {"total_return": 0.3}}]
@@ -107,16 +114,16 @@ def test_list_summary_marks_legacy_runs_with_missing_version():
     assert s["cagr"] is None
 
 
-def test_list_empty_workspace_returns_empty_list():
-    c = TestClient(_app())
+def test_list_empty_workspace_returns_empty_list(tmp_path):
+    c = TestClient(_app(tmp_path))
     r = c.get("/run-history", params={"workspace": "user/none"})
     assert r.status_code == 200
     assert r.json() == []
 
 
-def test_detail_returns_full_record():
-    app = _app()
-    h: RunHistory = app.state.run_history
+def test_detail_returns_full_record(tmp_path):
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     rec = h.record(_spec(), _result(), workspace="user/a")
     c = TestClient(app)
 
@@ -133,8 +140,8 @@ def test_detail_returns_full_record():
     assert s["daily_node_counts"][0]["items"][0]["count"] == 1
 
 
-def test_detail_missing_returns_404():
-    c = TestClient(_app())
+def test_detail_missing_returns_404(tmp_path):
+    c = TestClient(_app(tmp_path))
     assert c.get("/run-history/nope").status_code == 404
 
 
@@ -157,10 +164,10 @@ def _spec_period(start: str, end: str) -> PipelineSpec:
     })
 
 
-def test_list_item_carries_backtest_period():
+def test_list_item_carries_backtest_period(tmp_path):
     """기간이 다른 런이 나란히 놓여도 구분되게 — 목록에 start~end (이슈 08 의존)."""
-    app = _app()
-    h: RunHistory = app.state.run_history
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
     h.record(_spec(), _result(), workspace="user/a")  # 기간 없는 스펙
     c = TestClient(app)
@@ -172,9 +179,9 @@ def test_list_item_carries_backtest_period():
     assert items[1]["end_date"] == "2024-12-30"
 
 
-def test_list_item_carries_experiment_counter():
-    app = _app()
-    h: RunHistory = app.state.run_history
+def test_list_item_carries_experiment_counter(tmp_path):
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
     h.record(_spec_period("2023-01-02", "2024-12-30"), _result(), workspace="user/a")
     c = TestClient(app)
@@ -187,10 +194,10 @@ def test_list_item_carries_experiment_counter():
     assert items[1]["in_sample_repeat"] == 1
 
 
-def test_legacy_records_get_positional_experiment_index():
+def test_legacy_records_get_positional_experiment_index(tmp_path):
     """카운터가 없던 시절의 기록은 목록 위치로 번호를 매긴다 (빈칸 대신)."""
-    app = _app()
-    h: RunHistory = app.state.run_history
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
     for _ in range(3):
         rec = h.record(_spec(), _result(), workspace="user/a")
         rec.experiment_index = 0  # 구 기록 재현

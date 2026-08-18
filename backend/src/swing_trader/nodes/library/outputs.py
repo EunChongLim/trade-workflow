@@ -7,6 +7,7 @@ from pydantic import Field
 
 from ..base import ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
+from ..sandbox import UnsafeOutputPathError, outputs_root, safe_output_path
 
 
 class ResultListOutputNode(OutputNode):
@@ -29,7 +30,10 @@ class ResultListOutputNode(OutputNode):
 class ExcelDownloadOutputParams(ParamsBase):
     filename: str = Field(
         min_length=1,
-        description="저장할 xlsx 파일 경로 (절대 또는 cwd 상대).",
+        description=(
+            "저장할 xlsx 파일 이름 — 내 출력 폴더(.cache/users/<나>/outputs) "
+            "기준 상대 경로. 절대경로·드라이브·상위 폴더(..)는 거부된다."
+        ),
     )
     include_columns: list[str] | None = Field(
         default=None,
@@ -58,4 +62,20 @@ class ExcelDownloadOutputNode(OutputNode):
                     message=f"include_columns missing from input: {missing}",
                 )
             to_save = df[self.params.include_columns]
-        to_save.to_excel(self.params.filename, index=False)
+        to_save.to_excel(self._resolve_target(context), index=False)
+
+    def _resolve_target(self, context: ExecutionContext):
+        """쓸 경로 — 사용자 컨텍스트가 있으면 그 출력 폴더 안으로 **강제**한다.
+
+        경로 이탈은 조용히 정규화하지 않고 `NodeContractError`로 알린다
+        (이슈 14 D항 — "사용자가 파일이 어디 갔는지 헤매지 않게").
+        """
+        if context.user_data_root is None:
+            return self.params.filename
+        root = outputs_root(context.user_data_root)
+        try:
+            target = safe_output_path(root, self.params.filename, what="엑셀 저장")
+        except UnsafeOutputPathError as e:
+            raise NodeContractError(type_name=self.type_name, message=str(e)) from e
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target

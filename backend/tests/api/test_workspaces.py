@@ -5,24 +5,27 @@ settings API와 동일하게 작은 fake app으로 라우터를 격리 검증 �
 
 from __future__ import annotations
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from swing_trader.api.workspaces import router as workspaces_router
-from swing_trader.workspaces import WorkspaceStore
+from swing_trader.user_data import UserStores
+
+from ..conftest import TEST_OWNER_USERNAME, scoped_app
+
+TEST_OWNER_ID = TEST_OWNER_USERNAME.lower()
 
 
+# 이슈 14 — 라우터는 이제 "요청 → 사용자 → 그 사용자의 저장소"를 거친다.
+# fake app에도 진짜 게이트 + 진짜 사용자 레지스트리를 달고, 저장소는 앱 전역이
+# 아니라 **소유자의 것**을 꺼내 쓴다. broker도 사용자별이라 따로 만들지 않는다.
 def _app(tmp_path, *, with_broker: bool = False):
-    from swing_trader.workspaces import WorkspaceBroker
-
-    app = FastAPI()
-    app.include_router(workspaces_router)
-    broker = WorkspaceBroker() if with_broker else None
-    app.state.broker = broker
-    app.state.workspaces = WorkspaceStore(
-        tmp_path / "workspaces", broker=broker
-    )
+    app, _ = scoped_app(workspaces_router, root=tmp_path)
     return app
+
+
+def _stores(app) -> "UserStores":
+    """이 app에서 소유자의 저장소 묶음 — 라우트가 보는 것과 같은 인스턴스."""
+    return app.state.user_stores.for_user(TEST_OWNER_ID, is_owner=True)
 
 
 def test_put_then_get_round_trips(tmp_path):
@@ -94,11 +97,9 @@ def test_put_overwrite_snapshots_previous(tmp_path):
     사용자 실수(오타 이름으로 기존 워크스페이스 upsert) 복구 경로.
     AI 쓰기(chat tools)만 백업하던 비대칭 해소 (.scratch/streamsets-ux/issues/01).
     """
-    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
 
     app = _app(tmp_path)
-    snaps = WorkspaceSnapshotStore(tmp_path / "snap")
-    app.state.snapshots = snaps
+    snaps = _stores(app).snapshots
     c = TestClient(app)
 
     c.put(
@@ -114,18 +115,16 @@ def test_put_overwrite_snapshots_previous(tmp_path):
     assert snaps.count("user", "h1") == 1
 
     # 복원하면 직전(원본) 상태로 돌아온다
-    store = app.state.workspaces
+    store = _stores(app).workspaces
     assert snaps.restore("user", "h1", store) is True
     assert store.get("user", "h1").label == "원본"
 
 
 def test_put_new_workspace_creates_no_snapshot(tmp_path):
     """신규 생성 PUT은 스냅샷을 만들지 않는다 — save() 호출자 계약 유지."""
-    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
 
     app = _app(tmp_path)
-    snaps = WorkspaceSnapshotStore(tmp_path / "snap")
-    app.state.snapshots = snaps
+    snaps = _stores(app).snapshots
     c = TestClient(app)
 
     r = c.put("/workspaces/user/fresh", json={"spec": {"nodes": [], "edges": []}})
@@ -284,15 +283,14 @@ def test_draft_put_then_get_round_trips(tmp_path):
 
 def test_draft_put_never_snapshots(tmp_path):
     """디바운스 자동저장 경로 — 스냅샷 회전을 오염시키지 않는다 (AI 쓰기만 스냅샷)."""
-    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
 
     app = _app(tmp_path)
-    app.state.snapshots = WorkspaceSnapshotStore(tmp_path / "snap")
+    snaps = _stores(app).snapshots
     c = TestClient(app)
     spec = {"nodes": [], "edges": []}
     c.put("/draft", json={"spec": spec})
     c.put("/draft", json={"spec": spec})
-    assert app.state.snapshots.count("draft", "draft") == 0
+    assert snaps.count("draft", "draft") == 0
 
 
 def test_draft_put_tolerates_work_in_progress_graph(tmp_path):

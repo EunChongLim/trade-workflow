@@ -16,6 +16,7 @@ from pydantic import Field
 
 from ..base import ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
+from ..sandbox import UnsafeOutputPathError, safe_output_path
 
 _DEFAULT_DB_PATH = ".cache/swing-trader.db"
 _RESERVED_COLUMNS = {"ticker", "name", "reference_date"}
@@ -57,7 +58,7 @@ class DiscoveryPersistOutputNode(OutputNode):
                 ),
             )
 
-        db_path = Path(params.db_path)
+        db_path = self._resolve_db_path(params, context)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         ref_date = context.now().isoformat()
 
@@ -96,6 +97,28 @@ class DiscoveryPersistOutputNode(OutputNode):
                     "(reference_date, ticker, name, extra) VALUES (?, ?, ?, ?)",
                     rows_to_insert,
                 )
+
+
+    def _resolve_db_path(
+        self, params: DiscoveryPersistParams, context: ExecutionContext
+    ) -> Path:
+        """발굴 DB 경로 — 사용자 컨텍스트가 있으면 **내 데이터 폴더 안**으로 (이슈 14).
+
+        기존 워크스페이스에 저장된 스펙은 대부분 기본값 `.cache/swing-trader.db`를
+        그대로 들고 있다. 그 값을 상대 경로로 취급해 `<내 폴더>/.cache/...`에
+        묻어 버리면 이관해 둔 발굴 이력과 다른 파일을 보게 된다 — 그래서 **옛
+        기본값만 이관된 `<내 폴더>/swing-trader.db`로 매핑**한다. 그 외 값은
+        내 폴더 기준 상대 경로로 해석하고, 벗어나는 시도는 명확히 거부한다.
+        """
+        if context.user_data_root is None:
+            return Path(params.db_path)
+        root = Path(context.user_data_root)
+        if params.db_path.replace("\\", "/") == _DEFAULT_DB_PATH:
+            return root / "swing-trader.db"
+        try:
+            return safe_output_path(root, params.db_path, what="발굴 DB")
+        except UnsafeOutputPathError as e:
+            raise NodeContractError(type_name=self.type_name, message=str(e)) from e
 
 
 def _coerce_json_value(v):

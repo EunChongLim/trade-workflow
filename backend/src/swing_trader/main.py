@@ -21,7 +21,7 @@ from .data_sources.errors import DataSourceError
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
-from .workspaces import WorkspaceBroker, WorkspaceStore
+from .user_data import UserStoreRegistry
 
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
 # 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
@@ -40,12 +40,12 @@ async def lifespan(app: FastAPI):
     app.state.data_source = CachedDataSource(base, cache_dir=cache_dir)
     # 동시 in-flight 캡 (ADR 0004 "추가") — 영속 설정을 시작 시 공유
     # KisClient에 적용. 설정 PUT이 같은 클라이언트에 라이브 반영.
+    # **전역 설정**: 공유 자원 정책 + 거래 평면만. 개인 취향(chat_model 등)은
+    # 사용자별 저장소로 갈렸다 (이슈 14 C항 — user_data.PERSONAL_SETTING_KEYS).
     app.state.settings = SettingsStore(cache_dir / "settings.json")
-    # Claude–Canvas 협업 워크스페이스 저장소 + WS push broker (ADR 0007 결정 3·5번).
-    app.state.broker = WorkspaceBroker()
-    app.state.workspaces = WorkspaceStore(
-        cache_dir / "workspaces", broker=app.state.broker
-    )
+    # 워크스페이스 저장소·broker·스냅샷·실행 이력·AI 대화는 **사용자별**이라
+    # 여기서 조립하지 않는다 — `app.state.user_stores`(아래 import 시점 배선)가
+    # 요청의 사용자를 보고 해석한다 (ADR 0007 결정 3·5번은 사용자 안에서 유효).
     app.state.kis_client = base.client
     base.client.set_limit(
         app.state.settings.get("max_inflight", DEFAULT_MAX_INFLIGHT)
@@ -73,43 +73,15 @@ async def lifespan(app: FastAPI):
 
     app.state.disclosure_source = DartDisclosureSource(cache_dir)
     app.state.issue_judge = ClaudeIssueJudge(cache_dir / "issue_judge")
-    # AI 패널 RunHistory — POST·WS 양 파이프라인 실행 결과 ring buffer (ADR 0010).
-    from .run_history import RunHistory
-
-    # 이력 승격으로 레코드가 커져(거래 전량+curve) ring 50→30 하향
-    app.state.run_history = RunHistory(maxlen=30, path=cache_dir / "run_history.jsonl")
-    # 워크스페이스 스냅샷 저장소 (ADR 0010) — 쓰기 전 자동 백업·복원.
-    # AI 쓰기(chat tools) + 사용자 PUT 덮어쓰기 양쪽이 공유 — 사용자 저장이
-    # 회전에 끼므로 keep을 20→50 상향 (파일 수 KB, 비용 무시 가능).
-    from .chat.snapshots import WorkspaceSnapshotStore
-
-    app.state.snapshots = WorkspaceSnapshotStore(
-        cache_dir / "workspace_snapshots", keep=50
-    )
-    # AI 패널 채팅 매니저 (ADR 0010 Task 10) — ClaudeAgentAdapter(OAuth·키0)
-    # + ChatSessionManager. chat_model·턴 타임아웃은 어댑터가 settings를
-    # 매 턴 재조회(핫 반영 — PUT 후 다음 턴부터 적용).
-    from .chat.agent import ClaudeAgentAdapter
+    # AI 패널 RunHistory·스냅샷·채팅 매니저는 **사용자별** — user_stores가 지연
+    # 조립한다 (이슈 14 A항). 여기 남는 것은 전역 자원뿐이다.
     from .chat.auth import ClaudeAuthService
-    from .chat.session import ChatSessionManager
-    from .chat.tools import ChatToolService
 
     # Claude 연결 (이슈 04) — 저장된 장기 토큰을 env로 복원.
-    # 어댑터·judge 스폰 전에 생성해 CLAUDE_CODE_OAUTH_TOKEN 주입이 선행되게 한다.
+    # **전역 1벌이 의도된 자원**이다: 앱 내 AI는 소유자 구독을 공유한다
+    # (PRD 명시 비목표 — UI가 그 사실을 고지한다). 어댑터·judge 스폰 전에
+    # 생성해 CLAUDE_CODE_OAUTH_TOKEN 주입이 선행되게 한다.
     app.state.claude_auth = ClaudeAuthService(cache_dir / "chat")
-
-    chat_tools = ChatToolService(
-        workspaces=app.state.workspaces,
-        snapshots=app.state.snapshots,
-        run_history=app.state.run_history,
-        scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
-    )
-    chat_adapter = ClaudeAgentAdapter(
-        chat_tools,
-        settings=app.state.settings,
-        state_dir=cache_dir / "chat",
-    )
-    app.state.chat_manager = ChatSessionManager(chat_adapter, log_dir=cache_dir / "chat")
     # Phase 2 EOD 스케줄러 (ADR 0005 개정 S4) — 백엔드 내 얇은
     # BackgroundScheduler(별 데몬 아님). 매 영업일 KST 15:40 활성 스펙
     # 자동 구동 + 기동 catch-up 1회(오늘만). 결정 로직은 run_eod 공유.
@@ -147,6 +119,17 @@ app = FastAPI(title="swing-trader", lifespan=lifespan)
 #  2. 저장소는 경로만 받는 순수 파일 스토어라 조립 비용이 사실상 0이다.
 # 경로 규약은 나머지 저장소와 같은 cwd 상대 ``.cache/``.
 app.state.accounts = AccountService(Path(".cache"))
+
+# 사용자별 저장소 레지스트리도 **같은 이유로 import 시점**이다 (이슈 14 A항):
+# 격리는 lifespan 실행 여부에 기대면 안 된다. 실제 스토어는 사용자별 지연
+# 생성이라 여기서 드는 비용은 0이고, 소유자의 첫 접근 때 전역 데이터 이관
+# (이슈 14 B항)이 스토어 조립 **전에** 한 번 돈다.
+app.state.user_stores = UserStoreRegistry(
+    Path(".cache"),
+    # AI의 `create_dev_issue`는 저장소의 개발 백로그에 쓴다 — 제품 데이터가
+    # 아니라 개발 산출물이라 사용자별로 쪼개지 않는다.
+    scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
+)
 
 # 게이트를 **CORS보다 먼저 추가**한다 — Starlette은 나중에 추가한 미들웨어가
 # 바깥쪽이므로, 이 순서라야 CORS가 게이트를 감싸 preflight/에러 응답에도

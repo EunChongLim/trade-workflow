@@ -2,6 +2,12 @@
 
 매 테스트마다 노드 레지스트리를 비우고, FastAPI 앱의 TestClient를 생성한다.
 lifespan에서 register_all_nodes()가 다시 호출되어 라이브러리가 등록된다.
+
+이슈 14 이후: 워크스페이스·실행 이력·AI 대화·스냅샷은 **사용자별**이고, 루트
+conftest의 autouse 픽스처가 그 레지스트리를 tmp 뿌리로 옮겨 둔다. 그래서 예전에
+여기 있던 "실 `.cache/run_history.jsonl`에 append하지 않도록 인메모리로 교체"
+꼼수는 필요 없어졌다 — 실 파일에 닿을 경로 자체가 없다. 저장소를 갈아 끼워야
+하는 테스트는 루트 conftest의 ``stores`` 픽스처를 쓴다.
 """
 
 import pytest
@@ -9,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from swing_trader.main import app
 from swing_trader.nodes.registry import clear_registry
-from swing_trader.run_history import RunHistory
 
 
 @pytest.fixture(autouse=True)
@@ -23,10 +28,4 @@ def _clean_registry():
 def client():
     # TestClient의 context manager가 lifespan을 트리거 → startup에서 register_all_nodes
     with TestClient(app) as c:
-        # lifespan의 RunHistory(path=.cache/run_history.jsonl)를 인메모리로 격리 —
-        # 성공 실행 테스트가 실 파일(AI 패널 데이터원)에 기록을 남기지 않도록.
-        # 주의: lifespan의 ChatToolService는 기동 시점의 실 RunHistory를 캡처 — 이 swap 후
-        # 둘은 다른 인스턴스다(채팅 도구 경유 런 조회 통합 테스트를 여기 쓰지 말 것). 또한
-        # lifespan의 _load_and_compact가 실 파일을 rewrite하므로 무접촉 보장은 아님(append만 차단).
-        c.app.state.run_history = RunHistory()
         yield c

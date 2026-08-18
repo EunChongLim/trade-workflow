@@ -13,8 +13,18 @@ def get_data_source(request: Request) -> DataSource:
 
 
 def get_settings(request: Request) -> SettingsStore:
-    """lifespan이 ``app.state.settings``에 세팅한 단일 저장소를 반환."""
+    """**전역** 설정 저장소 — 공유 자원 정책 + 거래 평면 (이슈 14 C항).
+
+    여기 남는 키: ``max_inflight``(KIS 동시 in-flight 캡 — 멤버가 바꾸면 남의
+    실행에 영향을 준다), 자동매매 활성 스펙/중지 플래그(소유자 전용, 이슈 15).
+    개인 취향 키는 ``get_user_settings``로 갈렸다.
+    """
     return request.app.state.settings
+
+
+def get_user_settings(request: Request) -> SettingsStore:
+    """**개인** 설정 저장소 — 자기 실행에만 영향을 주는 키 (chat_model 등)."""
+    return get_user_stores(request).settings
 
 
 def get_kis_client(request: Request):
@@ -56,37 +66,38 @@ def get_issue_judge(request: Request):
 
 
 def get_workspaces(request: Request) -> WorkspaceStore:
-    """lifespan이 세팅한 ``app.state.workspaces`` 단일 저장소를 반환.
+    """**현재 사용자의** 워크스페이스 저장소 ([ADR 0007], 이슈 14 A항).
 
-    Claude–Canvas 협업 워크스페이스 API ([ADR 0007]) 의존성.
+    이슈 14 전에는 ``app.state.workspaces`` 전역 1벌이었다. 이제 경로만
+    ``.cache/users/<user_id>/workspaces``로 갈린다 — 생성자는 그대로다.
     """
-    return request.app.state.workspaces
+    return get_user_stores(request).workspaces
 
 
 def get_run_history(request: Request):
-    """lifespan이 세팅한 RunHistory. AI 패널 read_backtest_result의 데이터원."""
-    return getattr(request.app.state, "run_history", None)
+    """현재 사용자의 RunHistory. AI 패널 read_backtest_result의 데이터원."""
+    return get_user_stores(request).run_history
 
 
 def get_broker(request: Request) -> WorkspaceBroker:
-    """lifespan이 세팅한 ``app.state.broker`` 워크스페이스 pub/sub broker.
+    """현재 사용자의 워크스페이스 pub/sub broker ([ADR 0007] 결정 5번).
 
-    `/ws/workspaces` push 채널 의존성 ([ADR 0007] 결정 5번).
+    broker가 사용자별이라 ``/ws/workspaces`` 구독자는 **자기 upsert만** 받는다.
     """
-    return request.app.state.broker
+    return get_user_stores(request).broker
 
 
 def get_chat_manager(request: Request):
-    """lifespan이 세팅한 ChatSessionManager (ADR 0010). AI 패널 채팅 단일 세션.
+    """현재 사용자의 ChatSessionManager (ADR 0010) — 대화·SDK 세션·턴 락 전부 개인.
 
-    실어댑터 미구성(Task 10 이전)이면 None — 라우트에서 503 처리.
+    어댑터 조립 실패(SDK 미설치 등)면 None — 라우트에서 503 처리.
     """
-    return getattr(request.app.state, "chat_manager", None)
+    return get_user_stores(request).chat_manager
 
 
 def get_snapshots(request: Request):
-    """lifespan이 세팅한 WorkspaceSnapshotStore — AI 쓰기 백업·되돌리기."""
-    return getattr(request.app.state, "snapshots", None)
+    """현재 사용자의 WorkspaceSnapshotStore — AI 쓰기 백업·되돌리기."""
+    return get_user_stores(request).snapshots
 
 
 def get_claude_auth(request: Request):
@@ -134,3 +145,37 @@ def current_user_of(websocket) -> object | None:
     from .accounts.gate import SCOPE_USER_KEY
 
     return websocket.scope.get(SCOPE_USER_KEY)
+
+
+# ── 사용자별 저장소 해석 (이슈 14 A항) ──
+# 요청 → 사용자 → 그 사용자의 저장소 묶음. **모든 분석 평면 DI가 이 한 층을
+# 거친다** — 라우트 시그니처는 그대로 두고 해석만 여기서 갈리게 하는 것이 요점.
+
+
+def get_user_store_registry(request: Request):
+    """import 시점에 조립된 ``app.state.user_stores`` (UserStoreRegistry)."""
+    registry = getattr(request.app.state, "user_stores", None)
+    if registry is None:  # pragma: no cover - 배선 사고 방어
+        raise HTTPException(status_code=503, detail="사용자 저장소가 배선되지 않았습니다.")
+    return registry
+
+
+def get_user_stores(request: Request):
+    """현재 사용자의 저장소 묶음(UserStores). 인증이 없으면 401."""
+    user = get_current_user(request)
+    return get_user_store_registry(request).for_user(
+        user.id, is_owner=user.role == "owner"
+    )
+
+
+def user_stores_of(websocket):
+    """WS 판(``/ws/chat``·``/ws/workspaces``·``/ws/pipeline/run``)의 같은 해석.
+
+    HTTP와 같은 레지스트리를 타므로 **같은 인스턴스**가 나온다 — 락이 갈리지 않는다.
+    게이트가 미인증을 이미 끊으므로 여기 도달하면 사용자는 반드시 있다.
+    """
+    user = current_user_of(websocket)
+    registry = getattr(websocket.app.state, "user_stores", None)
+    if user is None or registry is None:
+        return None
+    return registry.for_user(user.id, is_owner=getattr(user, "role", None) == "owner")

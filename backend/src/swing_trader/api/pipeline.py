@@ -18,8 +18,9 @@ from ..dependencies import (
     get_disclosure_source,
     get_issue_judge,
     get_ledger,
-    get_run_history,
     get_trade_client,
+    get_user_stores,
+    user_stores_of,
 )
 from ..nodes import (
     ExecutionContext,
@@ -82,7 +83,7 @@ def run_pipeline(
     ledger=Depends(get_ledger),
     disclosure_source=Depends(get_disclosure_source),
     issue_judge=Depends(get_issue_judge),
-    run_history=Depends(get_run_history),
+    stores=Depends(get_user_stores),
 ) -> PipelineResult:
     # workspace(캔버스 키)는 검증 없이 그대로 기록 — None=외부 호출의 정직한
     # 표현 (스펙 §1). 형식 검증은 채팅 도구 경로의 몫.
@@ -96,10 +97,11 @@ def run_pipeline(
         ledger=ledger,
         disclosure_source=disclosure_source,
         issue_judge=issue_judge,
+        # 이슈 14 D항 — 파일 쓰기 노드(엑셀·발굴 DB)의 경계. 이 밖으로는 못 쓴다.
+        user_data_root=stores.root,
     )
     result = Pipeline(spec).run(context)
-    if run_history is not None:
-        run_history.record(spec, result, workspace=workspace)
+    stores.run_history.record(spec, result, workspace=workspace)
     return result
 
 
@@ -186,6 +188,13 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
     # 검증 없음(None 허용) — run_in_thread가 클로저로 캡처.
     run_workspace: str | None = first.get("workspace") or None
 
+    # 이슈 14 A항 — 실행 이력과 파일 출력 경계가 **접속한 사용자의 것**이다.
+    stores = user_stores_of(websocket)
+    if stores is None:  # pragma: no cover - 게이트가 먼저 끊는다
+        await websocket.send_json({"type": "fatal", "message": "로그인이 필요합니다."})
+        await websocket.close()
+        return
+
     data_source: DataSource = websocket.app.state.data_source
     trade_client = getattr(websocket.app.state, "trade_client", None)
     ledger = getattr(websocket.app.state, "ledger", None)
@@ -220,20 +229,19 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 disclosure_source=disclosure_source,
                 issue_judge=issue_judge,
                 cancel_event=cancel_event,
+                user_data_root=stores.root,
             )
             result = Pipeline(spec).run_with_progress(
                 context=context,
                 progress_callback=emit_and_collect,
                 cancel_event=cancel_event,
             )
-            run_history = getattr(websocket.app.state, "run_history", None)
-            if run_history is not None:
-                run_history.record(
-                    spec,
-                    result,
-                    workspace=run_workspace,
-                    daily_node_counts=daily_counts_acc or None,
-                )
+            stores.run_history.record(
+                spec,
+                result,
+                workspace=run_workspace,
+                daily_node_counts=daily_counts_acc or None,
+            )
             emit({"type": "done", "result": result.model_dump()})
         except PipelineCancelledError as e:
             emit({"type": "cancelled", "message": str(e)})

@@ -12,6 +12,19 @@ from swing_trader.main import app
 from swing_trader.nodes.pipeline import PipelineSpec
 from swing_trader.workspaces import WorkspaceStore
 
+from ..conftest import TEST_OWNER_USERNAME, scoped_app
+
+TEST_OWNER_ID = TEST_OWNER_USERNAME.lower()
+
+
+def _stores(app_):
+    """이슈 14 — 대화·워크스페이스·스냅샷이 전부 **사용자별**이다.
+
+    라우트가 보는 것과 같은 인스턴스를 꺼내 갈아 끼운다(전역 `app.state`를
+    덮던 자리). 갈아 끼운 것이 실제로 쓰이지 않으면 테스트가 그 자리에서 깨진다.
+    """
+    return app_.state.user_stores.for_user(TEST_OWNER_ID, is_owner=True)
+
 
 class FakeAdapter:
     async def send(self, text, *, workspace, conversation):
@@ -25,14 +38,13 @@ class FakeAdapter:
 @pytest.fixture
 def client(tmp_path):
     with TestClient(app) as c:
-        # lifespan이 state를 세팅한 뒤 테스트 격리용으로 덮어쓴다
-        c.app.state.chat_manager = ChatSessionManager(FakeAdapter(), log_dir=tmp_path / "chat")
-        c.app.state.workspaces = WorkspaceStore(tmp_path / "ws")
-        c.app.state.snapshots = WorkspaceSnapshotStore(tmp_path / "snap")
+        # 소유자의 저장소 묶음을 테스트 격리용으로 덮어쓴다 (autouse 픽스처가
+        # 레지스트리 뿌리를 이미 tmp로 옮겨 뒀다 — 실 `.cache/` 무접촉)
+        st = _stores(c.app)
+        st.chat_manager = ChatSessionManager(FakeAdapter(), log_dir=tmp_path / "chat")
+        st.workspaces = WorkspaceStore(tmp_path / "ws")
+        st.snapshots = WorkspaceSnapshotStore(tmp_path / "snap")
         yield c
-        # chat_manager는 lifespan이 세팅하지 않는 키 — 누수 방지를 위해 명시 제거
-        if hasattr(c.app.state, "chat_manager"):
-            delattr(c.app.state, "chat_manager")
 
 
 def test_ws_chat_roundtrip(client):
@@ -115,7 +127,7 @@ def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
     adapter = SlowAdapter()
     manager = ChatSessionManager(adapter, log_dir=tmp_path / "chat")
     with TestClient(app) as c:
-        c.app.state.chat_manager = manager
+        _stores(c.app).chat_manager = manager
         try:
             with c.websocket_connect("/ws/chat") as ws:
                 ws.send_json({"text": "긴 작업", "context": {"workspace": "draft"}})
@@ -132,8 +144,7 @@ def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
                 ws.send_json({"text": "다음 턴", "context": {"workspace": "draft"}})
                 assert ws.receive_json()["type"] == "assistant_text"
         finally:
-            if hasattr(app.state, "chat_manager"):
-                delattr(app.state, "chat_manager")
+            _stores(c.app).chat_manager = None
 
 
 # ── 대화 다중화 API (.scratch/ai-panel-conversations/01) ─────────────────────
@@ -201,8 +212,8 @@ def test_conversation_api_validation(client):
 
 
 def test_restore_snapshot_endpoint(client):
-    store: WorkspaceStore = client.app.state.workspaces
-    snaps: WorkspaceSnapshotStore = client.app.state.snapshots
+    store: WorkspaceStore = _stores(client.app).workspaces
+    snaps: WorkspaceSnapshotStore = _stores(client.app).snapshots
     spec_a = PipelineSpec.model_validate(
         {"nodes": [{"id": "a", "type": "t", "params": {}}], "edges": []})
     store.put("user", "w1", spec=spec_a)
@@ -331,8 +342,8 @@ def test_claude_auth_open_login(auth_client):
 
 def test_restore_snapshot_supports_draft(client):
     """AI의 draft 수정 되돌리기 — ("draft","draft") 허용 (이슈 02)."""
-    store: WorkspaceStore = client.app.state.workspaces
-    snaps: WorkspaceSnapshotStore = client.app.state.snapshots
+    store: WorkspaceStore = _stores(client.app).workspaces
+    snaps: WorkspaceSnapshotStore = _stores(client.app).snapshots
     spec_a = PipelineSpec.model_validate(
         {"nodes": [{"id": "a", "type": "t", "params": {}}], "edges": []})
     store.put("draft", "draft", spec=spec_a)
@@ -363,13 +374,11 @@ def test_restore_snapshot_invalid_name_returns_422(client):
 # I-2 + M-1: 미배선 가드 — chat_manager 없으면 503 / WS 1013
 # lifespan이 이제 chat_manager를 배선하므로, chat_router만 탑재한
 # 미니 앱(lifespan 없음)으로 미배선 경로를 검증한다.
-def test_unwired_guard_returns_503_and_ws_1013():
-    from fastapi import FastAPI
+def test_unwired_guard_returns_503_and_ws_1013(tmp_path):
     from swing_trader.api.chat import router as chat_r
 
-    mini = FastAPI()
-    mini.include_router(chat_r)
-    # chat_manager 미배선 상태 그대로
+    mini, stores = scoped_app(chat_r, root=tmp_path)
+    stores.chat_manager = None  # 어댑터 미배선(SDK 미설치 등)을 흉내
     with TestClient(mini) as c:
         assert c.get("/chat/history").status_code == 503
         assert c.post("/chat/reset").status_code == 503
@@ -399,7 +408,7 @@ class ErrorThenOkAdapter:
 def test_ws_error_then_retry_same_connection(tmp_path):
     manager = ChatSessionManager(ErrorThenOkAdapter(), log_dir=tmp_path / "chat")
     with TestClient(app) as c:
-        c.app.state.chat_manager = manager
+        _stores(c.app).chat_manager = manager
         try:
             with c.websocket_connect("/ws/chat") as ws:
                 # 첫 턴 — error 이벤트 수신
@@ -417,8 +426,7 @@ def test_ws_error_then_retry_same_connection(tmp_path):
                         break
                 assert events[-1] == "done"
         finally:
-            if hasattr(app.state, "chat_manager"):
-                delattr(app.state, "chat_manager")
+            _stores(c.app).chat_manager = None
 
 
 # M-2-2: 스트림 중 끊김 → 재연결 (lock 회귀 가드)
@@ -434,7 +442,7 @@ class MultiEventAdapter:
 def test_ws_disconnect_and_reconnect(tmp_path):
     manager = ChatSessionManager(MultiEventAdapter(), log_dir=tmp_path / "chat")
     with TestClient(app) as c:
-        c.app.state.chat_manager = manager
+        _stores(c.app).chat_manager = manager
         try:
             # 첫 연결 — 이벤트 1개만 받고 with 블록 탈출(끊김)
             with c.websocket_connect("/ws/chat") as ws:
@@ -452,5 +460,4 @@ def test_ws_disconnect_and_reconnect(tmp_path):
                         break
                 assert events[-1] == "done"
         finally:
-            if hasattr(app.state, "chat_manager"):
-                delattr(app.state, "chat_manager")
+            _stores(c.app).chat_manager = None

@@ -22,6 +22,7 @@ from ..dependencies import (
     get_claude_auth,
     get_snapshots,
     get_workspaces,
+    user_stores_of,
 )
 from .workspaces import validate_name, validate_namespace
 
@@ -239,7 +240,10 @@ def claude_auth_open_login(body: OpenLoginBody, auth=Depends(get_claude_auth)) -
 
 @router.websocket("/ws/chat")
 async def chat_ws(websocket: WebSocket) -> None:
-    manager = getattr(websocket.app.state, "chat_manager", None)
+    # 이슈 14 A항 — 대화 스레드·SDK resume 세션·턴 락이 전부 사용자별 매니저에
+    # 들어 있다. HTTP 라우트와 같은 레지스트리를 타므로 같은 인스턴스다.
+    stores = user_stores_of(websocket)
+    manager = stores.chat_manager if stores is not None else None
     if manager is None:
         await websocket.close(code=1013)  # Try Again Later
         return

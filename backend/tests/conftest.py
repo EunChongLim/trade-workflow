@@ -21,10 +21,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+
+# 세션 계정 픽스처의 결과를 모듈 함수(``scoped_app``)에서도 쓸 수 있게 보관한다.
+# 픽스처가 autouse라 어떤 테스트 본문이 돌기 전에 반드시 채워져 있다.
+_SESSION_ACCOUNTS: dict = {}
 
 # 브라우저가 붙이는 것과 같은 형태 — 게이트의 Origin(CSRF) 검사를 실제로 통과시킨다.
 TEST_ORIGIN = "http://localhost:5173"
@@ -71,26 +76,39 @@ def auth_accounts(tmp_path_factory):
     # 인증 로직의 절반을 건너뛰게 된다.
     owner_token, owner = service.login(TEST_OWNER_USERNAME, TEST_PASSWORD)
     member_token, member = service.login(TEST_MEMBER_USERNAME, TEST_PASSWORD)
-    return SimpleNamespace(
+    ns = SimpleNamespace(
         service=service,
         owner=owner,
         member=member,
         owner_token=owner_token,
         member_token=member_token,
     )
+    _SESSION_ACCOUNTS["ns"] = ns
+    return ns
 
 
 @pytest.fixture(autouse=True)
-def logged_in_as_owner(auth_accounts, monkeypatch):
+def logged_in_as_owner(auth_accounts, monkeypatch, tmp_path):
     """모든 테스트를 "소유자로 로그인한 브라우저" 상태에서 돌린다.
 
     - 앱의 계정 저장소를 tmp 인스턴스로 교체(실 `.cache/users.json` 무접촉)
+    - **사용자별 저장소 레지스트리도 tmp 루트로 교체**(이슈 14) — 진짜
+      `UserStoreRegistry`를 쓰되 뿌리만 옮긴다. 우회가 아니라 격리다:
+      요청→사용자→스토어 해석 경로는 그대로 돌고, 테스트가 실 `.cache/`의
+      워크스페이스·실행 이력·AI 대화를 건드리지 않는다.
     - 이후 생성되는 모든 ``TestClient``에 세션 쿠키 + Origin 헤더 부착
     """
     from swing_trader.accounts.sessions import SESSION_COOKIE_NAME
     from swing_trader.main import app
+    from swing_trader.user_data import UserStoreRegistry
 
     monkeypatch.setattr(app.state, "accounts", auth_accounts.service, raising=False)
+    monkeypatch.setattr(
+        app.state,
+        "user_stores",
+        UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch"),
+        raising=False,
+    )
 
     # 어떤 테스트가 로그아웃/무효화로 공용 세션을 죽였다면 **실제 로그인으로**
     # 다시 받는다 — 토큰을 직접 만들어 넣지 않는다(그러면 우회가 된다).
@@ -112,6 +130,59 @@ def logged_in_as_owner(auth_accounts, monkeypatch):
 
     monkeypatch.setattr(TestClient, "__init__", _init_logged_in)
     yield auth_accounts
+
+
+@pytest.fixture
+def stores(logged_in_as_owner):
+    """소유자의 `UserStores` — 테스트가 스토어를 갈아 끼울 때의 단일 창구 (이슈 14).
+
+    이슈 14 전에는 `client.app.state.run_history = ...` 처럼 앱 전역을 덮었다.
+    이제 그 자리는 **사용자별**이므로 여기서 꺼낸다 — 라우트가 보는 것과
+    정확히 같은 인스턴스라, 갈아 끼운 것이 실제로 쓰이는지도 이 경로가 보증한다.
+    """
+    from swing_trader.main import app
+
+    return app.state.user_stores.for_user(logged_in_as_owner.owner.id, is_owner=True)
+
+
+@pytest.fixture
+def member_stores(logged_in_as_owner):
+    """멤버(비소유자)의 `UserStores` — 교차 조회가 막히는지 검증할 때 쓴다."""
+    from swing_trader.main import app
+
+    return app.state.user_stores.for_user(logged_in_as_owner.member.id)
+
+
+def scoped_app(*routers, root):
+    """라우터만 격리 검증하는 작은 app — **진짜 게이트 + 진짜 사용자 저장소** 포함.
+
+    이슈 14 전에는 이런 fake app이 ``app.state.workspaces = ...`` 한 줄이면 됐다.
+    이제 라우트가 "요청 → 사용자 → 그 사용자의 저장소"를 거치므로 그 층 없이는
+    라우터를 켤 수 없다 — 그래서 여기서 게이트와 레지스트리를 **진짜로** 단다.
+    autouse ``logged_in_as_owner``가 TestClient에 소유자 쿠키를 붙이므로 호출은
+    그대로 통과하고, 쿠키를 비우면(``anonymous``) 401이 난다. 우회가 아니다.
+
+    픽스처가 아니라 함수인 이유: 기존 fake-app 테스트 수십 개가 ``_app(tmp_path)``
+    형태로 호출한다. 세션 계정은 autouse 픽스처가 이미 만들어 둔 것을 재사용한다.
+
+    반환: ``(app, owner_stores)``.
+    """
+    from fastapi import FastAPI
+
+    from swing_trader.accounts.gate import AuthGateMiddleware
+    from swing_trader.user_data import UserStoreRegistry
+
+    ns = _SESSION_ACCOUNTS["ns"]
+    app = FastAPI()
+    for r in routers:
+        app.include_router(r)
+    app.add_middleware(AuthGateMiddleware)
+    app.state.accounts = ns.service
+    root = Path(root)
+    app.state.user_stores = UserStoreRegistry(
+        root / "cache", scratch_root=root / "scratch"
+    )
+    return app, app.state.user_stores.for_user(ns.owner.id, is_owner=True)
 
 
 @pytest.fixture

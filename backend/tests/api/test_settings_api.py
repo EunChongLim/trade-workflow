@@ -6,11 +6,16 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from swing_trader.api.settings import router as settings_router
 from swing_trader.settings import SettingsStore
+
+from ..conftest import TEST_OWNER_USERNAME, scoped_app
+
+TEST_OWNER_ID = TEST_OWNER_USERNAME.lower()
 
 
 class _FakeClient:
@@ -22,11 +27,16 @@ class _FakeClient:
 
 
 def _app(tmp_path):
-    app = FastAPI()
-    app.include_router(settings_router)
+    """이슈 14 C항 — 전역(max_inflight)과 개인(chat_*) 저장소가 **다른 파일**이다."""
+    app, _ = scoped_app(settings_router, root=tmp_path)
     app.state.settings = SettingsStore(tmp_path / "settings.json")
     app.state.kis_client = _FakeClient()
     return app
+
+
+def _personal_settings_path(tmp_path) -> "Path":
+    """소유자 개인 설정 파일 — scoped_app이 `<root>/cache/users/<id>/`에 만든다."""
+    return tmp_path / "cache" / "users" / TEST_OWNER_ID / "settings.json"
 
 
 def test_get_returns_default_then_persisted(tmp_path):
@@ -75,7 +85,11 @@ def test_chat_model_put_and_persist(tmp_path):
     assert r.status_code == 200
     assert r.json()["chat_model"] == "claude-opus-4-5"
     assert app.state.kis_client.calls == []  # KIS 클라이언트는 미영향
-    assert SettingsStore(tmp_path / "settings.json").get("chat_model", DEFAULT_CHAT_MODEL) == "claude-opus-4-5"
+    # chat_model은 **개인 파일**에 저장된다 — 전역 settings.json이 아니다.
+    assert SettingsStore(_personal_settings_path(tmp_path)).get(
+        "chat_model", DEFAULT_CHAT_MODEL
+    ) == "claude-opus-4-5"
+    assert SettingsStore(tmp_path / "settings.json").get("chat_model") is None
 
 
 def test_get_includes_chat_turn_timeout_default(tmp_path):
