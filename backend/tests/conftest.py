@@ -91,6 +91,10 @@ def auth_accounts(tmp_path_factory):
 def logged_in_as_owner(auth_accounts, monkeypatch, tmp_path):
     """모든 테스트를 "소유자로 로그인한 브라우저" 상태에서 돌린다.
 
+    - **lifespan이 쓸 저장소 뿌리를 tmp로 주입**(루프 3 차단 이슈 A) — `TestClient`
+      컨텍스트가 lifespan을 돌리면 설정·원장·KIS 캐시가 조립되는데, 그 뿌리가
+      cwd 상대 `.cache/`면 테스트가 **실 데이터에 쓴다**. 앱 코드가 뿌리를
+      env로 해석하게 만들고(`deployment.resolve_cache_dir`) 여기서 옮긴다.
     - 앱의 계정 저장소를 tmp 인스턴스로 교체(실 `.cache/users.json` 무접촉)
     - **사용자별 저장소 레지스트리도 tmp 루트로 교체**(이슈 14) — 진짜
       `UserStoreRegistry`를 쓰되 뿌리만 옮긴다. 우회가 아니라 격리다:
@@ -99,9 +103,11 @@ def logged_in_as_owner(auth_accounts, monkeypatch, tmp_path):
     - 이후 생성되는 모든 ``TestClient``에 세션 쿠키 + Origin 헤더 부착
     """
     from swing_trader.accounts.sessions import SESSION_COOKIE_NAME
+    from swing_trader.deployment import ENV_CACHE_DIR
     from swing_trader.main import app
     from swing_trader.user_data import UserStoreRegistry
 
+    monkeypatch.setenv(ENV_CACHE_DIR, str(tmp_path / "cache"))
     monkeypatch.setattr(app.state, "accounts", auth_accounts.service, raising=False)
     monkeypatch.setattr(
         app.state,

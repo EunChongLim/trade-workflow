@@ -23,16 +23,20 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from .deployment import (
     DEFAULT_HOST,
     DEFAULT_PORT,
+    ENV_SCHEDULER,
     SUPPORTED_WORKERS,
     bind_host,
     bind_port,
     cookie_secure_enabled,
     is_loopback,
+    resolve_cache_dir,
+    scheduler_enabled,
     startup_warnings,
 )
 
@@ -48,6 +52,9 @@ WORKERS_REJECTED = (
 )
 BANNER_WORKERS = "워커 {workers}개 고정 (단일 워커 전용 - deployment.py 참조)"
 BANNER_LOCAL = "바인드 {host} - 이 머신에서만 접속 가능합니다."
+BANNER_SCHEDULER_ON = "자동매매 스케줄러 기동 (발굴 15:40 / 발주 09:05 KST)"
+BANNER_SCHEDULER_OFF = f"자동매매 스케줄러 미기동 ({ENV_SCHEDULER}=0)"
+BANNER_LOG = "로그 파일 {path}"
 
 
 def emit(text: str, *, stream=None) -> None:
@@ -74,14 +81,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def banner(host: str, port: int) -> list[str]:
+def banner(host: str, port: int, *, scheduler: bool = True) -> list[str]:
     reachable = "localhost" if host == "0.0.0.0" else host
+    from .deployment import LOG_DIR_NAME, LOG_FILE_NAME
+
     lines = [
         f"swing-trader http://{reachable}:{port}",
         BANNER_WORKERS.format(workers=SUPPORTED_WORKERS),
     ]
     if is_loopback(host):
         lines.append(BANNER_LOCAL.format(host=host))
+    # 무인 잡이 도는지 아닌지는 **기동 화면에서** 보여야 한다 — 옵트인으로 바꾼
+    # 뒤 "떠 있는데 매매는 안 도는" 상태를 눈치채지 못하는 것이 가장 나쁜 결말이다.
+    lines.append(BANNER_SCHEDULER_ON if scheduler else BANNER_SCHEDULER_OFF)
+    lines.append(
+        BANNER_LOG.format(path=resolve_cache_dir() / LOG_DIR_NAME / LOG_FILE_NAME)
+    )
     return lines
 
 
@@ -95,7 +110,16 @@ def main(argv: list[str] | None = None) -> int:
     host = parsed.host or bind_host(argv=[])
     port = parsed.port or bind_port(argv=[])
 
-    for line in banner(host, port):
+    # 무인 자동매매 스케줄러의 **명시 옵트인을 여기서 세운다** (루프 3 차단 이슈 A).
+    # 앱 자체는 기본 꺼짐이라 `pytest`·`import swing_trader.main`이 계좌에 손댈 수
+    # 없고, "프로덕션으로 띄운다"는 결정이 곧 "무인 매매를 켠다"는 결정이 된다.
+    # ``setdefault``라 셸에서 0으로 꺼 둔 날은 덮지 않는다(서빙만 하는 기동).
+    # uvicorn은 (리로드·멀티워커가 아니면) 앱을 **이 프로세스에서** import 하므로
+    # 여기서 세운 값이 lifespan에 그대로 보인다.
+    os.environ.setdefault(ENV_SCHEDULER, "1")
+
+    # 배너는 **앱이 실제로 볼 판정**을 그대로 쓴다(문구용 재구현 금지).
+    for line in banner(host, port, scheduler=scheduler_enabled()):
         emit(f"    {line}")
     for warning in startup_warnings(
         host=host, workers=SUPPORTED_WORKERS, cookie_secure=cookie_secure_enabled()

@@ -198,19 +198,36 @@ def test_console_messages_survive_a_korean_windows_console():
     ``⚠``가 없다. 기동 배너·경고는 **콘솔로 나가는 문자열**이므로 여기서 막는다.
     (JSON 응답·로그 파일은 UTF-8이라 해당 없음 — 콘솔 문구만 대상이다.)
     """
-    from swing_trader.serve import BANNER_LOCAL, BANNER_WORKERS, WORKERS_REJECTED
+    from swing_trader.serve import (
+        BANNER_LOCAL,
+        BANNER_LOG,
+        BANNER_SCHEDULER_OFF,
+        BANNER_SCHEDULER_ON,
+        BANNER_WORKERS,
+        WORKERS_REJECTED,
+    )
 
-    console = list(CONSOLE_MESSAGES) + [BANNER_LOCAL, BANNER_WORKERS, WORKERS_REJECTED]
+    console = list(CONSOLE_MESSAGES) + [
+        BANNER_LOCAL,
+        BANNER_WORKERS,
+        WORKERS_REJECTED,
+        # 스케줄러 온오프·로그 위치도 기동 화면에 나간다 (루프 3 차단 이슈 A·C).
+        BANNER_SCHEDULER_ON,
+        BANNER_SCHEDULER_OFF,
+        BANNER_LOG,
+    ]
     for text in console:
-        text.format(host="0.0.0.0", workers=4).encode("cp949")
+        text.format(host="0.0.0.0", workers=4, path=r"C:\x\.cache\logs").encode("cp949")
 
 
 def test_the_warning_hook_sits_in_lifespan():
     """어떤 진입점으로 떴든(serve.py / uvicorn 직접) 경고가 나오려면 lifespan이어야 한다.
 
-    lifespan을 실제로 돌리는 검증은 하지 않는다 — KIS 클라이언트·스케줄러·원장이
-    함께 뜨고 cwd에 ``.cache/``를 만든다(사용자 실데이터 경계). 대신 배선 자체를
-    본다: lifespan 본문이 이 훅을 부르고, 그 훅이 deployment의 것과 같은 객체인가.
+    여기서는 배선 자체를 본다: lifespan 본문이 이 훅을 부르고, 그 훅이 deployment의
+    것과 같은 객체인가. (예전에는 "lifespan을 돌리면 스케줄러가 함께 뜨고 cwd
+    ``.cache/``에 쓴다"가 이 우회의 이유였다. 루프 3 차단 이슈 A 이후 그 두 가지는
+    각각 옵트인·주입으로 갈렸고, lifespan을 실제로 돌리는 검증은
+    ``tests/test_scheduler_optin.py``가 한다.)
     """
     import inspect
 

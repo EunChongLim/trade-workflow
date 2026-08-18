@@ -143,6 +143,13 @@ def test_ws_cancel_mid_turn_stops_and_allows_next_turn(tmp_path):
                 # scripts가 없으니 두 번째 턴은 다시 chunk1 yield 후 대기 → 한 이벤트만 받고 종료
                 ws.send_json({"text": "다음 턴", "context": {"workspace": "draft"}})
                 assert ws.receive_json()["type"] == "assistant_text"
+                # **두 번째 턴을 띄운 채 나가지 않는다** — SlowAdapter는 여기서 30초를
+                # 자고 있고, 그대로 컨텍스트를 빠져나가면 TestClient의 포털이 그 태스크를
+                # 취소하면서 CancelledError가 teardown 밖으로 새어 나온다(실측 flake
+                # ~10%). 검증이 끝난 턴은 검증 안에서 접는다.
+                ws.send_json({"type": "cancel"})
+                while ws.receive_json()["type"] != "cancelled":
+                    pass
         finally:
             _stores(c.app).chat_manager = None
 

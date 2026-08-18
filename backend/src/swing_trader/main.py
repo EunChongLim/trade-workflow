@@ -19,7 +19,14 @@ from .api.settings import router as settings_router
 from .api.workspaces import router as workspaces_router
 from .data_sources import CachedDataSource, KisDataSource
 from .data_sources.errors import DataSourceError
-from .deployment import cors_origins, log_startup_warnings
+from .deployment import (
+    ENV_SCHEDULER,
+    configure_logging,
+    cors_origins,
+    log_startup_warnings,
+    resolve_cache_dir,
+    scheduler_enabled,
+)
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .run_admission import RunAdmissionMiddleware, RunSlots
@@ -33,20 +40,123 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
 # 무인 EOD 스케줄러의 배선 로그 — 틱마다 무엇을 했는지 남긴다(감사 P0 #7).
 _scheduler_logger = logging.getLogger("swing_trader.autotrade.tick")
+# 기동 배선 로그 — 로그 파일 위치·스케줄러 온오프처럼 "이 프로세스가 무엇으로
+# 떴는가"를 남긴다. 무인 운영에서 이 두 줄이 사후 재구성의 출발점이다.
+_startup_logger = logging.getLogger("swing_trader.startup")
+
+
+def start_autotrade_scheduler(app: FastAPI):
+    """Phase 2 자동매매 스케줄러 (ADR 0005 개정 S4 / 2026-08-18 발굴·발주 분리)
+    — 백엔드 내 얇은 BackgroundScheduler(별 데몬 아님). **잡 두 개**:
+
+      ① 발굴 15:40 — 확정 일봉으로 판정, 원장에 pending 의도 적재(발주 0)
+      ② 발주 09:05 — 어제 의도를 정규장 안에서 시장가 집행
+
+    한 잡이 둘을 다 할 수 없다: 일봉 확정은 15:30 이후, 시장가 발주는 15:30
+    이전에만 가능하다. 각 잡마다 기동 catch-up 1회.
+
+    lifespan 밖의 이름 있는 함수인 이유: **부르는 것이 곧 계좌에 손대는 결정**이라
+    조건 한 줄에 딸려 들어가는 대신 눈에 보이는 자리에 둔다.
+    """
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from .autotrade.execute import OPEN_HOUR, OPEN_MINUTE, execution_tick
+    from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
+
+    def _tick(trigger: str) -> None:
+        # 반환값을 버리지 않는다 (감사 P0 #7) — 무인 실행이라 이 로그가
+        # "그날 무슨 일이 있었나"의 유일한 기록이다. eod_tick 자신이 예외를
+        # 잡아 표면화하지만, APScheduler가 조용히 삼키는 경로를 확실히
+        # 없애기 위해 여기서도 한 번 더 감싼다.
+        try:
+            result = eod_tick(
+                settings=app.state.settings,
+                ledger=app.state.ledger,
+                data_source=app.state.data_source,
+                trade_client=app.state.trade_client,
+                trigger=trigger,
+            )
+            _scheduler_logger.info("자동매매 EOD 틱(%s) 결과: %s", trigger, result)
+        except Exception:
+            _scheduler_logger.exception("자동매매 EOD 틱(%s) 예외", trigger)
+
+    def _order_tick(trigger: str) -> None:
+        # 발주 잡 — 어제 적재한 pending 의도를 정규장 안에서 집행한다.
+        # 발굴 틱과 같은 이유로 반환값을 버리지 않는다.
+        try:
+            result = execution_tick(
+                settings=app.state.settings,
+                ledger=app.state.ledger,
+                data_source=app.state.data_source,
+                trade_client=app.state.trade_client,
+                trigger=trigger,
+            )
+            _scheduler_logger.info("자동매매 발주 틱(%s) 결과: %s", trigger, result)
+        except Exception:
+            _scheduler_logger.exception("자동매매 발주 틱(%s) 예외", trigger)
+
+    scheduler = BackgroundScheduler()
+    scheduler.add_job(
+        _tick,
+        "cron",
+        args=["cron"],
+        hour=EOD_HOUR,
+        minute=EOD_MINUTE,
+        timezone=KST,
+    )
+    scheduler.add_job(
+        _order_tick,
+        "cron",
+        args=["cron"],
+        hour=OPEN_HOUR,
+        minute=OPEN_MINUTE,
+        timezone=KST,
+    )
+    # 기동 catch-up — 즉시 1회(비차단), 두 잡 각각.
+    # 발굴: run_eod가 "EOD 시각 이후"인지 스스로 판정하므로(is_after_eod)
+    #   오전 재기동은 여기서 실행되지 않고 그날 정규 15:40 실행이 담당한다
+    #   (감사 P0 #3). catch-up이 하는 일도 *의도 적재*까지다 — 집행은 하지
+    #   않는다(발굴 잡은 애초에 발주하지 않는다).
+    # 발주: run_execution이 "발주 창(09:05~15:30) 안인가"를 스스로 판정한다.
+    #   장 밖 기동이면 무동작이고 의도는 그대로 남아 다음 개장 cron이 집행한다.
+    #   장중 기동이면 어제 의도를 지금 집행한다 — 늦었지만 같은 세션이고,
+    #   묵은 의도는 만료 정책이 따로 걸러낸다.
+    scheduler.add_job(_tick, "date", args=["startup-catchup"])
+    scheduler.add_job(_order_tick, "date", args=["startup-catchup"])
+    scheduler.start()
+    _startup_logger.info(
+        "자동매매 스케줄러 기동 - 발굴 %02d:%02d KST / 발주 %02d:%02d KST "
+        "(기동 catch-up 각 1회)",
+        EOD_HOUR,
+        EOD_MINUTE,
+        OPEN_HOUR,
+        OPEN_MINUTE,
+    )
+    return scheduler
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 저장소 뿌리는 **주입 가능**하다 (루프 3 차단 이슈 A) — 기본은 종전 규약인
+    # cwd 상대 ``.cache/``이고, ``SWING_TRADER_CACHE_DIR``로 옮길 수 있다. 테스트가
+    # 실 데이터(워크스페이스·원장·설정)에 닿지 않게 하는 잠금장치가 여기다.
+    cache_dir = resolve_cache_dir()
+    app.state.cache_dir = cache_dir
+    # 로깅 싱크 (루프 3 차단 이슈 C) — **가장 먼저** 단다. 이 아래에서 나오는
+    # 기동 경고·배선 로그가 파일에 남아야 무인 운영의 사후 재구성이 가능하다.
+    # lifespan에 두는 이유는 아래 경고와 같다: 어떤 진입점으로 떴든 반드시 돈다.
+    log_path = configure_logging(cache_dir)
     # 배포 형태 경고 (이슈 17 B·C항) — 비루프백 바인드(HTTPS 미종단·평문 쿠키)와
     # 다중 워커(프로세스 내 락이 갈려 원자적 쓰기가 깨짐)를 **기동 로그에서** 알린다.
     # lifespan에 두는 이유: 어떤 진입점으로 떴든(serve.py / uvicorn 직접) 반드시 돈다.
     log_startup_warnings()
+    if log_path is not None:
+        _startup_logger.info("로그 파일: %s", log_path)
     clear_registry()
     register_all_nodes()
     # KIS Open API 단독 (ADR 0004) — 실전 데이터 키(.env KIS_DATA_*).
     # CachedDataSource로 wrap — OHLCV/investor를 ``.cache/`` Parquet 디스크 캐시
     # (KIS는 종목당 1요청·rate-limit 준수라 콜드 스캔 캐시가 필수).
-    cache_dir = Path(".cache")
     base = KisDataSource.from_env(cache_dir)
     app.state.data_source = CachedDataSource(base, cache_dir=cache_dir)
     # 동시 in-flight 캡 (ADR 0004 "추가") — 영속 설정을 시작 시 공유
@@ -93,85 +203,26 @@ async def lifespan(app: FastAPI):
     # (PRD 명시 비목표 — UI가 그 사실을 고지한다). 어댑터·judge 스폰 전에
     # 생성해 CLAUDE_CODE_OAUTH_TOKEN 주입이 선행되게 한다.
     app.state.claude_auth = ClaudeAuthService(cache_dir / "chat")
-    # Phase 2 자동매매 스케줄러 (ADR 0005 개정 S4 / 2026-08-18 발굴·발주 분리)
-    # — 백엔드 내 얇은 BackgroundScheduler(별 데몬 아님). **잡 두 개**:
-    #   ① 발굴 15:40 — 확정 일봉으로 판정, 원장에 pending 의도 적재(발주 0)
-    #   ② 발주 09:05 — 어제 의도를 정규장 안에서 시장가 집행
-    # 한 잡이 둘을 다 할 수 없다: 일봉 확정은 15:30 이후, 시장가 발주는
-    # 15:30 이전에만 가능하다. 각 잡마다 기동 catch-up 1회.
-    from apscheduler.schedulers.background import BackgroundScheduler
-
-    from .autotrade.execute import OPEN_HOUR, OPEN_MINUTE, execution_tick
-    from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
-
-    def _tick(trigger: str) -> None:
-        # 반환값을 버리지 않는다 (감사 P0 #7) — 무인 실행이라 이 로그가
-        # "그날 무슨 일이 있었나"의 유일한 기록이다. eod_tick 자신이 예외를
-        # 잡아 표면화하지만, APScheduler가 조용히 삼키는 경로를 확실히
-        # 없애기 위해 여기서도 한 번 더 감싼다.
-        try:
-            result = eod_tick(
-                settings=app.state.settings,
-                ledger=app.state.ledger,
-                data_source=app.state.data_source,
-                trade_client=app.state.trade_client,
-                trigger=trigger,
-            )
-            _scheduler_logger.info(
-                "자동매매 EOD 틱(%s) 결과: %s", trigger, result
-            )
-        except Exception:
-            _scheduler_logger.exception("자동매매 EOD 틱(%s) 예외", trigger)
-
-    def _order_tick(trigger: str) -> None:
-        # 발주 잡 — 어제 적재한 pending 의도를 정규장 안에서 집행한다.
-        # 발굴 틱과 같은 이유로 반환값을 버리지 않는다.
-        try:
-            result = execution_tick(
-                settings=app.state.settings,
-                ledger=app.state.ledger,
-                data_source=app.state.data_source,
-                trade_client=app.state.trade_client,
-                trigger=trigger,
-            )
-            _scheduler_logger.info(
-                "자동매매 발주 틱(%s) 결과: %s", trigger, result
-            )
-        except Exception:
-            _scheduler_logger.exception("자동매매 발주 틱(%s) 예외", trigger)
-
-    scheduler = BackgroundScheduler()
-    scheduler.add_job(
-        _tick,
-        "cron",
-        args=["cron"],
-        hour=EOD_HOUR,
-        minute=EOD_MINUTE,
-        timezone=KST,
-    )
-    scheduler.add_job(
-        _order_tick,
-        "cron",
-        args=["cron"],
-        hour=OPEN_HOUR,
-        minute=OPEN_MINUTE,
-        timezone=KST,
-    )
-    # 기동 catch-up — 즉시 1회(비차단), 두 잡 각각.
-    # 발굴: run_eod가 "EOD 시각 이후"인지 스스로 판정하므로(is_after_eod)
-    #   오전 재기동은 여기서 실행되지 않고 그날 정규 15:40 실행이 담당한다
-    #   (감사 P0 #3). catch-up이 하는 일도 *의도 적재*까지다 — 집행은 하지
-    #   않는다(발굴 잡은 애초에 발주하지 않는다).
-    # 발주: run_execution이 "발주 창(09:05~15:30) 안인가"를 스스로 판정한다.
-    #   장 밖 기동이면 무동작이고 의도는 그대로 남아 다음 개장 cron이 집행한다.
-    #   장중 기동이면 어제 의도를 지금 집행한다 — 늦었지만 같은 세션이고,
-    #   묵은 의도는 만료 정책이 따로 걸러낸다.
-    scheduler.add_job(_tick, "date", args=["startup-catchup"])
-    scheduler.add_job(_order_tick, "date", args=["startup-catchup"])
-    scheduler.start()
-    app.state.scheduler = scheduler
+    # 무인 자동매매 스케줄러 — **기동은 명시 옵트인이다** (루프 3 차단 이슈 A).
+    # 이 잡들은 실 KIS 모의계좌 클라이언트를 물고 기동 즉시 한 번 도는 catch-up을
+    # 가진다. "앱을 띄우면 딸려 온다"는 형태였을 때 `TestClient(app)` 한 줄이 곧
+    # 실주문 경로였다 — pytest가 09:05~15:30에 돌면 실제 주문이 나가고, 15:40
+    # 이후면 그날 거래일을 "처리됨"으로 찍어 정규 실행을 훔쳤다.
+    # 프로덕션 진입점(`serve.py`)이 ``SWING_TRADER_SCHEDULER``를 세우므로
+    # `run.ps1 -Prod` 경로는 종전과 똑같이 뜬다. 개발 서버(`uvicorn --reload`)에서
+    # 무인 매매를 돌리려면 같은 변수를 직접 켜면 된다.
+    if scheduler_enabled():
+        app.state.scheduler = start_autotrade_scheduler(app)
+    else:
+        app.state.scheduler = None
+        _startup_logger.info(
+            "자동매매 스케줄러 미기동 - %s 미설정 "
+            "(프로덕션 기동 `python -m swing_trader.serve` 가 자동으로 켠다)",
+            ENV_SCHEDULER,
+        )
     yield
-    scheduler.shutdown(wait=False)
+    if app.state.scheduler is not None:
+        app.state.scheduler.shutdown(wait=False)
     clear_registry()
 
 
@@ -184,14 +235,16 @@ app = FastAPI(title="swing-trader", lifespan=lifespan)
 #     조용히 열려 버리면 "테스트에선 통과, 운영에선 잠김"의 반대(더 나쁜 쪽)가 된다.
 #  2. 저장소는 경로만 받는 순수 파일 스토어라 조립 비용이 사실상 0이다.
 # 경로 규약은 나머지 저장소와 같은 cwd 상대 ``.cache/``.
-app.state.accounts = AccountService(Path(".cache"))
+# 뿌리는 lifespan과 같은 판정자를 쓴다 — 여기만 cwd에 못 박혀 있으면 뿌리를
+# 옮겼을 때 계정만 옛 자리에 남는다. (import 시점이라 env는 그 전에 서 있어야 한다.)
+app.state.accounts = AccountService(resolve_cache_dir())
 
 # 사용자별 저장소 레지스트리도 **같은 이유로 import 시점**이다 (이슈 14 A항):
 # 격리는 lifespan 실행 여부에 기대면 안 된다. 실제 스토어는 사용자별 지연
 # 생성이라 여기서 드는 비용은 0이고, 소유자의 첫 접근 때 전역 데이터 이관
 # (이슈 14 B항)이 스토어 조립 **전에** 한 번 돈다.
 app.state.user_stores = UserStoreRegistry(
-    Path(".cache"),
+    resolve_cache_dir(),
     # AI의 `create_dev_issue`는 저장소의 개발 백로그에 쓴다 — 제품 데이터가
     # 아니라 개발 산출물이라 사용자별로 쪼개지 않는다.
     scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
