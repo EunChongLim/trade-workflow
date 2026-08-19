@@ -235,3 +235,17 @@ def anonymous():
         return client
 
     return _apply
+
+
+@pytest.fixture(autouse=True)
+def _reset_auth_failure_memo():
+    """프로세스 전역 인증 실패 기억을 테스트 간에 비운다.
+
+    ``AUTH_FAILURE_MEMO``는 자격과 같은 수명(프로세스 1벌)이라 의도적으로
+    전역이다 — 테스트 순서에 따라 새 나가지 않게 여기서 못 박는다.
+    """
+    from swing_trader.chat.auth import AUTH_FAILURE_MEMO
+
+    AUTH_FAILURE_MEMO.clear()
+    yield
+    AUTH_FAILURE_MEMO.clear()

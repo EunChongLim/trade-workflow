@@ -1,4 +1,6 @@
 """ChatToolService — AI 패널 도구 6개 (ADR 0010)."""
+import pathlib
+
 import pytest
 
 from swing_trader.nodes.pipeline import PipelineResult, PipelineSpec
@@ -255,3 +257,34 @@ def test_create_dev_issue_increments_number(svc):
     svc.create_dev_issue("B", "b")
     p = svc._scratch_root / "ai-panel-backlog" / "issues"
     assert len(list(p.glob("02-*.md"))) == 1
+
+
+def test_create_dev_issue_numbers_past_99(svc):
+    """채번이 자릿수에 걸리면 안 된다 (감사 우려 4).
+
+    두 자리 glob으로 세던 이전 구현은 100번대 파일을 못 봐서 99 다음부터
+    계속 100을 재발급했다 — 실측 `98, 99, 100, 100, 100, …`.
+    """
+    issues = svc._scratch_root / "ai-panel-backlog" / "issues"
+    issues.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 100):  # 01~99 선점
+        (issues / f"{n:02d}-old.md").write_text("x", encoding="utf-8")
+
+    numbers = []
+    for i in range(5):
+        out = svc.create_dev_issue(f"신규 {i}", "본문")
+        numbers.append(int(pathlib.Path(out["path"]).name.split("-")[0]))
+    assert numbers == [100, 101, 102, 103, 104]
+
+
+def test_create_dev_issue_never_overwrites_an_existing_file(svc):
+    """같은 제목이 두 번 와도 앞 파일을 조용히 덮지 않는다."""
+    issues = svc._scratch_root / "ai-panel-backlog" / "issues"
+    issues.mkdir(parents=True, exist_ok=True)
+    # 채번이 다음으로 지목할 자리를 같은 슬러그로 미리 점유
+    (issues / "01-같은-제목.md").write_text("먼저 있던 내용", encoding="utf-8")
+
+    out = svc.create_dev_issue("같은 제목", "새 본문")
+    assert (issues / "01-같은-제목.md").read_text(encoding="utf-8") == "먼저 있던 내용"
+    assert pathlib.Path(out["path"]).name == "02-같은-제목.md"
+    assert "새 본문" in pathlib.Path(out["path"]).read_text(encoding="utf-8")

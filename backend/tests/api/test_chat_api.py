@@ -1,5 +1,6 @@
 """AI 패널 API — history/reset/restore-snapshot + WS 채팅 (fake 어댑터)."""
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -468,3 +469,43 @@ def test_ws_disconnect_and_reconnect(tmp_path):
                 assert events[-1] == "done"
         finally:
             _stores(c.app).chat_manager = None
+
+
+# ── 인증 실패 기억이 상태 라우트까지 흐르는가 (감사 우려 2, 실경로 배선) ────
+#
+# 두 컴포넌트가 **같은 기억**을 보는지가 이 기능의 전부다: 턴이 401을 겪고
+# (ChatSessionManager), 다음 진입의 게이트가 그걸 읽는다(/chat/claude-auth/status).
+# 어느 한쪽만 고치면 프론트는 여전히 열린 채로 401 왕복을 반복한다.
+
+def test_status_route_reports_failure_recorded_by_a_chat_turn(client, tmp_path):
+    from swing_trader.chat.auth import ClaudeAuthService
+
+    class Expired:
+        """만료 자격의 어댑터 — 라이브 실측과 같은 401 예외를 던진다."""
+
+        async def send(self, text, *, workspace, conversation):
+            raise RuntimeError("API Error: 401 Invalid bearer token")
+            yield  # pragma: no cover — 제너레이터 성립용
+
+        async def reset(self, workspace, conversation=None): ...
+
+    # 실 서비스(주입 runner만 fake) — 기억은 주입하지 않는다 = 프로세스 전역 1벌
+    def runner(cmd, timeout):
+        return 0, json.dumps({"loggedIn": True, "email": "me@example.com"})
+
+    client.app.state.claude_auth = ClaudeAuthService(tmp_path, runner=runner)
+    try:
+        before = client.get("/chat/claude-auth/status").json()
+        assert before["logged_in"] is True and before["auth_failed"] is False
+
+        mgr = ChatSessionManager(Expired(), log_dir=tmp_path / "chat")
+        async def drain():
+            return [e async for e in mgr.send("hi")]
+
+        asyncio.run(drain())
+
+        after = client.get("/chat/claude-auth/status").json()
+        assert after["logged_in"] is True      # CLI는 여전히 "로그인됨"이라 한다
+        assert after["auth_failed"] is True    # 실제 호출은 실패했다 — 게이트가 닫힌다
+    finally:
+        delattr(client.app.state, "claude_auth")

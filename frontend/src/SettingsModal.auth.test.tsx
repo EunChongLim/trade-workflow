@@ -100,6 +100,26 @@ describe("authTone — logged_in과 verified를 구분한다 (D5)", () => {
     expect(tone.icon).not.toBe("✅");
     expect(tone.headline).toBe("미검증");
   });
+
+  // 감사 우려 2 — 만료 자격은 `auth status`만으로는 영영 안 잡힌다. 겪은 401을
+  // 기억한 auth_failed가 그 자리를 중립(🔍)에서 실패(❌)로 되돌린다.
+  it("겪은 401의 기억이 있으면 미검증이 아니라 실패로 표시한다", () => {
+    const tone = authTone({
+      ...base,
+      logged_in: true,
+      verified: null,
+      auth_failed: true,
+    });
+    expect(tone.className).toBe("authBad");
+    expect(tone.icon).toBe("❌");
+    expect(tone.headline).toBe("인증 실패");
+  });
+
+  it("기억이 없으면(auth_failed:false) 종전대로 중립이다", () => {
+    expect(
+      authTone({ ...base, logged_in: true, verified: null, auth_failed: false }),
+    ).toMatchObject({ className: "authUnknown", headline: "미검증" });
+  });
 });
 
 describe("SettingsModal — Claude 연결", () => {

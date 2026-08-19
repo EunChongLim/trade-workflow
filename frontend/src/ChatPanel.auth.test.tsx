@@ -252,3 +252,112 @@ describe("ChatPanel — 소유자 구독 공유 고지 (이슈 14 E항 · PRD �
     expect(screen.getByText(/소유자의 Claude 구독/)).toBeInTheDocument();
   });
 });
+
+// ── 만료 토큰에서의 입력 차단 (감사 우려 2) ─────────────────────────────────
+//
+// 이 머신의 실제 상태: `auth status`는 loggedIn:true, `claude -p`는 401.
+// logged_in만 보던 게이트는 그대로 열려 있어서, 사용자는 메시지를 보내 401을
+// 받고 나서야 복구 카드를 봤다 — 이슈 12 D항이 없애려던 그 왕복이다.
+// 백엔드가 "겪은 실패"를 기억해(auth_failed) 상태 응답에 실어 보낸다.
+
+const EXPIRED = { ...LOGGED_IN, connected: false, auth_failed: true,
+  detail: "직전 호출이 인증 실패로 끝났습니다 — 재로그인 또는 장기 토큰 저장이 필요합니다" };
+
+function renderPanelWithKey(authRefreshKey: number, onOpenSettings = vi.fn()) {
+  const view = render(
+    <ChatPanel
+      onOpenWorkspace={() => {}}
+      onWorkspaceWritten={() => {}}
+      onOpenSettings={onOpenSettings}
+      authRefreshKey={authRefreshKey}
+    />,
+  );
+  return view;
+}
+
+describe("ChatPanel — 만료 토큰 입력 차단 (감사 우려 2)", () => {
+  beforeEach(() => {
+    captured.onEvent = undefined;
+    getClaudeAuthStatus.mockReset();
+    getChatHistory.mockReset();
+    getChatHistory.mockResolvedValue([]);
+  });
+
+  it("logged_in이 true여도 겪은 인증 실패가 기억돼 있으면 입력을 먼저 막는다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(EXPIRED);
+    renderPanel();
+
+    await screen.findByRole("status", { name: "Claude 연결 안내" });
+    expect(screen.getByText(/연결이 만료된 것 같아요/)).toBeTruthy();
+    expect(screen.getByPlaceholderText(/Claude 연결/)).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("401을 겪은 직후부터 입력이 잠긴다 (같은 화면에서 두 번 왕복하지 않는다)", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    // 상태 재조회가 실패해도(서버 잠깐 이상) 잠금은 유지돼야 한다
+    getClaudeAuthStatus.mockRejectedValue(new Error("네트워크"));
+    captured.onEvent?.({
+      type: "error",
+      code: "auth_expired",
+      message: "Claude 연결이 만료됐거나 로그인되지 않았습니다",
+    });
+
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText(/Claude 연결/)).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+  });
+
+  it("설정에서 재연결을 마치고 돌아오면(auth_failed:false) 차단이 풀린다", async () => {
+    getClaudeAuthStatus.mockResolvedValue(EXPIRED);
+    const { rerender } = renderPanelWithKey(0);
+    await screen.findByRole("status", { name: "Claude 연결 안내" });
+
+    getClaudeAuthStatus.mockResolvedValue({ ...LOGGED_IN, auth_failed: false });
+    rerender(
+      <ChatPanel
+        onOpenWorkspace={() => {}}
+        onWorkspaceWritten={() => {}}
+        onOpenSettings={() => {}}
+        authRefreshKey={1}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("status", { name: "Claude 연결 안내" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("인증과 무관한 오류로는 입력이 잠기지 않는다 (과잉 차단 금지)", async () => {
+    getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
+    renderPanel();
+    await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
+
+    captured.onEvent?.({ type: "error", message: "응답 시간 초과(600초)" });
+    captured.onEvent?.({ type: "done" });
+
+    await waitFor(() => expect(screen.getByText(/응답 시간 초과/)).toBeTruthy());
+    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+});

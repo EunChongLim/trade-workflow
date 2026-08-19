@@ -10,6 +10,7 @@ import pytest
 
 from swing_trader.chat.auth import (
     AUTH_ERROR_CODE,
+    AuthFailureMemo,
     ClaudeAuthService,
     classify_auth_failure,
     classify_auth_failure_text,
@@ -302,3 +303,129 @@ def test_open_login_window_unsupported_platform_raises(tmp_path):
     svc = ClaudeAuthService(tmp_path, runner=FakeRun(), console_supported=False)
     with pytest.raises(RuntimeError):
         svc.open_login_window("setup-token")
+
+
+# ── C2. 텍스트 판정 오탐/미탐 회귀 고정 (감사 우려 1) ───────────────────────
+#
+# 감사 실측: 좁은 판정에도 오탐이 3/8 남아 있었다 — 인증 문구를 **인용한 정상
+# 답변**이 통째로 폐기됐다. 아래 두 표가 양쪽을 함께 못 박는다.
+#   - 정상 답변 8종(감사 후보군) → 전부 통과해야 한다
+#   - 실측 401 원문 → 전부 잡혀야 한다 (너무 좁히면 사용자가 원문을 다시 본다)
+
+_BENIGN_ANSWERS = (
+    # 감사가 오탐으로 잡아낸 3건
+    "이 노드는 authentication_error 라는 문구를 로그에 남깁니다.",
+    "please run /login 이라는 안내가 나오면 로그인이 필요합니다.",
+    "invalid bearer token 이라는 메시지를 본 적 있으신가요?",
+    # 나머지 후보군 — 인증을 주제로 한 평범한 설명
+    "401 에러가 나면 설정 → Claude 연결에서 재연결하세요.",
+    "먼저 authenticate 해야 합니다.",
+    "Not logged in 상태를 확인하는 방법은 설정 모달에 있습니다.",
+    "API 호출이 실패하면 authentication 관련 설정을 먼저 보세요.",
+    "oauth token has expired 문구가 보이면 장기 토큰을 새로 발급하세요.",
+)
+
+_SDK_401_DUMPS = (
+    "Failed to authenticate. API Error: 401 OAuth access token has expired. "
+    "Re-authenticate to continue.",
+    'API Error: 401 {"type":"error","error":{"type":"authentication_error",'
+    '"message":"OAuth token has expired"}}',
+    "Invalid bearer token",
+    "OAuth token has expired.",
+    "Failed to authenticate. Please run /login",
+)
+
+
+@pytest.mark.parametrize("answer", _BENIGN_ANSWERS)
+def test_classify_auth_failure_text_does_not_swallow_normal_answers(answer):
+    """인증 문구를 **인용한** 정상 답변은 삼키지 않는다 (오탐 0)."""
+    assert not classify_auth_failure_text(answer)
+
+
+@pytest.mark.parametrize("dump", _SDK_401_DUMPS)
+def test_classify_auth_failure_text_still_catches_real_401(dump):
+    """진짜 401 원문은 여전히 잡는다 — 놓치면 사용자가 원문을 다시 본다 (미탐 0)."""
+    assert classify_auth_failure_text(dump)
+
+
+def test_classify_auth_failure_text_is_case_insensitive():
+    assert classify_auth_failure_text(
+        "FAILED TO AUTHENTICATE. API ERROR: 401 ..."
+    )
+
+
+# ── C3. 인증 실패의 기억 — 만료 토큰에서 입력 차단 (감사 우려 2) ────────────
+
+def test_status_reports_auth_failed_after_a_recorded_failure(tmp_path):
+    """`loggedIn: true`인데 401을 겪은 상태 — status가 그 사실을 실어 보낸다.
+
+    이 머신의 실제 상태다: 자격 파일은 있고(`auth status` 통과) 액세스 토큰만
+    만료. 기억이 없으면 프론트 게이트가 열려 401 왕복이 그대로 남는다.
+    """
+    memo = AuthFailureMemo()
+    svc = ClaudeAuthService(tmp_path, runner=FakeRun(), memo=memo)
+    assert svc.status()["auth_failed"] is False
+
+    memo.record()
+    out = svc.status()
+    assert out["logged_in"] is True          # CLI는 여전히 로그인됐다고 한다
+    assert out["auth_failed"] is True        # 그러나 실제 호출은 실패했다
+    assert out["connected"] is False
+    assert "인증 실패" in out["detail"]
+
+
+def test_verify_success_clears_the_memo(tmp_path):
+    """실제 호출이 되면 기억을 지운다 — 입력 차단이 풀리는 유일한 자동 경로."""
+    memo = AuthFailureMemo()
+    memo.record()
+    svc = ClaudeAuthService(tmp_path, runner=FakeRun(verify=(0, "ok")), memo=memo)
+    out = svc.verify()
+    assert out["verified"] is True
+    assert out["auth_failed"] is False
+    assert memo.seen is False
+
+
+def test_verify_auth_failure_records_the_memo(tmp_path):
+    memo = AuthFailureMemo()
+    svc = ClaudeAuthService(
+        tmp_path,
+        runner=FakeRun(verify=(1, "Failed to authenticate. API Error: 401")),
+        memo=memo,
+    )
+    out = svc.verify()
+    assert out["auth_failed"] is True
+    assert memo.seen is True
+
+
+def test_verify_unrelated_failure_does_not_lock_input(tmp_path):
+    """네트워크·CLI 이상으로 채팅이 잠기면 안 된다 (과잉 차단 금지)."""
+    memo = AuthFailureMemo()
+    svc = ClaudeAuthService(
+        tmp_path, runner=FakeRun(verify=(1, "socket hang up")), memo=memo
+    )
+    out = svc.verify()
+    assert out["verified"] is False
+    assert out["auth_failed"] is False
+    assert memo.seen is False
+
+
+def test_saving_a_token_clears_the_memo(tmp_path):
+    """새 자격이 들어오면 옛 실패로 계속 막지 않는다 — 죽었으면 다음 턴이 다시 기록."""
+    memo = AuthFailureMemo()
+    memo.record()
+    svc = ClaudeAuthService(tmp_path, runner=FakeRun(), memo=memo)
+    svc.save_token("sk-ant-oat01-abc")
+    assert memo.seen is False
+    assert svc.status()["auth_failed"] is False
+
+
+def test_memo_defaults_to_the_process_global(tmp_path):
+    """주입하지 않으면 프로세스 전역 1벌 — 자격이 전역 1벌이기 때문."""
+    from swing_trader.chat.auth import AUTH_FAILURE_MEMO
+
+    svc = ClaudeAuthService(tmp_path, runner=FakeRun())
+    AUTH_FAILURE_MEMO.record()
+    try:
+        assert svc.status()["auth_failed"] is True
+    finally:
+        AUTH_FAILURE_MEMO.clear()

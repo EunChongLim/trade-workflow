@@ -25,7 +25,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .auth import AUTH_ERROR_CODE, classify_auth_failure, classify_auth_failure_text
+from .auth import (
+    AUTH_FAILURE_MEMO,
+    AUTH_ERROR_CODE,
+    AuthFailureMemo,
+    classify_auth_failure,
+    classify_auth_failure_text,
+)
 from .clock import monotonic_now, stamp
 from .events import ChatEvent
 from .wskey import DRAFT, NAME_PATTERN, dir_key, validate_workspace
@@ -51,9 +57,19 @@ def _validate_conversation_id(conversation_id: str) -> None:
 
 
 class ChatSessionManager:
-    def __init__(self, adapter: AgentAdapter, *, log_dir: Path) -> None:
+    def __init__(
+        self,
+        adapter: AgentAdapter,
+        *,
+        log_dir: Path,
+        auth_memo: AuthFailureMemo | None = None,
+    ) -> None:
         self._adapter = adapter
         self._log_dir = Path(log_dir)
+        # 인증 실패를 겪었다는 사실을 남길 곳 — 다음 진입의 입력 차단 게이트가
+        # 이걸 읽는다(감사 우려 2). 기록은 **인증으로 분류된 실패**에서만 —
+        # 타임아웃·검증 실패로 채팅이 잠기면 안 된다. 근거는 AuthFailureMemo 독스트링.
+        self._auth_memo = auth_memo or AUTH_FAILURE_MEMO
         self._lock = asyncio.Lock()
         self._migrate_legacy_root_log()
         self._migrate_single_thread_layout()
@@ -283,6 +299,16 @@ class ChatSessionManager:
             # 그 원문은 **노출도 영속도 하지 않고**(사용자가 읽을 답변이 아니다)
             # 분류 코드를 실은 error 하나로 대체한다 — 프론트의 복구 카드 트리거.
             auth_pending = False
+
+            def auth_error(message: str) -> ChatEvent:
+                """인증 실패 안내 이벤트 — 만드는 자리에서 기억도 남긴다.
+
+                기억이 남아야 다음 진입에서 **메시지를 보내기 전에** 막을 수 있다
+                (감사 우려 2 — 만료 토큰은 `auth status`로는 영영 안 잡힌다).
+                """
+                self._auth_memo.record()
+                return ChatEvent(type="error", code=AUTH_ERROR_CODE, message=message)
+
             try:
                 try:
                     # 어댑터 스트림 명시적 정리 — 외부 제너레이터만 닫히는 엣지
@@ -303,6 +329,7 @@ class ChatSessionManager:
                             if ev.type == "error":
                                 if classify_auth_failure(ev.message):
                                     # 이미 error가 났으면 코드만 얹는다 (중복 삽입 금지)
+                                    self._auth_memo.record()
                                     ev = ev.model_copy(
                                         update={"code": AUTH_ERROR_CODE}
                                     )
@@ -313,29 +340,19 @@ class ChatSessionManager:
                                     continue
                             if ev.type == "done" and auth_pending:
                                 auth_pending = False
-                                yield ChatEvent(
-                                    type="error",
-                                    code=AUTH_ERROR_CODE,
-                                    message=_AUTH_ERROR_MESSAGE,
-                                )
+                                yield auth_error(_AUTH_ERROR_MESSAGE)
                             yield ev
                 except Exception as e:  # noqa: BLE001 — 어댑터 장애를 채팅 에러로 변환
                     message = str(e)
                     if classify_auth_failure(message):
                         auth_pending = False
-                        yield ChatEvent(
-                            type="error", message=message, code=AUTH_ERROR_CODE
-                        )
+                        yield auth_error(message)
                     elif not auth_pending:
                         yield ChatEvent(type="error", message=message)
                 # done 없이 끝난 스트림(어댑터 조기 종료·예외)에서도 안내를 잃지 않는다
                 if auth_pending:
                     auth_pending = False
-                    yield ChatEvent(
-                        type="error",
-                        code=AUTH_ERROR_CODE,
-                        message=_AUTH_ERROR_MESSAGE,
-                    )
+                    yield auth_error(_AUTH_ERROR_MESSAGE)
             finally:
                 if collected_text or actions:
                     self._append(workspace, conversation,

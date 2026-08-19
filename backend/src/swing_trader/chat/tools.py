@@ -33,6 +33,12 @@ TOOL_NAMES = (
 )
 
 
+# 이슈 파일명의 선두 번호 — 자릿수 무관(`07-`, `100-`, `1000-` 전부).
+_ISSUE_NUMBER = re.compile(r"(\d+)-")
+# 같은 번호·같은 슬러그가 이미 있을 때 다음 번호로 미는 상한 (무한루프 방지).
+_ISSUE_NUMBER_PROBE = 1000
+
+
 # LLM 컨텍스트 보호 — read-time 투영 (ADR 0010; 저장 시점 절단에서 이동,
 # .scratch/streamsets-ux/issues/03). 저장은 전량 — 사용자 이력 API가 전량을 본다.
 _TRADE_ROW_CAP = 50
@@ -216,18 +222,40 @@ class ChatToolService:
         }
 
     def create_dev_issue(self, title: str, body: str) -> dict:
-        """새 노드/기능 요구를 이슈 트래커에 기안 (docs/agents/issue-tracker.md 규약)."""
+        """새 노드/기능 요구를 이슈 트래커에 기안 (docs/agents/issue-tracker.md 규약).
+
+        채번은 **자릿수 무관**이다. 두 자리 glob(`[0-9][0-9]-*.md`)로 세던 이전
+        구현은 100번대 파일을 못 봐서 99 이후 계속 100을 재발급했고, 제목이 같으면
+        조용히 덮어썼다(감사 우려 4 — 실측 `98,99,100,100,…`).
+        쓰기도 배타 생성(`x`)이라 같은 이름이 이미 있으면 덮지 않고 다음 번호로 민다.
+        """
         if not title.strip():
             raise ValueError("title이 비어 있다")
         issues = self._scratch_root / "ai-panel-backlog" / "issues"
         issues.mkdir(parents=True, exist_ok=True)
-        nn = max((int(p.name[:2]) for p in issues.glob("[0-9][0-9]-*.md")), default=0) + 1
+        used = [
+            int(m.group(1))
+            for p in issues.glob("*.md")
+            if (m := _ISSUE_NUMBER.match(p.name))
+        ]
         slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower())[:40].strip("-") or "issue"
-        path = issues / f"{nn:02d}-{slug}.md"
-        path.write_text(
-            f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n",
-            encoding="utf-8",
+        body_text = (
+            f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n"
         )
+        nn = max(used, default=0) + 1
+        for candidate in range(nn, nn + _ISSUE_NUMBER_PROBE):
+            path = issues / f"{candidate:02d}-{slug}.md"
+            try:
+                with path.open("x", encoding="utf-8") as f:
+                    f.write(body_text)
+                break
+            except FileExistsError:
+                continue  # 같은 번호·같은 제목이 이미 있다 — 덮지 않고 다음 번호로
+        else:
+            raise ValueError(
+                f"이슈 번호를 배정하지 못했다 ({nn}부터 {_ISSUE_NUMBER_PROBE}개 시도) — "
+                "백로그 디렉토리를 정리해 달라고 사용자에게 안내하라"
+            )
         action = {"kind": "issue_created", "path": str(path), "title": title}
         self._on_action(action)
         return action | {"ok": True}

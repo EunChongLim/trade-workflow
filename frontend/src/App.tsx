@@ -742,6 +742,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 채팅의 [연결 복구]로 연 경우 Claude 연결 섹션까지 스크롤 (이슈 12 C)
   const [settingsFocusAuth, setSettingsFocusAuth] = useState(false);
+  // 설정 모달을 닫을 때마다 +1 — ChatPanel이 Claude 연결 상태를 다시 읽는다.
+  // 재연결·검증은 저 모달 안에서만 일어나므로 채팅의 입력 차단이 풀릴 수 있는
+  // 순간도 여기뿐이다 (감사 우려 2).
+  const [authRefreshKey, setAuthRefreshKey] = useState(0);
   const [autotradeOpen, setAutotradeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // 사용자 관리 — 소유자 전용 (감사 D3)
@@ -1486,7 +1490,11 @@ export default function App() {
     >
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsFocusAuth(false);
+          setAuthRefreshKey((k) => k + 1);
+        }}
         focusClaudeAuth={settingsFocusAuth}
       />
       {/* 자동매매는 거래 평면 — 멤버에겐 **아예 마운트하지 않는다** (이슈 15 E항).
@@ -2006,6 +2014,7 @@ export default function App() {
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}
             onWorkspaceWritten={handleWorkspaceWritten}
+            authRefreshKey={authRefreshKey}
             onOpenSettings={() => {
               setSettingsFocusAuth(true);
               setSettingsOpen(true);

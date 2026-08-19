@@ -1,7 +1,7 @@
 """ChatSessionManager — 캔버스별 스레드·직렬화·로그 영속·어댑터 중계 (fake 격리, ADR 0009 패턴)."""
 import asyncio
 
-from swing_trader.chat.auth import AUTH_ERROR_CODE
+from swing_trader.chat.auth import AUTH_ERROR_CODE, AuthFailureMemo
 from swing_trader.chat.events import ChatEvent
 from swing_trader.chat.session import ChatSessionManager
 
@@ -276,3 +276,65 @@ def test_adapter_exception_with_auth_shape_gets_code(tmp_path):
     mgr = ChatSessionManager(Boom(), log_dir=tmp_path)
     out = asyncio.run(_drain(mgr.send("hi")))
     assert out[-1].type == "error" and out[-1].code == AUTH_ERROR_CODE
+
+
+# ── 인증 실패의 기억 (감사 우려 2) — 다음 진입에서 먼저 막기 위한 1비트 ──────
+
+def test_auth_failure_is_remembered_for_the_next_entry(tmp_path):
+    """401을 한 번 겪으면 그 사실이 남는다 — 게이트가 이걸 읽어 입력을 막는다.
+
+    `claude auth status`는 만료 토큰에서도 loggedIn: true라 이 기억이 없으면
+    사용자는 다음에도 메시지를 보내고 나서야 복구 카드를 본다(왕복 재발).
+    """
+    memo = AuthFailureMemo()
+    adapter = FakeAdapter([[
+        ChatEvent(type="assistant_text",
+                  text="Failed to authenticate. API Error: 401 ..."),
+        ChatEvent(type="done"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path, auth_memo=memo)
+    assert memo.seen is False
+    asyncio.run(_drain(mgr.send("hi")))
+    assert memo.seen is True
+
+
+def test_auth_failure_in_error_event_is_remembered(tmp_path):
+    memo = AuthFailureMemo()
+    adapter = FakeAdapter([[
+        ChatEvent(type="error", message="Failed to authenticate. Please run /login"),
+        ChatEvent(type="done"),
+    ]])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path, auth_memo=memo)
+    asyncio.run(_drain(mgr.send("hi")))
+    assert memo.seen is True
+
+
+def test_adapter_auth_exception_is_remembered(tmp_path):
+    class Boom:
+        async def send(self, text, *, workspace, conversation):
+            raise RuntimeError("API Error: 401 Invalid bearer token")
+            yield  # pragma: no cover — 제너레이터 성립용
+
+        async def reset(self, workspace, conversation=None): ...
+
+    memo = AuthFailureMemo()
+    mgr = ChatSessionManager(Boom(), log_dir=tmp_path, auth_memo=memo)
+    asyncio.run(_drain(mgr.send("hi")))
+    assert memo.seen is True
+
+
+def test_unrelated_failures_do_not_lock_the_input(tmp_path):
+    """과잉 차단 금지 — 타임아웃·검증 실패로 채팅이 잠기면 안 된다."""
+    memo = AuthFailureMemo()
+    adapter = FakeAdapter([
+        [ChatEvent(type="error", message="응답 시간 초과(600초)"),
+         ChatEvent(type="done")],
+        [ChatEvent(type="error", message="spec 검증 실패: 노드 타입 없음"),
+         ChatEvent(type="done")],
+        # 인증을 주제로 한 **정상 답변**도 기억을 남기면 안 된다
+        _events("401 에러가 뜨면 설정에서 재연결하세요."),
+    ])
+    mgr = ChatSessionManager(adapter, log_dir=tmp_path, auth_memo=memo)
+    for _ in range(3):
+        asyncio.run(_drain(mgr.send("hi")))
+    assert memo.seen is False

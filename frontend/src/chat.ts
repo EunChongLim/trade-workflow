@@ -190,6 +190,11 @@ export interface ClaudeAuthStatus {
   account: ClaudeAccount | null;
   /** 데스크톱 콘솔 창 자동 열기 지원 여부 — 보조 수단이라 없으면 버튼을 감춘다. */
   console_supported: boolean;
+  /** 이번 프로세스에서 실제 인증 실패(401)를 겪었는가 — 백엔드 AuthFailureMemo.
+   *  `logged_in: true`인데 액세스 토큰만 만료된 상태를 `auth status`로는 알 수
+   *  없다. 겪은 실패를 기억한 이 비트가 그 구멍을 메운다(감사 우려 2).
+   *  옛 서버는 이 필드를 안 보낸다 — undefined는 "모름"이라 차단하지 않는다. */
+  auth_failed?: boolean;
 }
 
 /** 터미널에 붙여넣을 장기 토큰 발급 명령 — 서버 스트리밍이 불가한 이유는
@@ -241,12 +246,22 @@ export async function openClaudeLogin(
   if (!res.ok) throw new Error(`로그인 창 열기 실패: HTTP ${res.status}`);
 }
 
+/** 폴백 판정용 마커 — **기계가 뱉은 인증 실패 문구**의 모양만 남겼다.
+ *
+ *  이전 목록은 `"401"`·`"authentication"` 같은 조각을 포함해서, 인증과 무관한
+ *  백엔드 오류 메시지에 401이 섞이기만 해도 "Claude 연결이 끊긴 것 같아요"로
+ *  오안내했다(감사 우려 5). 지금은 백엔드가 `code: "auth_expired"`를 실어
+ *  보내므로 이 경로는 **그 코드를 모르는 옛 서버 호환용**일 뿐이다 —
+ *  좁혀도 잃는 것이 없고, 넓으면 오안내만 남는다. */
 const AUTH_ERROR_MARKERS = [
-  "401",
-  "authenticate",
+  "failed to authenticate",
+  "api error: 401",
   "not logged in",
   "invalid bearer token",
-  "authentication",
+  "authentication_error",
+  "oauth token has expired",
+  "oauth access token has expired",
+  "please run /login",
 ];
 
 /** 백엔드가 error 이벤트에 싣는 인증 실패 분류 코드 (chat/auth.py와 동일 값). */

@@ -336,6 +336,32 @@ describe("authReconnectHint — 인증 실패 에러에 재연결 안내", () =>
     expect(authReconnectHint("응답 시간 초과(600초)")).toBeNull();
     expect(authReconnectHint("spec 검증 실패: ...")).toBeNull();
   });
+
+  // 감사 우려 5 — 폴백은 `code`를 모르는 옛 서버용이다. 넓게 잡으면 인증과
+  // 무관한 오류를 "Claude 연결이 끊긴 것 같아요"로 오안내하는 손해만 남는다.
+  it("숫자 401이나 authentication 조각이 섞였다고 인증 실패로 몰지 않는다", () => {
+    expect(authReconnectHint("워크스페이스 저장 실패: HTTP 401")).toBeNull();
+    expect(authReconnectHint("run_id 401 결과를 찾을 수 없습니다")).toBeNull();
+    expect(
+      authReconnectHint("authentication 노드는 아직 없습니다"),
+    ).toBeNull();
+    expect(authReconnectHint("백테스트 실패 (exit 401)")).toBeNull();
+  });
+
+  it("코드를 싣는 서버에서는 문자열 모양과 무관하게 code로 판정한다", () => {
+    // 폴백이 좁아져도 진짜 401 안내를 잃지 않는 이유 — 지금 서버는 code를 싣는다
+    expect(
+      isAuthError({
+        type: "error",
+        code: AUTH_ERROR_CODE,
+        message: "Claude 연결이 만료됐거나 로그인되지 않았습니다",
+      }),
+    ).toBe(true);
+    // 반대로 코드 없는 무관 오류는 401이 섞여도 인증 실패가 아니다
+    expect(
+      isAuthError({ type: "error", message: "저장 실패: HTTP 401" }),
+    ).toBe(false);
+  });
 });
 
 describe("send의 conversation 컨텍스트", () => {

@@ -37,6 +37,9 @@ interface Props {
   onWorkspaceWritten: (namespace: string, name: string) => void;
   /** [연결 복구] → 설정 모달의 Claude 연결 섹션으로 이동 (이슈 12 C) */
   onOpenSettings: () => void;
+  /** 값이 바뀌면 Claude 연결 상태를 다시 읽는다 — 설정 모달에서 재연결·검증을
+   *  마치고 돌아온 순간이 그 자리다(그때만 차단이 풀릴 수 있다). 싼 조회. */
+  authRefreshKey?: number;
 }
 
 const QUICK_QUESTIONS = [
@@ -49,6 +52,7 @@ export function ChatPanel({
   onOpenWorkspace,
   onWorkspaceWritten,
   onOpenSettings,
+  authRefreshKey = 0,
 }: Props) {
   const threadKey = currentWorkspace ?? "draft";
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -73,7 +77,17 @@ export function ChatPanel({
   // 조회 실패(null)는 "모름"으로 두고 채팅을 막지 않는다 — 게이트가 오작동해
   // 멀쩡한 채팅을 잠그는 쪽이 401 왕복보다 나쁘다.
   const [authStatus, setAuthStatus] = useState<ClaudeAuthStatus | null>(null);
-  const authBlocked = authStatus !== null && !authStatus.logged_in;
+  // 이번 턴에 실제로 인증 실패를 겪었다 — 서버 기억(auth_failed)이 도착하기
+  // 전에도 즉시 잠근다(상태 조회가 실패해도 잠금은 유지). 서버가 "이제 됨"을
+  // 알려오면 함께 풀린다.
+  const [authFailureSeen, setAuthFailureSeen] = useState(false);
+  // 차단 조건 둘: (1) 로그인 자체가 안 됨, (2) **겪은 401의 기억**.
+  // (2)가 없던 동안 만료 토큰(logged_in:true + 401)은 게이트를 그냥 통과했고
+  // 사용자는 메시지를 보내고 나서야 복구 카드를 봤다(감사 우려 2).
+  const authBlocked =
+    authFailureSeen ||
+    (authStatus !== null &&
+      (!authStatus.logged_in || authStatus.auth_failed === true));
 
   const socketRef = useRef<ChatSocket | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -109,7 +123,12 @@ export function ChatPanel({
   // 잡아도 안전하다(참조가 바뀌지 않아 effect가 재실행되지 않는다).
   const refreshAuthStatus = useCallback((): void => {
     getClaudeAuthStatus()
-      .then(setAuthStatus)
+      .then((s) => {
+        setAuthStatus(s);
+        // 서버가 "실패 기억 없음"을 명시하면 로컬 잠금도 푼다 — 재연결·검증
+        // 성공(verify)·토큰 저장이 백엔드 기억을 지우는 그 경로다.
+        if (s.auth_failed === false) setAuthFailureSeen(false);
+      })
       .catch(() => {
         // 조회 실패는 "모름" — 채팅을 막지 않는다
       });
@@ -141,6 +160,7 @@ export function ChatPanel({
             // 401이 assistant_text로만 흐르던 경로도 백엔드가 done 직전에
             // 코드 실린 error를 끼워 주므로 여기서 뒤늦게 훑을 필요가 없다.
             if (isAuthError(event)) {
+              setAuthFailureSeen(true); // 다음 입력을 즉시 막는다 (401 왕복 제거)
               pushSticky({
                 role: "system",
                 text: "",
@@ -249,9 +269,11 @@ export function ChatPanel({
 
   // 채팅 첫 진입 시 Claude 연결 1회 확인 (이슈 12 D) — 싼 조회라 기동 비용 없음.
   // 빈 채팅에 메시지를 쳤다가 401을 받는 왕복을 없앤다.
+  // authRefreshKey가 바뀔 때(설정 모달을 닫고 온 순간)도 다시 읽는다 — 재연결이
+  // 끝났으면 여기서 차단이 풀린다.
   useEffect(() => {
     refreshAuthStatus();
-  }, [refreshAuthStatus]);
+  }, [refreshAuthStatus, authRefreshKey]);
 
   // 메시지 추가 시 자동 스크롤
   useEffect(() => {
@@ -274,6 +296,9 @@ export function ChatPanel({
       conversation: activeConv ?? undefined,
     });
   }
+
+  // 복구 카드가 지금 화면에 있는가 — 배너와의 중복 노출을 가른다.
+  const authCardVisible = messages.some((m) => m.authFailure);
 
   function handleCancel(): void {
     socketRef.current?.cancel();
@@ -444,15 +469,23 @@ export function ChatPanel({
         </button>
       </div>
 
-      {/* Claude 연결 게이트 (이슈 12 D) — 401 왕복 전에 먼저 막고 안내 */}
-      {authBlocked && (
+      {/* Claude 연결 게이트 (이슈 12 D) — 401 왕복 전에 먼저 막고 안내.
+          같은 화면에 복구 카드가 이미 떠 있으면(방금 401을 만난 자리) 배너는
+          접는다 — 같은 [연결 복구] 버튼이 둘이 되면 어느 쪽을 눌러야 하는지가
+          질문이 된다. 카드가 사라지는 경로(캔버스 전환·재진입)에서는 배너가
+          다시 나와 입력이 왜 잠겼는지를 설명한다. */}
+      {authBlocked && !authCardVisible && (
         <div
           className={styles.authBanner}
           role="status"
           aria-label="Claude 연결 안내"
         >
           <span>
-            🔌 Claude에 로그인돼 있지 않아요 — {authStatus?.detail}
+            🔌{" "}
+            {authStatus?.logged_in
+              ? "Claude 연결이 만료된 것 같아요"
+              : "Claude에 로그인돼 있지 않아요"}
+            {authStatus?.detail ? ` — ${authStatus.detail}` : ""}
           </span>
           <button
             type="button"

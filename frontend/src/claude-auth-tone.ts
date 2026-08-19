@@ -28,5 +28,11 @@ export function authTone(status: ClaudeAuthStatus): {
   if (status.verified === true) {
     return { className: "authOk", icon: "✅", headline: "연결됨" };
   }
+  // 실호출을 방금 하지는 않았지만 **이번 프로세스에서 401을 겪은 기억**이 있다
+  // (백엔드 AuthFailureMemo). 싼 조회만으로는 만료를 알 수 없는 구멍을 메운다 —
+  // 이걸 안 보면 만료 상태가 🔍 "미검증"(중립)으로 찍혀 다시 사고 지점이 된다.
+  if (status.auth_failed === true) {
+    return { className: "authBad", icon: "❌", headline: "인증 실패" };
+  }
   return { className: "authUnknown", icon: "🔍", headline: "미검증" };
 }

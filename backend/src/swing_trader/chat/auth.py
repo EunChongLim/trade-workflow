@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -62,6 +63,58 @@ _VERIFY_TIMEOUT_SEC = 60.0
 # 채팅 에러 이벤트에 실리는 분류 코드 — 프론트가 문자열을 파싱하지 않게 한다.
 AUTH_ERROR_CODE = "auth_expired"
 
+
+class AuthFailureMemo:
+    """`마지막 Claude 호출이 인증 실패로 끝났다`는 1비트 기억.
+
+    ## 왜 필요한가 (감사 우려 2)
+
+    입력 차단 게이트는 ``auth status``의 ``logged_in``만 봤다. 그런데 이 머신의
+    실제 상태는 ``loggedIn: true`` + ``claude -p`` 401 — **자격 파일은 있는데
+    액세스 토큰만 만료**다. 그래서 게이트가 열려 있고, 사용자는 메시지를 보내
+    401을 받고 나서야 복구 카드를 본다. 이슈 12 D항이 없애려던 그 왕복이다.
+
+    ``verify``(=``claude -p``)를 자동으로 돌리면 판정은 정확해지지만 비싸다 —
+    이슈 12가 이미 명시적 버튼으로 분리한 동작이다. 반면 **이미 겪은 실패를
+    기억하는 것은 공짜**다. 그래서 실패를 한 번 만나면 그 사실을 남기고,
+    다음 진입부터는 먼저 막고 안내한다.
+
+    ## 왜 프론트가 아니라 백엔드인가
+
+    - 새로고침·새 탭·캔버스 전환에서 기억이 사라지면 401 왕복이 그대로 돌아온다.
+      프론트 state는 새로고침 한 번에 증발한다.
+    - 만료된 자격은 **프로세스 전역 1벌**이다(소유자 구독 공유, ADR 0010 ①).
+      한 사용자의 턴이 겪은 401은 다음 사용자에게도 성립하는 사실이라, 사용자별
+      스토어가 아니라 자격과 같은 수명(프로세스)에 두는 것이 맞다.
+    - 프론트는 이미 패널 진입 시 ``/chat/claude-auth/status``를 부른다 —
+      플래그를 그 응답에 실어 보내면 **추가 왕복도 CLI 스폰도 없다**.
+
+    ## 과잉 차단 방지
+
+    기록은 ``AUTH_ERROR_CODE``가 붙는 자리(=인증으로 분류된 실패)에서만 한다.
+    타임아웃·스펙 검증 실패 같은 무관한 오류는 여기 닿지 않는다. 해제는
+    ``verify`` 성공·토큰 저장 — 즉 "다시 된다"가 확인된 순간이다.
+    프로세스 재기동으로도 초기화된다(디스크에 남기지 않는 이유).
+    """
+
+    def __init__(self) -> None:
+        self._seen = False
+
+    @property
+    def seen(self) -> bool:
+        return self._seen
+
+    def record(self) -> None:
+        self._seen = True
+
+    def clear(self) -> None:
+        self._seen = False
+
+
+# 프로세스 전역 기본 인스턴스 — 자격이 전역 1벌이라 기억도 전역 1벌.
+# 주입 가능(테스트·격리): ClaudeAuthService·ChatSessionManager 생성자 인자.
+AUTH_FAILURE_MEMO = AuthFailureMemo()
+
 # 인증 실패로 판정할 마커(소문자 비교). CLI/SDK가 뱉는 실측 문구 모음.
 # **에러 메시지 전용** — 기계가 만든 짧은 문자열이라 느슨해도 안전하다.
 _AUTH_MARKERS = (
@@ -74,21 +127,28 @@ _AUTH_MARKERS = (
     "please run /login",
 )
 
-# **어시스턴트 텍스트 전용** 마커 — SDK가 401 본문을 그대로 텍스트로 흘릴 때만
-# 잡는 고정 문구다(실측: `Failed to authenticate. API Error: 401 {...}`).
+# **어시스턴트 텍스트 전용** 신호 — SDK가 401 본문을 그대로 텍스트로 흘릴 때만
+# 잡는다(실측: `Failed to authenticate. API Error: 401 {...}`).
 #
 # 왜 따로 두는가: 위 느슨한 마커를 사람이 읽는 답변 본문에 적용하면 사용자가
 # 인증을 **주제로** 물었을 때의 정상 답변("401이 뜨면 …", "authenticate 하려면 …")
 # 까지 인증 실패로 오인해 삼켜 버린다. 텍스트 경로는 좁게 판정한다.
-_SDK_AUTH_TEXT_MARKERS = (
-    "failed to authenticate",
-    "api error: 401",
-    "invalid bearer token",
-    "authentication_error",
-    "oauth token has expired",
-    "oauth access token has expired",
-    "please run /login",
+#
+# 마커 하나로 판정하던 이전 판정은 오탐이 남아 있었다(감사 실측 3/8 —
+# "please run /login 이라는 안내가 나오면…" 같은 **정상 답변**을 삼킴).
+# 그래서 단일 키워드 매칭을 버리고 **구조**를 본다 (아래 classify 참조).
+_SDK_AUTH_TEXT_SIGNALS = (
+    re.compile(r"failed to authenticate"),
+    re.compile(r"api error:\s*401"),
+    re.compile(r"invalid bearer token"),
+    re.compile(r"authentication_error"),
+    re.compile(r"oauth (?:access )?token has expired"),
+    re.compile(r"please run /login"),
 )
+# 마커 1개짜리 텍스트를 "기계 덤프"로 인정하는 잔여 길이 한계 — 원문은 에러
+# 문자열 **그 자체**이고(잔여 = 마침표·따옴표 정도), 사람의 답변은 그 문구를
+# 문장 속에 **인용**한다(잔여 = 나머지 문장). 그 차이를 자릿수로 가른다.
+_SIGNAL_RESIDUE_MAX = 4
 
 # mode → 콘솔 창 명령 (화이트리스트 고정 문자열 — shell 주입면 없음)
 _LOGIN_WINDOW_CMDS = {
@@ -110,11 +170,27 @@ def classify_auth_failure_text(text: str | None) -> bool:
 
     True면 그 텍스트는 사람에게 보여줄 답변이 아니라 기계가 뱉은 인증 실패
     본문이다 — 노출·영속하지 않고 구조화된 안내로 대체한다.
+
+    판정은 **구조**로 한다 (단일 키워드 매칭 금지):
+
+    1. 신호가 둘 이상 동시에 등장하면 원문이다. 실측 덤프는 언제나 그렇다 —
+       ``Failed to authenticate. API Error: 401 {"type":"authentication_error"…}``.
+       사람이 답변에서 두 문구를 나란히 인용하는 일은 사실상 없다.
+    2. 신호가 하나뿐이면, **그 신호가 곧 텍스트 전부일 때만** 원문이다
+       (``Invalid bearer token``). 문장 속 인용
+       (``invalid bearer token 이라는 메시지를 본 적 있으신가요?``)은 통과시킨다.
     """
     if not text:
         return False
     lowered = text.lower()
-    return any(marker in lowered for marker in _SDK_AUTH_TEXT_MARKERS)
+    hits = [m for p in _SDK_AUTH_TEXT_SIGNALS if (m := p.search(lowered))]
+    if len(hits) >= 2:
+        return True
+    if len(hits) != 1:
+        return False
+    # 잔여 = 신호를 도려낸 나머지 (공백·구두점 제외). 기계 덤프면 거의 0이다.
+    residue = lowered[: hits[0].start()] + lowered[hits[0].end() :]
+    return len(re.sub(r"[\s.,:;!?()\[\]{}'\"`·—-]", "", residue)) <= _SIGNAL_RESIDUE_MAX
 
 
 def _default_runner(cmd: list[str], timeout: float) -> tuple[int, str]:
@@ -159,10 +235,13 @@ class ClaudeAuthService:
         runner: Callable[[list[str], float], tuple[int, str]] | None = None,
         spawner: Callable[[str], None] | None = None,
         console_supported: bool | None = None,
+        memo: AuthFailureMemo | None = None,
     ) -> None:
         self._state_dir = Path(state_dir)
         self._runner = runner or _default_runner
         self._spawner = spawner or _default_spawner
+        # 겪은 인증 실패의 기억 — 채팅 세션이 기록하고 여기서 읽어 프론트에 싣는다.
+        self._memo = memo or AUTH_FAILURE_MEMO
         # 콘솔 창 자동 열기는 Windows에서만 검증됐다. 다른 플랫폼용 터미널 명령을
         # 추측으로 넣지 않고 "미지원"으로 알린다 — 웹 복구 흐름은 어차피 완결된다.
         self._console_supported = (
@@ -199,6 +278,10 @@ class ClaudeAuthService:
             "verified": None,  # None=실호출 미검증, True/False=검증 결과
             "account": None,
             "console_supported": self._console_supported,
+            # 이번 프로세스에서 실제 인증 실패를 겪었는가 (AuthFailureMemo).
+            # 프론트 입력 차단 게이트가 logged_in과 함께 본다 — 만료 토큰
+            # (logged_in:true + 401)에서도 401 왕복 없이 먼저 막기 위해.
+            "auth_failed": self._memo.seen,
         } | fields
 
     def status(self) -> dict:
@@ -224,6 +307,17 @@ class ClaudeAuthService:
             "subscription_type": data.get("subscriptionType"),
             "auth_method": data.get("authMethod"),
         }
+        if self._memo.seen:
+            # 자격은 등록돼 있는데 실제 호출이 401로 끝난 적이 있다 = 만료.
+            # status만으로는 영영 알 수 없는 사실이라 기억이 유일한 근거다.
+            return self._base(
+                logged_in=True,
+                account=account,
+                detail=(
+                    "직전 호출이 인증 실패로 끝났습니다 — 재로그인하거나 장기 토큰을 "
+                    "저장한 뒤 [호출 테스트]로 확인하세요"
+                ),
+            )
         return self._base(
             connected=True,
             logged_in=True,
@@ -256,18 +350,32 @@ class ClaudeAuthService:
             }
 
         if code == 0:
+            # 실제로 된다 = 기억 해제. 입력 차단 게이트가 여기서 풀린다.
+            self._memo.clear()
             return base | {
                 "connected": True,
                 "verified": True,
                 "detail": "연결됨 — 실제 호출 확인 ✓",
+                "auth_failed": False,
             }
+        auth_failed = base["auth_failed"]
         if "not logged in" in output.lower():
             detail = "로그인 필요 — 아래 안내로 재연결하세요"
+            self._memo.record()
+            auth_failed = True
         elif classify_auth_failure(output):
             detail = "자격 증명 만료·무효 — 재로그인 또는 장기 토큰 저장 필요"
+            self._memo.record()
+            auth_failed = True
         else:
+            # 인증과 무관한 실패(네트워크·CLI 이상)로 입력을 잠그지 않는다.
             detail = output.strip()[:200] or f"호출 테스트 실패 (exit {code})"
-        return base | {"connected": False, "verified": False, "detail": detail}
+        return base | {
+            "connected": False,
+            "verified": False,
+            "detail": detail,
+            "auth_failed": auth_failed,
+        }
 
     # ── 장기 토큰 ────────────────────────────────────────────────────────────
 
@@ -280,6 +388,9 @@ class ClaudeAuthService:
             json.dumps({"token": token}), encoding="utf-8"
         )
         os.environ[_ENV_KEY] = token
+        # 새 자격이 들어왔다 — 옛 실패의 기억으로 채팅을 계속 잠그지 않는다.
+        # (이 토큰도 죽었다면 다음 턴이 다시 기록한다)
+        self._memo.clear()
 
     def clear_token(self) -> None:
         try:
