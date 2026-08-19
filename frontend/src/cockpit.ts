@@ -42,6 +42,11 @@ export interface AccountSummary {
   /** 오늘 손익 — 전일 기준가가 없으면 `null`(모른다). */
   pnlToday: number | null;
   pnlTodayPct: number | null;
+  /** **무엇과 비교한 값인가** — 연휴 뒤엔 "전일"이 나흘 전일 수 있다.
+   *  이 날짜를 숨기면 위 손익은 읽을 수 없는(=거짓말하는) 숫자가 된다. */
+  baselineDate: string | null;
+  /** 그날의 총평가금액. */
+  baselineValue: number | null;
 }
 
 export interface ExitLevels {
@@ -61,17 +66,33 @@ export interface PositionRow {
   exitLevels: ExitLevels | null;
 }
 
+/** 계약이 값을 열거하지만(§6) **문자열 그대로** 받는다 — 백엔드가 상태를 또
+ *  늘렸을 때 화면이 그 값을 조용히 삼키는 것이 최악이기 때문이다.
+ *  분류는 `orderStateView()` 한 곳에서만 하고, 모르는 값은 **원문을 띄운다**. */
 export type OrderState = string;
 
 export interface OrderRow {
   at: string;
   side: string;
   ticker: string;
+  /** **주문(계획) 수량**. 백엔드가 체결 수량으로 덮지 않고 보존한다. */
   qty: number | null;
+  /** 체결가가 있으면 체결가, 없으면 계획 기준가 — **어느 쪽인지는 이 값만
+   *  봐서는 알 수 없다**. 그래서 아래 둘을 따로 받고, 화면은 둘로 판단한다. */
   price: number | null;
-  /** 접수 | 체결 | 미체결 | 실패 — 계약이 열거하지만 문자열로 받는다. */
+  /** 계획 기준가(발굴일 종가). */
+  planPrice: number | null;
+  /** 확인한 체결 평균가. `null` = **아직 체결을 확인하지 못했다**. */
+  fillPrice: number | null;
+  /** 실제 체결 수량. `null` = 미확인 (0주 체결과 **다르다**). */
+  filledQty: number | null;
+  /** 계획 | 전송 중 | 접수 | 접수(미체결) | 일부 체결 | 체결 | 실패 | 건너뜀 | 만료 */
   state: OrderState;
   reason: string;
+  /** 발굴일(D). */
+  intentDate: string | null;
+  /** 집행일(D+1). 미집행이면 `null`. */
+  executedDate: string | null;
 }
 
 export type AutotradeRunState =
@@ -248,6 +269,11 @@ export function normalizeCockpitToday(raw: unknown): CockpitToday {
         totalValue: num(b.total_value),
         pnlToday: num(b.pnl_today),
         pnlTodayPct: num(b.pnl_today_pct),
+        baselineDate:
+          typeof b.baseline_date === "string" && b.baseline_date !== ""
+            ? b.baseline_date
+            : null,
+        baselineValue: num(b.baseline_value),
       },
     })),
     positions: itemsSection<PositionRow>(root.positions, (p) => {
@@ -272,8 +298,18 @@ export function normalizeCockpitToday(raw: unknown): CockpitToday {
       ticker: str(o.ticker, "?"),
       qty: num(o.qty),
       price: num(o.price),
-      state: str(o.state, "?"),
+      planPrice: num(o.plan_price),
+      fillPrice: num(o.fill_price),
+      filledQty: num(o.filled_qty),
+      // 원문 그대로 — 모르는 값을 여기서 "?"로 뭉개면 그 사실이 사라진다.
+      state: str(o.state),
       reason: str(o.reason),
+      intentDate:
+        typeof o.intent_date === "string" && o.intent_date !== "" ? o.intent_date : null,
+      executedDate:
+        typeof o.executed_date === "string" && o.executed_date !== ""
+          ? o.executed_date
+          : null,
     })),
     autotrade: section<AutotradeSummary>(root.autotrade, (b, asOf) => {
       const job = asRecord(b.next_job);
@@ -446,4 +482,218 @@ const RUN_STATE_TEXT: Record<AutotradeRunState, string> = {
 
 export function runStateText(state: AutotradeRunState): string {
   return RUN_STATE_TEXT[state];
+}
+
+// ── 주문 한 줄을 읽는 법 ───────────────────────────────────────────────────
+//
+// 이 화면에서 사용자가 실제로 묻는 질문은 하나다: **"샀나 안 샀나."**
+// 계약(§6)이 그 답을 세 조각으로 나눠 보낸다 — `state` · (`fill_price` vs
+// `plan_price`) · (`filled_qty` vs `qty`). 셋을 컴포넌트가 그때그때 조립하면
+// 한 곳만 잊어도 "계획가가 체결가처럼" 보인다. 그래서 판정은 전부 여기서
+// 한 번만 하고, 컴포넌트는 결과를 그리기만 한다.
+
+/** 주문 상태의 **분류**. 라벨(한국어 원문)과 층이 다르다 — 라벨은 백엔드가
+ *  소유하고, 분류는 화면이 색·모양을 고르는 데만 쓴다. */
+export type OrderStateKind =
+  | "planned"
+  | "sending"
+  | "accepted"
+  | "unfilled"
+  | "partial"
+  | "filled"
+  | "failed"
+  | "skipped"
+  /** 화면이 **모르는 값**. 삼키지 않고 원문을 띄운다. */
+  | "unrecognized";
+
+/** "샀나?"의 답. `unknown` = 아직 물어보지 않아 **모른다**(안 샀다가 아니다). */
+export type OrderBought = "yes" | "partly" | "no" | "unknown";
+
+export interface OrderStateView {
+  kind: OrderStateKind;
+  /** 화면에 찍을 글자 — **언제나 백엔드 원문**이다(모르는 값이어도). */
+  label: string;
+  /** 한 줄 뜻풀이. 접수와 체결이 글자로도 갈리도록. */
+  hint: string;
+  bought: OrderBought;
+}
+
+const ORDER_STATE_KIND: Record<string, OrderStateKind> = {
+  계획: "planned",
+  "전송 중": "sending",
+  접수: "accepted",
+  "접수(미체결)": "unfilled",
+  "일부 체결": "partial",
+  체결: "filled",
+  실패: "failed",
+  건너뜀: "skipped",
+  만료: "skipped",
+};
+
+const ORDER_STATE_HINT: Record<OrderStateKind, string> = {
+  planned: "계획만 해 둔 주문입니다 — 아직 내지 않았습니다.",
+  sending: "증권사로 보내는 중입니다 — 접수 여부를 아직 모릅니다.",
+  accepted: "주문은 냈지만 체결을 아직 확인하지 않았습니다 — 샀는지 모릅니다.",
+  unfilled: "확인해 보니 한 주도 체결되지 않았습니다.",
+  partial: "주문 수량 중 일부만 체결됐습니다.",
+  filled: "전량 체결됐습니다 — 실제로 샀습니다.",
+  failed: "주문이 실패했습니다 — 체결되지 않았습니다.",
+  skipped: "집행하지 않기로 한 주문입니다 — 체결되지 않았습니다.",
+  unrecognized:
+    "이 화면이 모르는 상태입니다 — 백엔드가 보낸 원문을 그대로 보여 줍니다 (계약 불일치일 수 있습니다).",
+};
+
+const ORDER_STATE_BOUGHT: Record<OrderStateKind, OrderBought> = {
+  planned: "no",
+  sending: "unknown",
+  accepted: "unknown",
+  unfilled: "no",
+  partial: "partly",
+  filled: "yes",
+  failed: "no",
+  skipped: "no",
+  unrecognized: "unknown",
+};
+
+/** 주문 상태 한 칸.
+ *
+ *  **모르는 값을 삼키지 않는 이유**: 백엔드는 S1에서 `접수` 하나를 넷으로
+ *  쪼갰고(§6), 또 쪼갤 수 있다. 화이트리스트에 없다고 빈 칸이나 "?"로 그리면
+ *  그 다음 확장은 **화면에서 조용히 사라진다** — 라벨 매핑 누락이 몇 주 뒤
+ *  "빈 칸"으로 나타나는 것이 이 저장소가 반복해 걷어낸 실패다. 그래서 원문을
+ *  그대로 띄우고, 모른다는 사실을 따로 표시한다. */
+export function orderStateView(state: OrderState): OrderStateView {
+  const raw = state.trim();
+  const kind = ORDER_STATE_KIND[raw] ?? "unrecognized";
+  return {
+    kind,
+    label: raw !== "" ? raw : "(상태 없음)",
+    hint:
+      raw === ""
+        ? "백엔드가 주문 상태를 보내지 않았습니다 (계약 불일치일 수 있습니다)."
+        : ORDER_STATE_HINT[kind],
+    bought: ORDER_STATE_BOUGHT[kind],
+  };
+}
+
+export interface OrderPriceView {
+  /** `fill` = 실제 체결가 · `plan` = 계획 기준가 · `none` = 둘 다 모름. */
+  kind: "fill" | "plan" | "none";
+  /** 주 표시 문구. 계획가는 **절대 맨 숫자로 나가지 않는다**(접두어가 붙는다). */
+  label: string;
+  /** 체결가와 계획가가 **다를 때만** 붙는 보조 문구. */
+  sub: string | null;
+  hint: string;
+}
+
+/** 가격 한 칸 — **계획가를 체결가처럼 보이게 하지 않는다.**
+ *
+ *  계약의 `price`는 "체결가가 있으면 체결가, 없으면 계획가"라 그 값만으로는
+ *  어느 쪽인지 알 수 없다. `fill_price`가 있느냐로 갈라, 없으면 접두어
+ *  (`예정`/`계획`)를 붙여 **숫자가 사실을 참칭하지 못하게** 한다. */
+export function orderPriceView(row: OrderRow, kind: OrderStateKind): OrderPriceView {
+  if (row.fillPrice !== null) {
+    const differs = row.planPrice !== null && row.planPrice !== row.fillPrice;
+    return {
+      kind: "fill",
+      label: formatWon(row.fillPrice),
+      sub: differs ? `계획 ${formatWon(row.planPrice)}` : null,
+      hint: "실제 체결 평균가입니다.",
+    };
+  }
+  const planned = row.planPrice ?? row.price;
+  if (planned === null) {
+    return { kind: "none", label: "—", sub: null, hint: "가격을 알 수 없습니다." };
+  }
+  // 실패·건너뜀·만료는 앞으로도 체결되지 않는다 — "예정"이라고 부르면 거짓말이다.
+  const dead = kind === "failed" || kind === "skipped";
+  return {
+    kind: "plan",
+    label: `${dead ? "계획" : "예정"} ${formatWon(planned)}`,
+    sub: null,
+    hint: dead
+      ? "체결되지 않은 주문의 계획 기준가입니다 (실제 체결가가 아닙니다)."
+      : "아직 체결되지 않았습니다 — 계획 기준가입니다 (실제 체결가가 아닙니다).",
+  };
+}
+
+export interface OrderQtyView {
+  /** 주문(계획) 수량. */
+  label: string;
+  /** 체결 수량 — 미확인이면 그 사실을 적는다. */
+  sub: string | null;
+  /** 부분 체결 — 눈에 띄어야 하는 한 가지. */
+  partial: boolean;
+}
+
+/** 수량 한 칸 — 주문 수량과 체결 수량을 **같은 숫자로 뭉개지 않는다**.
+ *  백엔드가 `ordered_qty`를 체결 수량으로 덮지 않고 보존하므로 둘 다 말할 수 있다. */
+export function orderQtyView(row: OrderRow, kind: OrderStateKind): OrderQtyView {
+  const label = formatQty(row.qty);
+  if (row.filledQty === null) {
+    // 미확인은 "0주 체결"과 다른 사실이다 — 물어보지 않았을 뿐이다.
+    const asking = kind === "accepted" || kind === "sending" || kind === "unrecognized";
+    return { label, sub: asking ? "체결 미확인" : null, partial: false };
+  }
+  if (row.qty !== null && row.filledQty < row.qty) {
+    return {
+      label,
+      sub: row.filledQty === 0 ? "체결 0주" : `${formatQty(row.filledQty)}만 체결`,
+      partial: row.filledQty > 0,
+    };
+  }
+  return { label, sub: `전량 체결 (${formatQty(row.filledQty)})`, partial: false };
+}
+
+// ── 오늘 손익의 기준선 ─────────────────────────────────────────────────────
+
+export interface BaselineView {
+  known: boolean;
+  /** "무엇과 비교했는가" 한 줄. */
+  text: string;
+  /** 기준일이 며칠 전인가 — 못 구하면 `null`. */
+  gapDays: number | null;
+  /** 하루를 넘었다 = 연휴·휴장을 건너뛰었다는 뜻. 그 사실을 숨기지 않는다. */
+  stale: boolean;
+}
+
+function dayGap(baselineDate: string, asOf: string | null): number | null {
+  if (asOf === null) return null;
+  const from = new Date(`${baselineDate}T00:00:00`);
+  const to = new Date(asOf);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+  const toDay = new Date(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((toDay.getTime() - from.getTime()) / 86400000);
+}
+
+/** 오늘 손익 옆에 붙는 "무엇과 비교한 값인가".
+ *
+ *  연휴 뒤에는 "전일"이 나흘 전일 수 있다 — 기준일을 숨기면 `+142,000원`이
+ *  하루치 손익인 것처럼 읽히고, 그 순간 이 숫자는 거짓말이 된다. */
+export function baselineView(
+  account: AccountSummary,
+  asOf: string | null,
+): BaselineView {
+  if (account.baselineDate === null) {
+    return {
+      known: false,
+      text:
+        account.pnlToday === null
+          ? "비교할 전일 기준선이 아직 없습니다 (오늘이 첫 기록이면 정상입니다)."
+          : "손익은 왔는데 무엇과 비교했는지가 오지 않았습니다 (백엔드 계약 불일치).",
+      gapDays: null,
+      stale: false,
+    };
+  }
+  const gapDays = dayGap(account.baselineDate, asOf);
+  const stale = gapDays !== null && gapDays > 1;
+  const value =
+    account.baselineValue === null ? "" : ` 총평가 ${formatWon(account.baselineValue)}`;
+  const gap = gapDays === null ? "" : ` · ${gapDays}일 전`;
+  return {
+    known: true,
+    text: `${account.baselineDate}${value} 대비${gap}`,
+    gapDays,
+    stale,
+  };
 }

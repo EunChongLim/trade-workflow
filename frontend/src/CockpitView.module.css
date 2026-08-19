@@ -345,8 +345,106 @@
   min-width: 160px;
 }
 
-.failedState {
+/* ── 오늘 주문: "샀나 안 샀나"를 눈으로 답한다 ────────────────────────────
+   접수(냈다, 체결은 모른다)와 체결(샀다)이 색·테두리 모양으로 갈린다.
+   점선 = "아직 모른다"라는 이 화면의 어휘(위 .unknown과 같은 뜻)이고,
+   꽉 찬 실선 초록 하나만이 "실제로 샀다"를 뜻한다. */
+
+.orderState {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text-muted);
+}
+
+/* 체결 = 전량 붙었다. 이 표에서 유일한 실선·채움 배지다. */
+.orderFilled {
+  background: var(--positive-tint);
+  color: var(--positive-fg);
+  border-color: var(--positive-fg);
+}
+
+.orderPartial {
+  background: var(--warning-tint);
+  color: var(--warning-fg);
+  border-color: var(--warning-border-strong);
+}
+
+/* 냈지만 체결은 **아직 모른다** — 점선. */
+.orderAccepted,
+.orderSending {
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+
+/* 물어봤는데 한 주도 안 붙었다 — 모르는 것이 아니라 아는 사실이라 색이 붙는다. */
+.orderUnfilled {
+  background: var(--warning-tint-soft);
+  color: var(--warning-fg);
+  border-color: var(--warning-border-strong);
+  border-style: dashed;
+}
+
+.orderPlanned,
+.orderSkipped {
+  background: var(--bg-hover);
+  color: var(--text-faint);
+  border-color: var(--border-muted);
+  border-style: dashed;
+}
+
+.orderFailed {
+  background: var(--danger-tint);
   color: var(--danger-fg);
+  border-color: var(--danger-border-strong);
+}
+
+/* 화면이 모르는 값 — 원문은 그대로 띄우되, 모른다는 사실도 색으로 말한다. */
+.orderUnrecognized {
+  background: var(--warning-tint);
+  color: var(--warning-fg-deep);
+  border-color: var(--warning-accent);
+  border-style: dotted;
+}
+
+/* 칸 안의 둘째 줄 — 주문 수량 밑의 체결 수량, 체결가 밑의 계획가. */
+.cellSub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+/* 부분 체결은 눈에 띄어야 하는 한 가지다 (주문 수량과 다르다). */
+.partialQty {
+  color: var(--warning-fg);
+  font-weight: 600;
+}
+
+/* 계획가가 체결가처럼 보이면 안 된다 — 접두어(`예정`/`계획`)에 더해
+   기울임·흐린 색으로 "확정된 숫자가 아님"을 두 번 말한다. */
+.plannedPrice {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* ── 오늘 손익의 기준선 ───────────────────────────────────────────────── */
+
+/* 손익은 왔는데 기준일이 안 온 경우 = 계약 불일치. 조용히 넘기지 않는다. */
+.baselineBroken {
+  color: var(--danger-fg);
+}
+
+/* 기준선이 전일이 아니다(연휴·휴장) — 숨기면 나흘치가 하루치로 읽힌다. */
+.baselineStale {
+  color: var(--warning-fg);
   font-weight: 600;
 }
 

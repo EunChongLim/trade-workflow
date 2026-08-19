@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import styles from "./CockpitView.module.css";
 import {
+  baselineView,
   formatAsOf,
   formatClock,
   formatQty,
@@ -29,12 +30,18 @@ import {
   formatWon,
   getCockpitToday,
   levelGapPct,
+  orderPriceView,
+  orderQtyView,
+  orderStateView,
   pnlTone,
   refreshCockpit,
   runStateText,
   staleness,
+  type AccountSummary,
   type AlertRow,
   type CockpitToday,
+  type OrderRow,
+  type OrderStateKind,
   type PnlTone,
   type PositionRow,
   type SectionState,
@@ -290,14 +297,12 @@ function Sections({ today }: { today: CockpitToday }) {
                   </dd>
                 </div>
               </dl>
-              {account.value.pnlToday === null && (
-                // "0원"이 아니라 "모른다"다 — 전일 기준가가 없으면 계약이
-                // null을 준다(§6). 그 사실을 화면에서 감추지 않는다.
-                <p className={styles.note}>
-                  오늘 손익은 계산되지 않았습니다 — 전일 기준가가 없으면 값이
-                  오지 않습니다 (0원이라는 뜻이 아닙니다).
-                </p>
-              )}
+              {/* 기준선이 며칠 전인지는 **스냅샷 시각**과 견줘야 안다.
+                  섹션 as_of가 없으면 최상위(같은 스냅샷)로 물러선다. */}
+              <Baseline
+                account={account.value}
+                asOf={account.asOf ?? today.asOf}
+              />
             </>
           )}
         </Section>
@@ -421,58 +426,7 @@ function Sections({ today }: { today: CockpitToday }) {
           (orders.value.length === 0 ? (
             <p className={styles.empty}>오늘 주문이 없습니다.</p>
           ) : (
-            <div className={styles.tableWrap}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th scope="col">시각</th>
-                    <th scope="col">구분</th>
-                    <th scope="col">종목</th>
-                    <th scope="col" className={styles.numCol}>
-                      수량
-                    </th>
-                    <th scope="col" className={styles.numCol}>
-                      가격
-                    </th>
-                    <th scope="col">상태</th>
-                    <th scope="col">사유</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {orders.value.map((o, i) => (
-                    <tr key={`${o.at}-${o.ticker}-${i}`}>
-                      <td>{o.at}</td>
-                      <td
-                        className={
-                          o.side === "매수"
-                            ? styles.up
-                            : o.side === "매도"
-                              ? styles.down
-                              : undefined
-                        }
-                      >
-                        {o.side}
-                      </td>
-                      <td>{o.ticker}</td>
-                      <td className={styles.numCol}>{formatQty(o.qty)}</td>
-                      <td className={styles.numCol}>{formatWon(o.price)}</td>
-                      <td
-                        className={o.state === "실패" ? styles.failedState : undefined}
-                      >
-                        {o.state}
-                      </td>
-                      <td className={styles.reasonCol}>
-                        {o.reason !== "" ? (
-                          o.reason
-                        ) : (
-                          <span className={styles.emptyInline}>사유 없음</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <OrdersTable rows={orders.value} />
           ))}
       </Section>
 
@@ -489,6 +443,158 @@ function Sections({ today }: { today: CockpitToday }) {
           ))}
       </Section>
     </>
+  );
+}
+
+/** 오늘 손익이 **무엇과 비교한 값인가** — 숫자 바로 밑에 붙는다.
+ *
+ *  이 줄이 없으면 `+142,000원`은 "어제보다 이만큼"으로 읽힌다. 실제로는
+ *  기준선이 **마지막으로 계좌를 본 날**이라 연휴 뒤엔 나흘 전일 수 있다
+ *  (§6 `baseline_date`). 기준일을 숨기는 순간 위 숫자는 거짓말을 시작한다. */
+function Baseline({
+  account,
+  asOf,
+}: {
+  account: AccountSummary;
+  asOf: string | null;
+}) {
+  const view = baselineView(account, asOf);
+  if (account.pnlToday === null) {
+    // "0원"이 아니라 "모른다"다 — 기준선이 없으면 계약이 null을 준다(§6).
+    return (
+      <p className={styles.note}>
+        오늘 손익은 계산되지 않았습니다 — 전일 기준가가 없으면 값이 오지
+        않습니다 (0원이라는 뜻이 아닙니다). {view.text}
+      </p>
+    );
+  }
+  return (
+    <p className={`${styles.note} ${view.known ? "" : styles.baselineBroken}`}>
+      {view.known ? `비교 기준: ${view.text}` : view.text}
+      {view.stale && (
+        <span className={styles.baselineStale}>
+          {" "}
+          — 전일이 아닙니다 (휴장·연휴를 건너뛴 기준선입니다)
+        </span>
+      )}
+    </p>
+  );
+}
+
+/** 오늘 주문 — 이 표가 답해야 하는 질문은 하나다: **"샀나 안 샀나."**
+ *
+ *  그래서 세 가지를 각각 다른 칸에서 말한다.
+ *   - **상태**: 접수(=냈다, 체결은 모른다)와 체결(=샀다)이 색·모양으로 갈린다.
+ *   - **수량**: 주문 수량과 체결 수량을 뭉개지 않는다(부분 체결이 보인다).
+ *   - **가격**: 계획가는 `예정`/`계획` 접두어를 달고 나간다 — 맨 숫자로 나가면
+ *     체결가와 구분할 수 없고, 그것이 "샀나"에 대한 오답의 출처가 된다. */
+function OrdersTable({ rows }: { rows: OrderRow[] }) {
+  return (
+    <div className={styles.tableWrap}>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th scope="col">시각</th>
+            <th scope="col">구분</th>
+            <th scope="col">종목</th>
+            <th scope="col" className={styles.numCol}>
+              수량 / 체결
+            </th>
+            <th scope="col" className={styles.numCol}>
+              가격
+            </th>
+            <th scope="col">상태</th>
+            <th scope="col">사유</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((o, i) => (
+            <OrderRowView key={`${o.at}-${o.ticker}-${i}`} row={o} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 상태 배지의 생김새 — **접수와 체결이 한눈에 갈리는 것**이 이 표의 전부다. */
+const ORDER_STATE_CLASS: Record<OrderStateKind, string> = {
+  planned: "orderPlanned",
+  sending: "orderSending",
+  accepted: "orderAccepted",
+  unfilled: "orderUnfilled",
+  partial: "orderPartial",
+  filled: "orderFilled",
+  failed: "orderFailed",
+  skipped: "orderSkipped",
+  unrecognized: "orderUnrecognized",
+};
+
+function OrderRowView({ row }: { row: OrderRow }) {
+  const state = orderStateView(row.state);
+  const price = orderPriceView(row, state.kind);
+  const qty = orderQtyView(row, state.kind);
+  // 발굴(D)과 집행(D+1)이 다른 날이면 시각(HH:MM)만으로는 어느 날 것인지
+  // 알 수 없다 — 계약이 두 날짜를 다 주므로 다를 때만 적는다.
+  const intentNote =
+    row.intentDate !== null && row.intentDate !== row.executedDate
+      ? `발굴 ${row.intentDate}`
+      : null;
+  return (
+    <tr>
+      <td>
+        {row.at}
+        {intentNote && <span className={styles.cellSub}>{intentNote}</span>}
+      </td>
+      <td
+        className={
+          row.side === "매수" ? styles.up : row.side === "매도" ? styles.down : undefined
+        }
+      >
+        {row.side}
+      </td>
+      <td>{row.ticker}</td>
+      <td className={styles.numCol}>
+        {qty.label}
+        {qty.sub && (
+          <span
+            className={`${styles.cellSub} ${qty.partial ? styles.partialQty : ""}`}
+          >
+            {qty.sub}
+          </span>
+        )}
+      </td>
+      <td className={styles.numCol}>
+        <span
+          className={price.kind === "plan" ? styles.plannedPrice : undefined}
+          title={price.hint}
+        >
+          {price.label}
+        </span>
+        {price.sub && <span className={styles.cellSub}>{price.sub}</span>}
+      </td>
+      <td>
+        <span
+          className={`${styles.orderState} ${styles[ORDER_STATE_CLASS[state.kind]] ?? ""}`}
+          title={state.hint}
+        >
+          {state.label}
+        </span>
+        {/* 모르는 값을 삼키지 않는다 — 원문은 위 배지에 그대로 있고, 여기서
+            "화면이 모르는 값"이라고 말한다. 라벨 매핑 누락이 몇 주 뒤 빈 칸으로
+            나타나는 것이 이 저장소가 반복해 걷어낸 실패다. */}
+        {state.kind === "unrecognized" && (
+          <span className={styles.cellSub}>⚠ 화면이 모르는 상태</span>
+        )}
+      </td>
+      <td className={styles.reasonCol}>
+        {row.reason !== "" ? (
+          row.reason
+        ) : (
+          <span className={styles.emptyInline}>사유 없음</span>
+        )}
+      </td>
+    </tr>
   );
 }
 

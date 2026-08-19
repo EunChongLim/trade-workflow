@@ -316,6 +316,246 @@ describe("아직 조회한 적 없음 — 실패도 없음도 아니다", () => 
   });
 });
 
+/** 백엔드 S1이 계약을 넓혔다: 상태 넷(`접수`/`접수(미체결)`/`일부 체결`/
+ *  `체결`) · 체결가 vs 계획가 · 체결 수량 vs 주문 수량 · 기준선 날짜.
+ *  화면이 못 따라가면 "냈다"가 "샀다"로 읽힌다. */
+describe("오늘 주문 — 냈나 샀나를 화면이 가른다", () => {
+  const FOUR = {
+    status: "ok",
+    items: [
+      {
+        at: "09:05",
+        side: "매수",
+        ticker: "005930",
+        qty: 3,
+        price: 71500,
+        plan_price: 71000,
+        fill_price: 71500,
+        filled_qty: 3,
+        state: "체결",
+        reason: "발굴 선정 (정렬 기준 rel_strength=1.42)",
+      },
+      {
+        at: "09:05",
+        side: "매수",
+        ticker: "000660",
+        qty: 4,
+        price: 190500,
+        plan_price: 190000,
+        fill_price: 190500,
+        filled_qty: 1,
+        state: "일부 체결",
+        reason: "발굴 선정 (정렬 기준 rel_strength=1.31)",
+      },
+      {
+        at: "09:05",
+        side: "매수",
+        ticker: "035420",
+        qty: 2,
+        price: 205000,
+        plan_price: 205000,
+        fill_price: null,
+        filled_qty: 0,
+        state: "접수(미체결)",
+        reason: "발굴 선정 (정렬 기준 rel_strength=1.20)",
+      },
+      {
+        at: "09:05",
+        side: "매수",
+        ticker: "051910",
+        qty: 1,
+        price: 412000,
+        plan_price: 412000,
+        fill_price: null,
+        filled_qty: null,
+        state: "접수",
+        reason: "발굴 선정 (정렬 기준 rel_strength=1.11)",
+      },
+    ],
+    error: null,
+  };
+
+  function row(ticker: string): HTMLElement {
+    const cell = within(card("오늘 주문")).getByText(ticker);
+    const tr = cell.closest("tr");
+    if (tr === null) throw new Error(`${ticker} 행이 없다`);
+    return tr;
+  }
+
+  it("체결과 접수는 같은 글자로 보이지 않는다", async () => {
+    getCockpitToday.mockResolvedValue(ok({ orders_today: FOUR }));
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+
+    expect(within(row("005930")).getByText("체결")).toBeInTheDocument();
+    expect(within(row("051910")).getByText("접수")).toBeInTheDocument();
+    // 배지 class가 갈린다 — "샀다"와 "샀는지 모른다"가 같은 생김새면 안 된다.
+    const filled = within(row("005930")).getByText("체결").className;
+    const accepted = within(row("051910")).getByText("접수").className;
+    expect(filled).not.toBe(accepted);
+    // 접수 행은 체결 여부를 모른다고 **글자로도** 말한다.
+    expect(within(row("051910")).getByText("체결 미확인")).toBeInTheDocument();
+  });
+
+  it("네 상태가 각자의 라벨로 나온다", async () => {
+    getCockpitToday.mockResolvedValue(ok({ orders_today: FOUR }));
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+    expect(within(row("005930")).getByText("체결")).toBeInTheDocument();
+    expect(within(row("000660")).getByText("일부 체결")).toBeInTheDocument();
+    expect(within(row("035420")).getByText("접수(미체결)")).toBeInTheDocument();
+    expect(within(row("051910")).getByText("접수")).toBeInTheDocument();
+  });
+
+  it("부분 체결은 주문 수량과 체결 수량을 같이 보여 준다", async () => {
+    getCockpitToday.mockResolvedValue(ok({ orders_today: FOUR }));
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+    expect(within(row("000660")).getByText("4주")).toBeInTheDocument();
+    expect(within(row("000660")).getByText("1주만 체결")).toBeInTheDocument();
+    expect(within(row("005930")).getByText("전량 체결 (3주)")).toBeInTheDocument();
+    // 물어봤는데 안 붙은 것(0주)과 안 물어본 것(미확인)은 다른 문장이다.
+    expect(within(row("035420")).getByText("체결 0주")).toBeInTheDocument();
+    expect(within(row("051910")).getByText("체결 미확인")).toBeInTheDocument();
+  });
+
+  it("체결 안 된 주문의 가격은 '예정'이라고 적힌다 (체결가로 안 읽힌다)", async () => {
+    getCockpitToday.mockResolvedValue(ok({ orders_today: FOUR }));
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+
+    // 체결된 행: 체결가가 맨 숫자, 계획가는 따로.
+    expect(within(row("005930")).getByText("71,500원")).toBeInTheDocument();
+    expect(within(row("005930")).getByText("계획 71,000원")).toBeInTheDocument();
+    // 미체결 행: 맨 숫자가 아니다.
+    expect(within(row("051910")).getByText("예정 412,000원")).toBeInTheDocument();
+    expect(within(row("051910")).queryByText("412,000원")).toBeNull();
+  });
+
+  it("실패 행은 실패로 보이고 가격은 '계획'이라고 적힌다", async () => {
+    getCockpitToday.mockResolvedValue(
+      ok({
+        orders_today: {
+          status: "ok",
+          items: [
+            {
+              at: "09:05",
+              side: "매수",
+              ticker: "005930",
+              qty: 3,
+              price: 71000,
+              plan_price: 71000,
+              fill_price: null,
+              filled_qty: null,
+              state: "실패",
+              reason: "주문 거부 — 예수금 부족",
+            },
+          ],
+          error: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+    expect(within(row("005930")).getByText("실패")).toBeInTheDocument();
+    expect(within(row("005930")).getByText("계획 71,000원")).toBeInTheDocument();
+    expect(within(row("005930")).queryByText(/예정/)).toBeNull();
+  });
+
+  it("화면이 모르는 상태는 **원문 그대로** 나온다 (빈 칸이 되지 않는다)", async () => {
+    getCockpitToday.mockResolvedValue(
+      ok({
+        orders_today: {
+          status: "ok",
+          items: [
+            {
+              at: "09:05",
+              side: "매수",
+              ticker: "005930",
+              qty: 3,
+              price: 71000,
+              state: "취소 요청 중",
+              reason: "",
+            },
+          ],
+          error: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await waitFor(() => card("오늘 주문"));
+    expect(within(row("005930")).getByText("취소 요청 중")).toBeInTheDocument();
+    expect(within(row("005930")).getByText(/화면이 모르는 상태/)).toBeInTheDocument();
+  });
+});
+
+describe("오늘 손익 — 무엇과 비교했는지가 화면에 있다", () => {
+  it("기준일과 기준 금액을 적는다", async () => {
+    getCockpitToday.mockResolvedValue(
+      ok({
+        account: {
+          status: "ok",
+          cash: 9500000,
+          total_value: 10120000,
+          pnl_today: 120000,
+          pnl_today_pct: 0.012,
+          baseline_date: "2026-08-18",
+          baseline_value: 10000000,
+          error: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await screen.findByRole("heading", { name: "계좌" });
+    const account = card("계좌");
+    expect(within(account).getByText(/2026-08-18/)).toBeInTheDocument();
+    expect(within(account).getByText(/10,000,000원/)).toBeInTheDocument();
+  });
+
+  it("연휴 뒤 — 기준선이 전일이 아니면 그 사실을 말한다", async () => {
+    getCockpitToday.mockResolvedValue(
+      ok({
+        account: {
+          status: "ok",
+          cash: 9500000,
+          total_value: 10120000,
+          pnl_today: 120000,
+          pnl_today_pct: 0.012,
+          baseline_date: "2026-08-15",
+          baseline_value: 10000000,
+          error: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await screen.findByRole("heading", { name: "계좌" });
+    expect(within(card("계좌")).getByText(/4일 전/)).toBeInTheDocument();
+    expect(within(card("계좌")).getByText(/전일이 아닙니다/)).toBeInTheDocument();
+  });
+
+  it("손익이 null이면 0원이 아니라 '모른다'로 말한다", async () => {
+    getCockpitToday.mockResolvedValue(
+      ok({
+        account: {
+          status: "ok",
+          cash: 9500000,
+          total_value: 10120000,
+          pnl_today: null,
+          pnl_today_pct: null,
+          baseline_date: null,
+          baseline_value: null,
+          error: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await screen.findByRole("heading", { name: "계좌" });
+    expect(
+      within(card("계좌")).getByText(/0원이라는 뜻이 아닙니다/),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("전체 실패 — 화면이 사라지지 않는다", () => {
   it("응답을 못 받으면 실패를 말하고 다시 시도할 수단을 남긴다", async () => {
     getCockpitToday.mockRejectedValue(

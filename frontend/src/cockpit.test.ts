@@ -8,15 +8,21 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  baselineView,
   formatAsOf,
   formatSignedPct,
   formatSignedWon,
   formatWon,
   levelGapPct,
   normalizeCockpitToday,
+  orderPriceView,
+  orderQtyView,
+  orderStateView,
   pnlTone,
   runStateText,
   staleness,
+  type AccountSummary,
+  type OrderRow,
 } from "./cockpit";
 
 /** PRD §6의 예시 응답 그대로. */
@@ -105,6 +111,9 @@ describe("normalizeCockpitToday — 계약 그대로", () => {
       totalValue: 10120000,
       pnlToday: 45000,
       pnlTodayPct: 0.0045,
+      // 이 CONTRACT는 S1 이전 응답이라 기준선이 없다 — 없는 값은 null이다.
+      baselineDate: null,
+      baselineValue: null,
     });
 
     if (t.positions.state !== "ok") throw new Error("ok여야 한다");
@@ -363,5 +372,268 @@ describe("표시 형식 — 모르는 값은 0이 아니다", () => {
     expect(staleness("2026-08-19T14:05:00+09:00", now)?.text).toBe("3시간 전");
     expect(staleness("2026-08-17T17:05:00+09:00", now)?.text).toBe("2일 전");
     expect(staleness(null, now)).toBeNull();
+  });
+});
+
+/** 백엔드가 S1에서 계약을 넓혔다: 주문 상태가 넷으로 쪼개졌고(`접수` /
+ *  `접수(미체결)` / `일부 체결` / `체결`) 체결가·체결수량이 계획가·주문수량과
+ *  **따로** 실린다. 화면이 이 확장을 모르면 "냈다"와 "샀다"가 다시 같은 말이
+ *  된다 — 이 계약이 없애려던 바로 그 뭉개기다. */
+describe("주문 상태 — 접수와 체결은 다른 말이다", () => {
+  it("계약이 열거한 아홉 값을 전부 분류한다", () => {
+    const kinds = [
+      ["계획", "planned"],
+      ["전송 중", "sending"],
+      ["접수", "accepted"],
+      ["접수(미체결)", "unfilled"],
+      ["일부 체결", "partial"],
+      ["체결", "filled"],
+      ["실패", "failed"],
+      ["건너뜀", "skipped"],
+      ["만료", "skipped"],
+    ] as const;
+    for (const [label, kind] of kinds) {
+      expect(orderStateView(label).kind).toBe(kind);
+      expect(orderStateView(label).label).toBe(label);
+    }
+  });
+
+  it("'접수'는 샀는지 모른다, '체결'만 샀다", () => {
+    expect(orderStateView("접수").bought).toBe("unknown");
+    expect(orderStateView("체결").bought).toBe("yes");
+    expect(orderStateView("일부 체결").bought).toBe("partly");
+    expect(orderStateView("접수(미체결)").bought).toBe("no");
+    expect(orderStateView("실패").bought).toBe("no");
+  });
+
+  it("모르는 값은 삼키지 않고 **원문을 그대로** 들고 간다", () => {
+    const v = orderStateView("취소 요청 중");
+    expect(v.kind).toBe("unrecognized");
+    expect(v.label).toBe("취소 요청 중"); // 빈 칸도 "?"도 아니다
+    expect(v.hint).toContain("모르는 상태");
+    expect(v.bought).toBe("unknown"); // 모르는 값을 "안 샀다"로 읽지 않는다
+  });
+
+  it("상태가 아예 안 와도 빈 칸이 되지 않는다", () => {
+    const v = orderStateView("");
+    expect(v.kind).toBe("unrecognized");
+    expect(v.label).toBe("(상태 없음)");
+    expect(v.hint).toContain("계약 불일치");
+  });
+
+  it("정규화가 state 원문을 보존한다 (모르는 값을 '?'로 덮지 않는다)", () => {
+    const t = normalizeCockpitToday({
+      ...CONTRACT,
+      orders_today: {
+        status: "ok",
+        items: [{ ...CONTRACT.orders_today.items[0], state: "취소 요청 중" }],
+      },
+    });
+    if (t.orders.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.orders.value[0].state).toBe("취소 요청 중");
+  });
+});
+
+const ORDER: OrderRow = {
+  at: "09:05",
+  side: "매수",
+  ticker: "005930",
+  qty: 3,
+  price: 71000,
+  planPrice: 71000,
+  fillPrice: null,
+  filledQty: null,
+  state: "접수",
+  reason: "",
+  intentDate: "2026-08-18",
+  executedDate: "2026-08-19",
+};
+
+describe("가격 — 계획가가 체결가처럼 보이지 않는다", () => {
+  it("체결가가 있으면 맨 숫자로, 계획가가 다르면 같이 적는다", () => {
+    const v = orderPriceView({ ...ORDER, fillPrice: 71500, price: 71500 }, "filled");
+    expect(v.kind).toBe("fill");
+    expect(v.label).toBe("71,500원");
+    expect(v.sub).toBe("계획 71,000원");
+  });
+
+  it("체결가와 계획가가 같으면 군더더기를 붙이지 않는다", () => {
+    const v = orderPriceView({ ...ORDER, fillPrice: 71000, price: 71000 }, "filled");
+    expect(v.sub).toBeNull();
+  });
+
+  it("체결 전 가격은 '예정' 접두어를 달고 나간다", () => {
+    const v = orderPriceView(ORDER, "accepted");
+    expect(v.kind).toBe("plan");
+    expect(v.label).toBe("예정 71,000원");
+    expect(v.label).not.toBe("71,000원"); // 맨 숫자면 체결가처럼 보인다
+    expect(v.hint).toContain("실제 체결가가 아닙니다");
+  });
+
+  it("실패·건너뜀은 앞으로도 안 붙는다 — '예정'이 아니라 '계획'", () => {
+    expect(orderPriceView({ ...ORDER, state: "실패" }, "failed").label).toBe(
+      "계획 71,000원",
+    );
+    expect(orderPriceView({ ...ORDER, state: "건너뜀" }, "skipped").label).toBe(
+      "계획 71,000원",
+    );
+  });
+
+  it("둘 다 없으면 —", () => {
+    const v = orderPriceView({ ...ORDER, price: null, planPrice: null }, "accepted");
+    expect(v.kind).toBe("none");
+    expect(v.label).toBe("—");
+  });
+
+  it("정규화가 체결가·계획가·체결수량을 각각 옮긴다", () => {
+    const t = normalizeCockpitToday({
+      ...CONTRACT,
+      orders_today: {
+        status: "ok",
+        items: [
+          {
+            at: "09:05",
+            side: "매수",
+            ticker: "005930",
+            qty: 3,
+            price: 71500,
+            plan_price: 71000,
+            fill_price: 71500,
+            filled_qty: 2,
+            state: "일부 체결",
+            reason: "발굴 선정",
+            intent_date: "2026-08-18",
+            executed_date: "2026-08-19",
+          },
+        ],
+      },
+    });
+    if (t.orders.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.orders.value[0]).toEqual({
+      at: "09:05",
+      side: "매수",
+      ticker: "005930",
+      qty: 3,
+      price: 71500,
+      planPrice: 71000,
+      fillPrice: 71500,
+      filledQty: 2,
+      state: "일부 체결",
+      reason: "발굴 선정",
+      intentDate: "2026-08-18",
+      executedDate: "2026-08-19",
+    });
+  });
+
+  it("옛 계약(새 필드 없음)도 읽는다 — 없는 값은 null이지 0이 아니다", () => {
+    const t = normalizeCockpitToday(CONTRACT);
+    if (t.orders.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.orders.value[0].fillPrice).toBeNull();
+    expect(t.orders.value[0].filledQty).toBeNull();
+  });
+});
+
+describe("수량 — 주문 수량과 체결 수량을 뭉개지 않는다", () => {
+  it("부분 체결이 보인다", () => {
+    const v = orderQtyView({ ...ORDER, filledQty: 1 }, "partial");
+    expect(v.label).toBe("3주");
+    expect(v.sub).toBe("1주만 체결");
+    expect(v.partial).toBe(true);
+  });
+
+  it("미확인(null)과 0주 체결은 다른 사실이다", () => {
+    expect(orderQtyView({ ...ORDER, filledQty: null }, "accepted").sub).toBe(
+      "체결 미확인",
+    );
+    expect(orderQtyView({ ...ORDER, filledQty: 0 }, "unfilled").sub).toBe("체결 0주");
+    expect(orderQtyView({ ...ORDER, filledQty: 0 }, "unfilled").partial).toBe(false);
+  });
+
+  it("전량 체결은 그렇게 말한다", () => {
+    const v = orderQtyView({ ...ORDER, filledQty: 3 }, "filled");
+    expect(v.sub).toBe("전량 체결 (3주)");
+    expect(v.partial).toBe(false);
+  });
+
+  it("계획·건너뜀은 체결 이야기를 꺼내지 않는다", () => {
+    expect(orderQtyView({ ...ORDER, filledQty: null }, "planned").sub).toBeNull();
+    expect(orderQtyView({ ...ORDER, filledQty: null }, "skipped").sub).toBeNull();
+  });
+});
+
+/** `account.baseline_date`·`baseline_value` — 백엔드는 보내고 있는데 화면이
+ *  안 쓰면, 연휴 뒤 나흘치 손익이 하루치인 것처럼 읽힌다. */
+describe("오늘 손익 — 무엇과 비교했는지를 함께 말한다", () => {
+  const ACCOUNT: AccountSummary = {
+    cash: 9500000,
+    totalValue: 10120000,
+    pnlToday: 120000,
+    pnlTodayPct: 0.012,
+    baselineDate: "2026-08-18",
+    baselineValue: 10000000,
+  };
+
+  it("기준일과 그때의 총평가금액을 적는다", () => {
+    const v = baselineView(ACCOUNT, "2026-08-19T16:05:00+09:00");
+    expect(v.known).toBe(true);
+    expect(v.text).toContain("2026-08-18");
+    expect(v.text).toContain("10,000,000원");
+    expect(v.gapDays).toBe(1);
+    expect(v.stale).toBe(false);
+  });
+
+  it("연휴 뒤 — 기준선이 나흘 전이면 그 사실이 드러난다", () => {
+    const v = baselineView(
+      { ...ACCOUNT, baselineDate: "2026-08-15" },
+      "2026-08-19T16:05:00+09:00",
+    );
+    expect(v.gapDays).toBe(4);
+    expect(v.stale).toBe(true);
+    expect(v.text).toContain("4일 전");
+  });
+
+  it("기준일이 없고 손익도 없으면 정상 안내다 (실패가 아니다)", () => {
+    const v = baselineView(
+      {
+        ...ACCOUNT,
+        baselineDate: null,
+        baselineValue: null,
+        pnlToday: null,
+        pnlTodayPct: null,
+      },
+      "2026-08-19T16:05:00+09:00",
+    );
+    expect(v.known).toBe(false);
+    expect(v.text).toContain("첫 기록");
+  });
+
+  it("손익은 왔는데 기준일이 없으면 계약 불일치라고 말한다", () => {
+    const v = baselineView(
+      { ...ACCOUNT, baselineDate: null, baselineValue: null },
+      "2026-08-19T16:05:00+09:00",
+    );
+    expect(v.known).toBe(false);
+    expect(v.text).toContain("계약 불일치");
+  });
+
+  it("정규화가 baseline_date·baseline_value를 옮긴다", () => {
+    const t = normalizeCockpitToday({
+      ...CONTRACT,
+      account: {
+        ...CONTRACT.account,
+        baseline_date: "2026-08-18",
+        baseline_value: 10000000,
+      },
+    });
+    if (t.account.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.account.value.baselineDate).toBe("2026-08-18");
+    expect(t.account.value.baselineValue).toBe(10000000);
+  });
+
+  it("옛 계약(기준선 없음)에서는 null이다", () => {
+    const t = normalizeCockpitToday(CONTRACT);
+    if (t.account.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.account.value.baselineDate).toBeNull();
+    expect(t.account.value.baselineValue).toBeNull();
   });
 });
