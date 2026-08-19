@@ -5,9 +5,11 @@ settings API와 동일하게 작은 fake app으로 라우터를 격리 검증 �
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from swing_trader.api.workspaces import router as workspaces_router
+from swing_trader.nodes import PipelineSpec
 from swing_trader.user_data import UserStores
 
 from ..conftest import TEST_OWNER_USERNAME, scoped_app
@@ -89,6 +91,44 @@ def test_invalid_name_returns_422(tmp_path):
     for bad in (".env", "a b", "a.b", "a@b", "name;rm"):
         r = c.put(f"/workspaces/claude/{bad}", json={"spec": spec})
         assert r.status_code == 422, f"PUT {bad!r}: {r.status_code}"
+
+
+def test_windows_reserved_device_names_are_rejected(tmp_path):
+    """`CON`/`NUL`/`COM1`… — 이름이 곧 파일명이라 Windows에서 *장치*로 해석된다.
+
+    감사(F-4)에서 `PUT /workspaces/user/CON`은 500도 아닌 **행(hang)** 으로 끝났다
+    (`CON.json.tmp` open → WinError 233). 대소문자·GET/DELETE도 같이 막는다.
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    spec = {"nodes": [], "edges": []}
+
+    for bad in ("CON", "con", "NUL", "PRN", "AUX", "COM1", "lpt9"):
+        r = c.put(f"/workspaces/user/{bad}", json={"spec": spec})
+        assert r.status_code == 422, f"PUT {bad!r}: {r.status_code}"
+        assert "예약" in r.json()["detail"], f"PUT {bad!r}: {r.json()}"
+        assert c.get(f"/workspaces/user/{bad}").status_code == 422
+        assert c.delete(f"/workspaces/user/{bad}").status_code == 422
+
+    # 예약어를 *포함*할 뿐인 이름은 안전하다 — 과차단 금지.
+    assert c.put("/workspaces/user/console", json={"spec": spec}).status_code == 200
+    assert c.put("/workspaces/user/com10", json={"spec": spec}).status_code == 200
+
+
+def test_store_refuses_reserved_names_directly(tmp_path):
+    """API를 거치지 않는 호출자(AI 패널 도구 등)도 행 대신 시끄러운 예외를 본다."""
+    from swing_trader.workspaces import WorkspaceStore
+
+    store = WorkspaceStore(tmp_path / "ws")
+    spec = PipelineSpec(nodes=[], edges=[])
+
+    for bad in ("CON", "nul", "COM3"):
+        with pytest.raises(ValueError, match="Reserved device name"):
+            store.put("user", bad, spec=spec)
+        with pytest.raises(ValueError, match="Reserved device name"):
+            store.get("user", bad)
+        with pytest.raises(ValueError, match="Reserved device name"):
+            store.delete("user", bad)
 
 
 def test_put_overwrite_snapshots_previous(tmp_path):

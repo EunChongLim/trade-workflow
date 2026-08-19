@@ -165,6 +165,22 @@ def test_disabling_a_member_kills_their_live_session(fresh):
     assert mate.get("/nodes").status_code == 401
 
 
+def test_patching_a_missing_user_is_404_like_delete(fresh):
+    """없는 사용자 = "그런 게 없다"(404). 이전에는 `except AccountError`가 먼저
+    삼켜 detail이 예외 문자열(=user id)뿐인 422가 나갔다 (감사 F-3).
+    같은 라우터의 DELETE와 답이 같아야 한다.
+    """
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+
+    disabled = fresh.patch("/auth/users/nope", json={"disabled": True})
+    pw_change = fresh.patch("/auth/users/nope", json={"password": PW})
+
+    assert disabled.status_code == 404
+    assert pw_change.status_code == 404
+    assert disabled.json()["detail"] == "사용자를 찾을 수 없습니다."
+    assert fresh.delete("/auth/users/nope").status_code == 404
+
+
 def test_duplicate_username_is_409(fresh):
     fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
     assert fresh.post("/auth/users", json={"username": "OWNER", "password": PW}).status_code == 409

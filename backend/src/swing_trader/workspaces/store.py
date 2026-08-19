@@ -18,6 +18,21 @@ from pydantic import BaseModel
 from ..nodes import PipelineSpec
 from .broker import WorkspaceBroker, WorkspaceEvent
 
+# Windows 예약 장치명 — 확장자를 붙여도(`CON.json`) *장치*로 해석된다.
+# 워크스페이스 이름이 곧 파일명이라 여기 닿으면 open()이 예외가 아니라
+# **행(hang)** 으로 끝난다(콘솔 입력 대기 / WinError 233). 플랫폼을 가리지 않고
+# 거부한다 — Linux에서 만들어 둔 `CON.json`을 Windows에서 못 읽는 편이 더 나쁘다.
+RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def is_reserved_name(name: str) -> bool:
+    """``name``이 Windows 예약 장치명인가 (대소문자 무시)."""
+    return name.upper() in RESERVED_NAMES
+
 
 class Workspace(BaseModel):
     namespace: str
@@ -69,6 +84,11 @@ class WorkspaceStore:
         self._broker = broker
 
     def _path(self, namespace: str, name: str) -> Path:
+        # API의 `validate_name`이 이미 걸러 주지만, 스토어에 직접 닿는 다른
+        # 경로(AI 패널 도구 등)도 있어 여기서 한 번 더 막는다. 조용한 행보다
+        # 시끄러운 예외가 낫다.
+        if is_reserved_name(name):
+            raise ValueError(f"Reserved device name: {name!r}")
         return self._root / namespace / f"{name}.json"
 
     def put(

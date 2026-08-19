@@ -205,14 +205,14 @@ class CachedDataSource(DataSource):
                 raise_if_cancelled()
                 path = dir_ / f"{ticker}.parquet"
                 cached = self._read_cache_slice(
-                    path, start, end, settled_through=settled
+                    path, start, end, settled_through=settled, columns=columns
                 )
                 if cached is not None:
                     frames.append(cached)
                     continue
                 if end >= tail_start and start <= settled:
                     head = self._read_cache_slice(
-                        path, start, settled, settled_through=settled
+                        path, start, settled, settled_through=settled, columns=columns
                     )
                     if head is not None:
                         frames.append(head)
@@ -264,7 +264,13 @@ class CachedDataSource(DataSource):
 
     @classmethod
     def _read_cache_slice(
-        cls, path: Path, start: date, end: date, *, settled_through: date
+        cls,
+        path: Path,
+        start: date,
+        end: date,
+        *,
+        settled_through: date,
+        columns: list[str],
     ) -> pd.DataFrame | None:
         """요청 [start, end]가 *단일 fetched interval에 풀 포함*되면 슬라이스 반환,
         아니면 ``None``.
@@ -274,6 +280,13 @@ class CachedDataSource(DataSource):
         두 분리 interval에 걸치는 요청도 miss — base 위임 후 다음 호출에서
         병합되면 hit. base가 빈 결과를 줘서 parquet 파일이 없어도 단일 interval
         풀 커버되면 빈 DataFrame을 hit로 반환 (재호출 방지).
+
+        **빈 hit도 ``columns`` 스키마를 갖춘 프레임으로 돌려준다** — 메타만 있고
+        parquet이 없는 상태(KIS가 빈 결과를 준 상장 직후·거래정지·폐지 종목)는
+        실 캐시에 정상적으로 존재한다. 컬럼 없는 프레임을 흘리면 ``df["ticker"]``를
+        읽는 노드 22개가 ``KeyError``로 죽는데, 혼합 배치에서는 정상 종목 프레임이
+        컬럼을 채워 주어 *조용히 숨는다*. 1종목 파이프라인에서만 터진다.
+        지수용 쌍둥이 ``_read_index_cache_slice``는 처음부터 이렇게 하고 있었다.
         """
         intervals = cls._read_meta(parquet_path=path, settled_through=settled_through)
         if intervals is None or not _covered_by_single_interval(
@@ -281,7 +294,7 @@ class CachedDataSource(DataSource):
         ):
             return None
         if not path.exists():
-            return pd.DataFrame()
+            return pd.DataFrame(columns=columns)
         df = pd.read_parquet(path)
         if len(df) == 0:
             return df

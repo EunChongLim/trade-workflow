@@ -6,7 +6,7 @@
 
 import json
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1007,3 +1007,89 @@ def test_settled_when_written_reconstructs_the_boundary_at_write_time():
         2026, 6, 8
     )
     assert settled_when_written(_at("18:30", _POISON_DAY).timestamp()) == _POISON_DAY
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 빈 cache hit의 컬럼 계약 (F-1, `.scratch/feature-audit/backend-test.md`)
+#
+# meta만 있고 parquet이 없는 상태는 **실 캐시에 정상적으로 존재한다** — KIS가
+# 빈 결과를 준 종목(상장 직후·거래정지·폐지)에 `_merge_into_cache`가 "재호출
+# 방지"로 메타만 쓰기 때문. 그때 컬럼 없는 프레임을 흘리면 `df["ticker"]`를
+# 읽는 노드 22개가 KeyError로 죽는다.
+#
+# ⚠️ 이 결함은 **혼합 배치에서 조용히 숨는다** — 정상 종목 프레임이 concat에서
+# 컬럼을 채워 주기 때문. 그래서 아래 회귀는 반드시 **1종목**이어야 한다.
+# ─────────────────────────────────────────────────────────────────────
+
+
+_OHLCV_COLS = ["ticker", "date", "open", "high", "low", "close", "volume"]
+_INVESTOR_COLS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
+
+
+def _cache_with_meta_only(tmp_path: Path, ticker: str, start: date, end: date):
+    """`base`가 빈 결과를 준 종목의 캐시 상태를 실제 코드 경로로 만든다.
+
+    직접 메타를 쓰지 않고 `_merge_into_cache`가 만들게 한다 — 이 상태가
+    합성이 아니라 정상 경로의 산물임을 테스트 자신이 보증하도록.
+    """
+    base = _CountingDataSource(ohlcv=pd.DataFrame(columns=_OHLCV_COLS))
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+    cached.get_ohlcv([ticker], start, end)  # miss → base 빈 결과 → 메타만 기록
+    assert not (tmp_path / "ohlcv_v2" / f"{ticker}.parquet").exists()
+    assert (tmp_path / "ohlcv_v2" / f"{ticker}.meta.json").exists()
+    return base, cached
+
+
+def test_empty_cache_hit_keeps_ohlcv_columns_for_single_ticker(tmp_path: Path):
+    """parquet 없는 cache hit도 `DataSource.get_ohlcv` 컬럼 계약을 지킨다."""
+    start, end = date(2024, 1, 1), date(2024, 3, 29)
+    base, cached = _cache_with_meta_only(tmp_path, "999999", start, end)
+
+    before = len([c for c in base.calls if c[0] == "get_ohlcv"])
+    out = cached.get_ohlcv(["999999"], start, end)  # 이번엔 cache hit
+
+    assert len([c for c in base.calls if c[0] == "get_ohlcv"]) == before  # hit 맞음
+    assert len(out) == 0
+    assert list(out.columns) == _OHLCV_COLS
+
+
+def test_empty_cache_hit_keeps_investor_columns_for_single_ticker(tmp_path: Path):
+    """investor 경로도 같은 계약 — 같은 `_read_cache_slice`를 탄다."""
+    start, end = date(2024, 1, 1), date(2024, 3, 29)
+    base = _CountingDataSource(investor=pd.DataFrame(columns=_INVESTOR_COLS))
+    cached = CachedDataSource(base, cache_dir=tmp_path)
+    cached.get_investor_net_buy(["999999"], start, end)
+
+    out = cached.get_investor_net_buy(["999999"], start, end)
+
+    assert len([c for c in base.calls if c[0] == "get_investor_net_buy"]) == 1
+    assert list(out.columns) == _INVESTOR_COLS
+
+
+def test_single_ticker_pipeline_survives_meta_only_cache(tmp_path: Path):
+    """**1종목 파이프라인** 회귀 — 데이터 없는 종목 하나만 넣어도 노드가 살아야 한다.
+
+    `custom_tickers_source(['999999']) → rsi_range_filter`가 감사에서
+    `NodeExecutionError: ... failed: 'ticker'`로 죽었던 바로 그 경로.
+    혼합 배치로 테스트하면 이 결함이 다시 숨으므로 종목은 **정확히 하나**다.
+    """
+    from swing_trader.nodes.base import ExecutionContext
+    from swing_trader.nodes.library.filters import RSIRangeFilterNode
+
+    reference = date(2024, 3, 29)
+    _, cached = _cache_with_meta_only(
+        tmp_path, "999999", date(2023, 12, 1), reference
+    )
+    # 노드가 요청할 창(period*3+14일)을 미리 같은 상태로 만들어 둔다
+    node = RSIRangeFilterNode(RSIRangeFilterNode.Params())
+    cached.get_ohlcv(
+        ["999999"], reference - timedelta(days=node.params.period * 3 + 14), reference
+    )
+
+    out = node.run(
+        [pd.DataFrame({"ticker": ["999999"], "name": ["없는종목"]})],
+        ExecutionContext(data_source=cached, reference_time=reference),
+    )
+
+    assert len(out) == 0
+    assert list(out.columns) == ["ticker", "name"]

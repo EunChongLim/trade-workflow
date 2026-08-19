@@ -21,6 +21,7 @@ from ..accounts.store import (
     OwnerExistsError,
     PublicUser,
     UsernameTakenError,
+    UserNotFoundError,
 )
 from ..dependencies import get_accounts, get_current_user, require_owner
 
@@ -194,6 +195,11 @@ def patch_user(
             accounts.set_password(user_id, body.password)
     except LastOwnerError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UserNotFoundError as exc:
+        # 없는 사용자는 "입력이 틀렸다"(422)가 아니라 "그런 게 없다"(404) —
+        # 같은 파일 DELETE와 같은 답. 이전에는 `except AccountError`가 먼저
+        # 삼켜 detail이 예외 문자열(=user_id)뿐인 422가 나갔다.
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.") from exc
     except AccountError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     user = accounts.users.get(user_id)

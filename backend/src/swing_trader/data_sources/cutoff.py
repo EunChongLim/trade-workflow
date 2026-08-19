@@ -16,6 +16,8 @@ from .base import DataSource
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
+# 지수는 단일 계열이라 ``ticker`` 컬럼이 없다 (DataSource.get_index_ohlcv 계약).
+_INDEX_OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 
 class CutoffDataSource(DataSource):
@@ -38,6 +40,22 @@ class CutoffDataSource(DataSource):
         if start > clipped_end:
             return pd.DataFrame(columns=_INVESTOR_COLUMNS)
         return self._base.get_investor_net_buy(tickers, start, clipped_end)
+
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        """지수/업종지수 OHLCV — ``get_ohlcv``와 **같은 clip 규약**.
+
+        이걸 감싸지 않으면 베이스의 ``NotImplementedError``가 그대로 올라와,
+        지수에 기대는 노드(``market_trend_filter``·``sector_trend_filter``·
+        ``sector_momentum_filter``·``relative_strength_score``·
+        ``regime_weight_score``)는 look-ahead 회귀 하네스로 *잴 수조차* 없었다.
+        하필 시황 게이트 계열이라 못 재는 자리가 가장 아픈 자리였다.
+        """
+        clipped_end = min(end, self._cutoff_date)
+        if start > clipped_end:
+            return pd.DataFrame(columns=_INDEX_OHLCV_COLUMNS)
+        return self._base.get_index_ohlcv(index_code, start, clipped_end)
 
     def get_ticker_names(self, tickers: list[str]) -> pd.DataFrame:
         return self._base.get_ticker_names(tickers)

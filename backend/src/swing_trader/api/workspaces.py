@@ -16,7 +16,14 @@ from pydantic import BaseModel
 
 from ..dependencies import get_snapshots, get_workspaces, user_stores_of
 from ..nodes import PipelineSpec
-from ..workspaces import Workspace, WorkspaceBroker, WorkspaceMeta, WorkspaceStore
+from ..workspaces import (
+    RESERVED_NAMES,
+    Workspace,
+    WorkspaceBroker,
+    WorkspaceMeta,
+    WorkspaceStore,
+    is_reserved_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +51,17 @@ def validate_name(name: str) -> None:
         raise HTTPException(
             status_code=422,
             detail=f"Invalid name {name!r}: must match [a-zA-Z0-9_-]+",
+        )
+    # 이름은 곧 파일명(`{name}.json`)이다. Windows에서 `CON`·`NUL`·`COM1` 등은
+    # 확장자를 붙여도 *장치*로 해석돼 열기가 500이 아니라 **행(hang)** 으로 끝난다
+    # (`CON.json.tmp` open → WinError 233). 500도 못 보는 자리라 여기서 막는다.
+    if is_reserved_name(name):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid name {name!r}: Windows 예약 장치명은 쓸 수 없습니다 "
+                f"({', '.join(sorted(RESERVED_NAMES))})"
+            ),
         )
 
 

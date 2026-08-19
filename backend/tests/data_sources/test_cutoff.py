@@ -4,12 +4,15 @@
 (.scratch/filter-node-e2e/issues/01-filter-lookahead-cutoff-harness.md).
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
+import pytest
 
 from swing_trader.data_sources import DataSource
 from swing_trader.data_sources.cutoff import CutoffDataSource
+
+_INDEX_OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 
 class _FakeDataSource(DataSource):
@@ -25,6 +28,8 @@ class _FakeDataSource(DataSource):
         listing_dates: pd.DataFrame | None = None,
         all_tickers: pd.DataFrame | None = None,
         business_days: list[date] | None = None,
+        index_ohlcv: dict[str, pd.DataFrame] | None = None,
+        industry: pd.DataFrame | None = None,
     ):
         self._ohlcv = ohlcv
         self._investor = investor
@@ -34,6 +39,8 @@ class _FakeDataSource(DataSource):
         self._listing_dates = listing_dates
         self._all_tickers = all_tickers
         self._business_days = business_days
+        self._index_ohlcv = index_ohlcv
+        self._industry = industry
         self.calls: list[tuple] = []
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
@@ -102,6 +109,27 @@ class _FakeDataSource(DataSource):
         if self._business_days is None:
             raise NotImplementedError
         return [d for d in self._business_days if start <= d <= end]
+
+    def get_index_ohlcv(
+        self, index_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        self.calls.append(("get_index_ohlcv", index_code, start, end))
+        if self._index_ohlcv is None:
+            raise NotImplementedError
+        df = self._index_ohlcv.get(
+            index_code, pd.DataFrame(columns=_INDEX_OHLCV_COLUMNS)
+        ).copy()
+        if len(df) == 0:
+            return df
+        df["date"] = pd.to_datetime(df["date"])
+        mask = (df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))
+        return df[mask].copy()
+
+    def get_industry(self, tickers: list[str]) -> pd.DataFrame:
+        self.calls.append(("get_industry", tuple(tickers)))
+        if self._industry is None:
+            raise NotImplementedError
+        return self._industry[self._industry["ticker"].isin(tickers)].copy()
 
 
 def _make_ohlcv_range(ticker: str, dates: list[date]) -> pd.DataFrame:
@@ -323,3 +351,199 @@ def test_get_market_cap_uses_clipped_ohlcv_via_template_method():
 
     assert len(result) == 1
     assert result.iloc[0]["market_cap"] == 100 * 1_000_000
+
+
+# ─────────────────────────────────────────────────────────────────────
+# get_index_ohlcv — 지수도 clip (F-2, `.scratch/feature-audit/backend-test.md`)
+#
+# 이걸 감싸지 않던 동안 `market_trend_filter`(시황 게이트)·`sector_trend_filter`·
+# `sector_momentum_filter`·`relative_strength_score`·`regime_weight_score` 다섯은
+# look-ahead 회귀 하네스에 **올릴 수조차 없었다** — 베이스의 NotImplementedError.
+# 못 재는 자리가 하필 이 저장소가 데이터로 "가장 강력한 안전장치"라 입증한 계열이었다.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _make_index_ohlcv(dates: list[date], closes: list[float]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp(d),
+                "open": c,
+                "high": c,
+                "low": c,
+                "close": c,
+                "volume": 1000,
+            }
+            for d, c in zip(dates, closes)
+        ]
+    )
+
+
+def _index_dates(n: int, until: date) -> list[date]:
+    """`until`로 끝나는 연속 n일 (영업일 구분 없음 — 지수 계산 축만 필요)."""
+    from datetime import timedelta as _td
+
+    return [until - _td(days=n - 1 - i) for i in range(n)]
+
+
+def test_get_index_ohlcv_clips_end_at_cutoff():
+    """end > cutoff면 base 호출의 end가 cutoff로 잘리고 결과에도 초과분이 없다."""
+    cutoff = date(2022, 3, 15)
+    dates = _index_dates(10, date(2022, 3, 20))
+    base = _FakeDataSource(
+        index_ohlcv={"0001": _make_index_ohlcv(dates, [100.0 + i for i in range(10)])}
+    )
+    src = CutoffDataSource(base, cutoff_date=cutoff)
+
+    out = src.get_index_ohlcv("0001", date(2022, 3, 11), date(2022, 3, 20))
+
+    assert out["date"].max() == pd.Timestamp(cutoff)
+    call = [c for c in base.calls if c[0] == "get_index_ohlcv"][-1]
+    assert call[3] == cutoff  # base가 본 end
+
+
+def test_get_index_ohlcv_passes_through_when_end_within_cutoff():
+    """end ≤ cutoff면 인자를 그대로 위임 — 불필요한 축소 없음."""
+    base = _FakeDataSource(
+        index_ohlcv={"0001": _make_index_ohlcv(_index_dates(5, date(2022, 3, 10)), [1.0] * 5)}
+    )
+    src = CutoffDataSource(base, cutoff_date=date(2022, 3, 15))
+
+    src.get_index_ohlcv("0001", date(2022, 3, 6), date(2022, 3, 10))
+
+    call = [c for c in base.calls if c[0] == "get_index_ohlcv"][-1]
+    assert call[2:] == (date(2022, 3, 6), date(2022, 3, 10))
+
+
+def test_get_index_ohlcv_returns_empty_with_columns_when_start_after_cutoff():
+    """전 구간이 cutoff 밖이면 base를 부르지 않고 **컬럼 있는** 빈 프레임.
+
+    ``get_ohlcv``와 같은 규약 — 컬럼 없는 프레임을 흘리면 호출 노드가
+    `KeyError`로 죽는다(F-1과 같은 뿌리).
+    """
+    base = _FakeDataSource(index_ohlcv={})
+    src = CutoffDataSource(base, cutoff_date=date(2022, 3, 15))
+
+    out = src.get_index_ohlcv("0001", date(2022, 3, 16), date(2022, 3, 20))
+
+    assert len(out) == 0
+    assert list(out.columns) == _INDEX_OHLCV_COLUMNS
+    assert [c for c in base.calls if c[0] == "get_index_ohlcv"] == []
+
+
+# ─────────────────────────────────────────────────────────────────────
+# "이제 잴 수 있다" — 지수 기반 노드 5개가 CutoffDataSource 아래에서 돈다
+#
+# 통합 매트릭스(tests/integration/test_filter_lookahead.py)는 실 KIS 호출이
+# 필요해 여기서 돌리지 않는다. 대신 그 매트릭스가 하는 것과 **정확히 같은 호출
+# 모양**(base ctx vs cutoff ctx)을 fake DataSource로 재현해, 예전이라면
+# NotImplementedError로 끝났을 자리가 이제 값 비교까지 간다는 것을 못 박는다.
+# ─────────────────────────────────────────────────────────────────────
+
+
+def _index_node_source(cutoff: date):
+    """지수·업종지수·종목 시세를 cutoff 이후까지 들고 있는 fake base.
+
+    cutoff 이후 구간에 **추세를 뒤집는 값**을 심어 둔다 — wrapper가 clip을
+    빼먹으면 base 결과와 cutoff 결과가 갈라져 매트릭스가 즉시 잡는다.
+    """
+    days = _index_dates(200, cutoff + timedelta(days=10))
+    # cutoff까지 우상향, 이후 급락 — clip 누락 시 판정이 바뀌도록
+    closes = [
+        100.0 + i if d <= cutoff else 10.0 for i, d in enumerate(days)
+    ]
+    index_df = _make_index_ohlcv(days, closes)
+    stock = pd.DataFrame(
+        [
+            {
+                "ticker": "005930",
+                "date": pd.Timestamp(d),
+                "open": c,
+                "high": c,
+                "low": c,
+                "close": c,
+                "volume": 1000,
+            }
+            for d, c in zip(days, closes)
+        ]
+    )
+    return _FakeDataSource(
+        ohlcv=stock,
+        index_ohlcv={"0001": index_df, "013": index_df},
+        industry=pd.DataFrame([{"ticker": "005930", "industry_code": "013"}]),
+        all_tickers=pd.DataFrame([{"ticker": "005930", "name": "삼성전자"}]),
+    )
+
+
+def _index_node_specs():
+    from swing_trader.nodes.library import filters as F
+    from swing_trader.nodes.library import scores as S
+
+    return [
+        (F.MarketTrendFilterNode, {}, None),
+        (F.SectorTrendFilterNode, {}, None),
+        (F.SectorMomentumFilterNode, {}, None),
+        (S.RelativeStrengthScoreNode, {}, "score_rel_strength"),
+        (S.RegimeWeightScoreNode, {}, "weight_regime"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "node_cls,params,score_column",
+    _index_node_specs(),
+    ids=lambda v: getattr(v, "type_name", None) or str(v),
+)
+def test_index_dependent_nodes_are_now_measurable_under_cutoff(
+    node_cls, params, score_column
+):
+    """지수 기반 노드 5개 — base ctx / cutoff ctx 양쪽이 실행되고 결과가 일치한다.
+
+    예전에는 cutoff ctx 쪽이 ``NotImplementedError``로 끝나 **검증불가**였다.
+    """
+    from swing_trader.nodes.base import ExecutionContext
+
+    cutoff = date(2022, 3, 15)
+    base = _index_node_source(cutoff)
+    node = node_cls(node_cls.Params(**params))
+    input_df = pd.DataFrame({"ticker": ["005930"]})
+
+    out_full = node.run(
+        [input_df], ExecutionContext(data_source=base, reference_time=cutoff)
+    )
+    out_cut = node.run(
+        [input_df],
+        ExecutionContext(
+            data_source=CutoffDataSource(base, cutoff_date=cutoff),
+            reference_time=cutoff,
+        ),
+    )
+
+    if score_column is None:
+        assert set(out_full["ticker"]) == set(out_cut["ticker"])
+    else:
+        pd.testing.assert_series_equal(
+            out_full.set_index("ticker")[score_column],
+            out_cut.set_index("ticker")[score_column],
+        )
+
+
+def test_cutoff_wrapper_actually_hides_future_index_bars():
+    """하네스가 *잴 수 있다*는 주장의 근거 — cutoff가 실제로 미래 봉을 가린다.
+
+    같은 base를 시점 t와 t+10으로 각각 감싸면 지수 마지막 종가가 달라야 한다.
+    (달라지지 않으면 위 동등성 테스트는 아무것도 증명하지 못한다.)
+    """
+    cutoff = date(2022, 3, 15)
+    base = _index_node_source(cutoff)
+    window = (date(2021, 9, 1), cutoff + timedelta(days=10))
+
+    at_cutoff = CutoffDataSource(base, cutoff_date=cutoff).get_index_ohlcv(
+        "0001", *window
+    )
+    later = CutoffDataSource(
+        base, cutoff_date=cutoff + timedelta(days=10)
+    ).get_index_ohlcv("0001", *window)
+
+    assert at_cutoff["date"].max() == pd.Timestamp(cutoff)
+    assert later["date"].max() == pd.Timestamp(cutoff + timedelta(days=10))
+    assert float(at_cutoff.iloc[-1]["close"]) != float(later.iloc[-1]["close"])

@@ -5,12 +5,20 @@
 """
 
 from .broker import WorkspaceBroker, WorkspaceEvent
-from .store import Workspace, WorkspaceMeta, WorkspaceStore
+from .store import (
+    RESERVED_NAMES,
+    Workspace,
+    WorkspaceMeta,
+    WorkspaceStore,
+    is_reserved_name,
+)
 
 __all__ = [
+    "RESERVED_NAMES",
     "Workspace",
     "WorkspaceBroker",
     "WorkspaceEvent",
     "WorkspaceMeta",
     "WorkspaceStore",
+    "is_reserved_name",
 ]
