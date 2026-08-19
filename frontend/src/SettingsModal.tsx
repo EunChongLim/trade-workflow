@@ -20,6 +20,8 @@ import {
   verifyClaudeConnection,
   type ClaudeAuthStatus,
 } from "./chat";
+import { LoadFailure } from "./LoadFailure";
+import { useModalChrome } from "./modal-chrome";
 import styles from "./SettingsModal.module.css";
 import {
   THEME_PREFS,
@@ -54,6 +56,13 @@ export function SettingsModal({
   const [inflightEditable, setInflightEditable] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** **설정 조회**의 실패 — 저장 실패(`error`)와 다른 자리에 둔다 (감사 F-5).
+   *
+   *  백엔드가 죽으면 `getSettings()`가 깨지고, 그 뒤로 `notify`가 `null`이라
+   *  소유자 전용 `자동매매 알림` 섹션이 통째로 사라졌다. 소유자가 보는 화면이
+   *  **멤버 화면과 똑같아지고** 안내는 하단의 `HTTP 502` 한 줄뿐이었다 —
+   *  "못 물어봤다"가 "그런 기능이 없다"로 읽히던 자리다. */
+  const [loadError, setLoadError] = useState<string | null>(null);
   // 자동매매 알림 (이슈 D). `notify`는 서버가 말해 주는 **현재 실상**(어디로
   // 가는가·토큰이 있는가)이고, `chatId`는 편집 중인 입력값이다. 둘을 섞으면
   // "저장 안 한 값"이 "지금 알림이 켜졌다"로 보인다.
@@ -70,16 +79,15 @@ export function SettingsModal({
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState("");
+  /** Claude 상태 **조회 자체**의 실패 — 예전에는 조용히 삼켜서 상태줄이 아예
+   *  사라졌다. 사라진 줄은 "연결 안 됨"도 "연결 됨"도 아닌 침묵이었다 (F-5). */
+  const [authLoadError, setAuthLoadError] = useState<string | null>(null);
   const authSectionRef = useRef<HTMLHeadingElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  // Esc 닫기 + 포커스 트랩 + 포커스 복원 — 공용 한 벌 (F-3: Tab 5회에
+  // 라이브러리 패널까지 빠져나가던 자리).
+  useModalChrome({ open, onClose, dialogRef });
 
   useEffect(() => {
     if (!open) return;
@@ -97,13 +105,15 @@ export function SettingsModal({
         }
       })
       .catch((e) => {
-        if (!cancelled) setError((e as Error).message);
+        if (!cancelled) setLoadError((e as Error).message);
       });
     // cleanup: 다음 open을 위해 초기화 (effect 본문 동기 setState 회피).
     return () => {
       cancelled = true;
       setLoaded(false);
       setError(null);
+      setLoadError(null);
+      setAuthLoadError(null);
       setValue("");
       setInflightEditable(true);
       setChatModel("");
@@ -127,8 +137,10 @@ export function SettingsModal({
       .then((s) => {
         if (!cancelled) setAuthStatus(s);
       })
-      .catch(() => {
-        // 조회 실패는 조용히 — 사용자가 [연결 확인]으로 재시도할 수 있다
+      .catch((e) => {
+        // 조용히 삼키면 상태줄이 통째로 사라져 "연결 정보가 없는 화면"이 된다.
+        // 못 물어봤다는 사실을 그대로 말하고 [연결 확인] 재시도로 넘긴다 (F-5).
+        if (!cancelled) setAuthLoadError((e as Error).message);
       });
     return () => {
       cancelled = true;
@@ -146,8 +158,10 @@ export function SettingsModal({
     setAuthMsg(null);
     try {
       setAuthStatus(await getClaudeAuthStatus());
+      setAuthLoadError(null);
     } catch (e) {
-      setAuthMsg((e as Error).message);
+      // 재시도도 못 물어봤으면 "모른다"를 계속 띄운 채로 둔다 (F-5).
+      setAuthLoadError((e as Error).message);
     } finally {
       setAuthBusy(false);
     }
@@ -224,7 +238,7 @@ export function SettingsModal({
 
   if (!open) return null;
 
-  const loading = !loaded && !error;
+  const loading = !loaded && !loadError;
 
   const onSave = async () => {
     setSaving(true);
@@ -287,6 +301,7 @@ export function SettingsModal({
   return (
     <div className={styles.backdrop} onClick={onClose} role="presentation">
       <div
+        ref={dialogRef}
         className={styles.modal}
         role="dialog"
         aria-modal="true"
@@ -307,6 +322,19 @@ export function SettingsModal({
         </header>
 
         <div className={styles.body}>
+          {/* 설정을 못 읽었다는 사실을 **맨 위에서** 말한다 — 아래 입력란들이
+              비어 있는 것은 "설정이 없다"가 아니라 "못 물어봤다"이다 (F-5). */}
+          {loadError && (
+            <LoadFailure what="설정" message={loadError}>
+              <br />
+              <span>
+                아래 값들은 서버에서 읽은 값이 <strong>아닙니다</strong>. 이 상태에서는
+                저장할 수 없습니다 — 백엔드가 응답하면 설정을 다시 열어 주세요.
+                (테마는 이 브라우저에만 저장돼 서버와 무관하게 동작합니다.)
+              </span>
+            </LoadFailure>
+          )}
+
           <h4 className={styles.sectionTitle}>화면 테마</h4>
           <p className={styles.hint}>
             장 마감 후에도 오래 보는 도구라 다크를 고를 수 있게 했습니다.
@@ -368,6 +396,22 @@ export function SettingsModal({
           {/* 자동매매 알림 (이슈 D) — 거래 평면이라 소유자에게만 그린다.
               chat_id는 **비밀이 아니라** 마스킹하지 않는다. 봇 토큰은 여전히
               backend/.env 전용이고 값이 이 화면에 오지 않는다(존재 여부만). */}
+          {/* 소유자인데 값을 못 읽은 경우 — 섹션을 **지우지 않는다**. 지우면
+              소유자 화면이 멤버 화면과 구분되지 않는다(멤버는 이 섹션이 원래
+              없다). 자리와 제목은 남기고 "모른다"를 적는다 (F-5). */}
+          {owner && !notify && loadError && (
+            <>
+              <h4 className={styles.sectionTitle}>자동매매 알림 (텔레그램)</h4>
+              <LoadFailure what="자동매매 알림 설정" message={loadError}>
+                <br />
+                <span>
+                  이 섹션이 <strong>없어진 것이 아니라</strong> 값을 못 읽었습니다 —
+                  알림이 켜져 있는지 꺼져 있는지도 알 수 없습니다.
+                </span>
+              </LoadFailure>
+            </>
+          )}
+
           {owner && notify && (
             <>
               <h4 className={styles.sectionTitle}>자동매매 알림 (텔레그램)</h4>
@@ -521,6 +565,17 @@ export function SettingsModal({
               {authStatus.token_saved && " · 장기 토큰 저장됨 ✓"}
             </p>
           )}
+          {/* 상태줄이 통째로 사라지면 "연결 정보가 없는 화면"이 된다 — 못
+              물어봤다는 사실을 그 자리에 남긴다 (F-5). */}
+          {!authStatus && authLoadError && (
+            <LoadFailure what="Claude 연결 상태" message={authLoadError}>
+              <br />
+              <span>
+                연결이 끊겼다는 뜻이 아닙니다 — 상태를 물어보지 못했습니다. 아래
+                [연결 확인]으로 다시 시도할 수 있습니다.
+              </span>
+            </LoadFailure>
+          )}
           {authStatus?.account && (
             <p className={styles.authAccount}>
               👤 {authStatus.account.email ?? "(이메일 없음)"}
@@ -641,7 +696,12 @@ export function SettingsModal({
             type="button"
             className={styles.saveButton}
             onClick={onSave}
-            disabled={loading || saving}
+            disabled={loading || saving || loadError !== null}
+            title={
+              loadError !== null
+                ? "설정을 읽지 못해 저장할 수 없습니다 — 지금 저장하면 못 읽은 값을 빈 값으로 덮게 됩니다."
+                : undefined
+            }
           >
             {saving ? "저장 중…" : "저장"}
           </button>

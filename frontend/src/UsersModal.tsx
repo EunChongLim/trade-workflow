@@ -26,10 +26,7 @@ import {
   type AuthUser,
 } from "./auth";
 import { useAuth } from "./auth-context";
-
-/** 포커스 가능한 요소 — 포커스 트랩 순환 대상 (ShortcutsModal과 동일 규약). */
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { useModalChrome } from "./modal-chrome";
 
 export interface UsersModalProps {
   open: boolean;
@@ -74,47 +71,8 @@ export function UsersModal({ open, onClose }: UsersModalProps) {
     };
   }, [open, applyUsers]);
 
-  // Esc 닫기 + 포커스 트랩 — ShortcutsModal의 참고 구현을 그대로 따른다.
-  const focusables = useCallback(
-    () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []),
-    [],
-  );
-
-  useEffect(() => {
-    if (!open) return;
-    const restoreTo = document.activeElement as HTMLElement | null;
-    focusables()[0]?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      const inside = dialogRef.current?.contains(active) ?? false;
-      if (e.shiftKey && (!inside || active === first)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (!inside || active === last)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      restoreTo?.focus?.();
-    };
-  }, [open, onClose, focusables]);
+  // Esc 닫기 + 포커스 트랩 + 포커스 복원 — 공용 한 벌(`modal-chrome`).
+  useModalChrome({ open, onClose, dialogRef });
 
   /** 한 번에 하나씩 — 실패하면 서버가 준 문장을 그대로 보여 준다. */
   const run = useCallback(

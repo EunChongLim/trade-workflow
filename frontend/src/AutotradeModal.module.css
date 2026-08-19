@@ -140,24 +140,8 @@
 }
 
 /* **"조회 실패"는 "데이터 없음"이 아니다** (감사 마찰 #2).
-   `.empty`(점선·흐린 글씨 = 정상 무거래)와 눈으로 갈리도록 붉은 실선을 준다. */
-.failure {
-  margin: 6px 0 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--danger-fg);
-  background: var(--danger-tint);
-  border: 1px solid var(--danger-border-strong);
-  padding: 8px 10px;
-  border-radius: 6px;
-}
-
-.failureDetail {
-  color: var(--text-muted);
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
-  word-break: break-all;
-}
+   `.empty`(점선·흐린 글씨 = 정상 무거래)와 눈으로 갈리는 붉은 실선은
+   이제 모든 화면이 공유한다 → `LoadFailure.module.css` (감사 F-5·F-12·F-13). */
 
 /* 활성화 전 고지 — "무인 경로가 실제로 실행하는 것"을 숨기지 않는 자리.
    에러(.error)와 달리 상시 노출이라 톤을 한 단계 낮춘다. */

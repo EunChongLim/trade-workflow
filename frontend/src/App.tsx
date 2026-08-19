@@ -59,6 +59,7 @@ import { UserMenu } from "./UserMenu";
 import { UsersModal } from "./UsersModal";
 import { AutotradeModal, type ActivationSpec } from "./AutotradeModal";
 import { isOwner, useAuth } from "./auth-context";
+import { useAnyModalOpen } from "./modal-chrome";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { ResultPanel } from "./ResultPanel";
 import { stripHeavyColumns } from "./run-result-cache";
@@ -1111,8 +1112,20 @@ export default function App() {
   }, [canvasEditable, insertClone]);
 
   // 전역 단축키 — 입력 포커스·모달 열림 중에는 동작하지 않는다.
+  //
+  // **App이 아는 모달만 세면 새는 자리가 생긴다** (감사 F-4): `NodeInfoModal`은
+  // `LibraryPanel`이 소유해서 이 계산에 없었고, 열어 둔 채 `?`를 누르면 단축키
+  // 모달이 그 위에 겹쳐 열렸다(dialog 2개 동시). 그래서 소유 관계를 묻는 대신
+  // **열린 모달 자신이 등록한 수**를 본다 — 아래 OR은 그 등록이 붙기 전(같은
+  // 커밋의 다른 모달)에도 잠기게 두는 안전망이다.
+  const anyModalOpen = useAnyModalOpen();
   const modalOpen =
-    settingsOpen || autotradeOpen || tradeMonitorOpen || shortcutsOpen || usersOpen;
+    anyModalOpen ||
+    settingsOpen ||
+    autotradeOpen ||
+    tradeMonitorOpen ||
+    shortcutsOpen ||
+    usersOpen;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (modalOpen || isTypingTarget(e.target)) return;

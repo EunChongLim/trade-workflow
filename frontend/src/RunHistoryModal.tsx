@@ -10,7 +10,14 @@
  *  재실행 시 라이브 슬롯이 덮여도 런별 데이터는 이력에서 재열람된다.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { Node, Edge } from "@xyflow/react";
 
@@ -30,6 +37,8 @@ import {
 } from "./backtest-metrics";
 import { CanvasNode } from "./CanvasNode";
 import { downloadCsv, timestampSlug, toCsv } from "./csv";
+import { LoadFailure } from "./LoadFailure";
+import { useModalChrome } from "./modal-chrome";
 import { pipelineSpecToCanvas } from "./pipeline-spec";
 import {
   flattenPartialTrades,
@@ -73,6 +82,19 @@ export interface RunHistoryModalProps {
 type LiveTab = "trades" | "counts";
 type DetailTab = "metrics" | "trades" | "counts" | "flow";
 
+/** 목록 조회의 상태 — **"못 읽었다"와 "없다"는 다른 값이다** (감사 F-12).
+ *
+ *  이전에는 목록이 그냥 `RunHistoryItem[]`이라 조회가 실패해도 빈 배열이었고,
+ *  화면이 `이력 로드 실패: HTTP 502`와 `이 캔버스의 실행 기록이 없습니다.`를
+ *  **동시에** 주장했다. 백엔드가 죽었을 뿐인데 "이 캔버스는 한 번도 안 돌렸다"로
+ *  읽히는 자리였다 — `AutotradeModal`이 먼저 겪고 타입으로 막은 문제다. */
+type ListState =
+  | { state: "loading" }
+  | { state: "ok"; value: RunHistoryItem[] }
+  | { state: "error"; message: string };
+
+const LIST_LOADING = { state: "loading" } as const;
+
 function fmtPct(v: number | null | undefined): string {
   return typeof v === "number" ? `${(v * 100).toFixed(1)}%` : "—";
 }
@@ -94,8 +116,10 @@ export function RunHistoryModal({
   canvasEdges,
   library,
 }: RunHistoryModalProps) {
-  const [items, setItems] = useState<RunHistoryItem[]>([]);
+  const [list, setList] = useState<ListState>(LIST_LOADING);
+  /** 목록이 아니라 **조작**(런 상세 열기·비교)의 실패. 자리를 나눠 둔다. */
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [detail, setDetail] = useState<RunRecordDetail | null>(null);
   const [liveView, setLiveView] = useState(false);
   const [liveTab, setLiveTab] = useState<LiveTab>("trades");
@@ -112,9 +136,9 @@ export function RunHistoryModal({
     if (!open) return;
     let cancelled = false;
     listRunHistory(workspaceKey)
-      .then((list) => {
+      .then((rows) => {
         if (cancelled) return;
-        setItems(list);
+        setList({ state: "ok", value: rows });
         setError(null);
         setDetail(null); // 목록 새로고침 = 상세 열람 종료 (캔버스 전환 잔존 방지)
         setLiveView(false);
@@ -124,21 +148,19 @@ export function RunHistoryModal({
         setCompare(null);
       })
       .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
+        if (!cancelled) setList({ state: "error", message: e.message });
       });
     return () => {
       cancelled = true;
+      // 다음 열림은 다시 "아직 모른다"에서 시작한다 — 옛 목록이 새 캔버스의
+      // 이력인 척하거나, 실패가 "기록 없음"으로 굳는 것을 막는다.
+      setList(LIST_LOADING);
     };
   }, [open, workspaceKey]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  // Esc 닫기 + 포커스 트랩 + 포커스 복원 — 다른 모달과 같은 공용 한 벌.
+  // 이 모달만 `role=dialog`조차 없어 스크린리더가 모달로 인지하지 못했다 (F-2).
+  useModalChrome({ open, onClose, dialogRef });
 
   const openDetail = useCallback((runId: string) => {
     setError(null);
@@ -187,6 +209,7 @@ export function RunHistoryModal({
 
   if (!open) return null;
 
+  const items = list.state === "ok" ? list.value : [];
   const detailSummary = detail?.trade_summaries[0];
   const detailMetricsRows = detailSummary
     ? [
@@ -204,21 +227,33 @@ export function RunHistoryModal({
     [];
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
+    <div className={styles.overlay} onClick={onClose} role="presentation">
       <div
+        ref={dialogRef}
         className={`${styles.panel}${compare ? ` ${styles.panelWide}` : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="실행 이력 · 모니터"
         onClick={(e) => e.stopPropagation()}
       >
         <div className={styles.header}>
           <h2 className={styles.title}>
             🕘 실행 이력 · 모니터 — <code>{workspaceKey}</code>
           </h2>
-          <button type="button" className={styles.close} onClick={onClose}>
+          <button
+            type="button"
+            className={styles.close}
+            onClick={onClose}
+            aria-label="닫기"
+            title="닫기 (Esc)"
+          >
             ✕
           </button>
         </div>
 
-        {error && <p className={styles.error}>이력 로드 실패: {error}</p>}
+        {/* 목록이 아니라 **조작**(런 상세·비교)의 실패 — 목록 실패는 아래
+            목록 자리에서 말한다. 둘을 섞으면 무엇이 실패했는지 흐려진다. */}
+        {error && <LoadFailure what="런 상세" message={error} />}
 
         {compare ? (
           <div className={styles.detail}>
@@ -415,7 +450,13 @@ export function RunHistoryModal({
                 </span>
               </span>
             </button>
-            {items.length === 0 ? (
+            {list.state === "error" ? (
+              // 실패를 "기록 없음"으로 옮겨 적지 않는다 (F-12) — 이 캔버스에
+              // 런이 있는지 없는지는 **여전히 모르는 상태**다.
+              <LoadFailure what="실행 이력" message={list.message} />
+            ) : list.state === "loading" ? (
+              <p className={styles.empty}>실행 이력을 불러오는 중…</p>
+            ) : items.length === 0 ? (
               <p className={styles.empty}>
                 이 캔버스의 실행 기록이 없습니다. 백테스트를 실행하면 여기에
                 쌓입니다.

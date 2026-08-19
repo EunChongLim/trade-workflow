@@ -14,6 +14,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import styles from "./AuthGate.module.css";
+import { LoadFailure } from "./LoadFailure";
 import {
   bootstrapOwner,
   getAuthState,
@@ -146,6 +147,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
    *  key가 그대로라 화면이 보존되고, **다른 사람**이 로그인하면 key가 바뀌어
    *  App이 통째로 리마운트된다 = 이전 사용자의 메모리 상태가 남지 않는다. */
   const [appUserId, setAppUserId] = useState<string | null>(null);
+  /** 서버에게 상태를 **물어보지 못했다** (감사 F-13).
+   *
+   *  백엔드가 죽은 채로 처음 들어오면 예전에는 그냥 평범한 로그인 화면이었다.
+   *  로그인을 눌러야 `HTTP 502`가 뜨고, 그것도 "서버가 없다"는 말은 아니었다.
+   *  최초 실행(소유자 만들기)인지 아닌지조차 **모르는 상태**이므로 그렇게
+   *  적는다 — 다른 화면들이 쓰는 것과 같은 문장으로. */
+  const [stateError, setStateError] = useState<string | null>(null);
+  /** [다시 시도] 카운터 — 값이 바뀌면 아래 효과가 다시 돈다. */
+  const [retry, setRetry] = useState(0);
 
   // 첫 진입 1회: 서버에 현재 상태를 묻는다. setState는 전부 응답 콜백 안에서만
   // 일어난다 — 이펙트 본문에서 동기 setState를 하지 않기 위한 형태.
@@ -154,6 +164,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     getAuthState()
       .then((state) => {
         if (!alive) return;
+        setStateError(null);
         setLockedReason(state.locked_reason);
         setUser(state.user);
         setPhase(phaseOf(state));
@@ -166,14 +177,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
           setSessionLost(false);
         }
       })
-      .catch(() => {
-        // 백엔드가 아직 안 떴을 수 있다 — 로그인 화면을 보여 주고 재시도에 맡긴다.
-        if (alive) setPhase("login");
+      .catch((e: unknown) => {
+        // 백엔드가 아직 안 떴을 수 있다 — 로그인 화면을 보여 주되, **그것이
+        // 서버 상태를 몰라서 그린 화면이라는 것**을 함께 말한다 (F-13).
+        if (!alive) return;
+        setStateError(e instanceof Error ? e.message : "서버에 연결하지 못했습니다.");
+        setPhase("login");
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [retry]);
 
   useEffect(() => {
     const onUnauthorized = () => {
@@ -246,6 +260,25 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <div className={styles.screen}>
         <div className={styles.card}>
+          {/* "그냥 로그인 화면"과 "서버를 못 찾아 그린 로그인 화면"은 다르다 (F-13). */}
+          {stateError && (
+            <LoadFailure what="서버 상태" message={stateError}>
+              <br />
+              <span>
+                백엔드가 응답하지 않아 로그인 화면을 그렸습니다 — 이 앱을 처음
+                실행하는 것(소유자 계정 만들기)인지조차 알 수 없습니다. 서버를 띄운
+                뒤 다시 시도하세요.
+              </span>
+              <br />
+              <button
+                type="button"
+                className={styles.retry}
+                onClick={() => setRetry((n) => n + 1)}
+              >
+                다시 시도
+              </button>
+            </LoadFailure>
+          )}
           <CredentialsForm mode={formMode} onSubmit={submit} />
         </div>
       </div>

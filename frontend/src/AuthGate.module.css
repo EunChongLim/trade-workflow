@@ -130,6 +130,23 @@
   cursor: default;
 }
 
+/* 서버 상태를 못 물어봤을 때의 [다시 시도] — 실패 안내(LoadFailure) 안에 앉는
+   작은 버튼이라 제출 버튼보다 한 단계 낮은 톤 (감사 F-13). */
+.retry {
+  margin-top: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.retry:hover {
+  background: var(--bg-hover);
+}
+
 /* ── 헤더 사용자 칩 ── */
 
 .user {

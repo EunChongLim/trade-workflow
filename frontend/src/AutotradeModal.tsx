@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   deleteActiveSpec,
@@ -15,6 +15,8 @@ import {
   type AutotradeTone,
 } from "./autotrade-health";
 import styles from "./AutotradeModal.module.css";
+import { LoadFailure } from "./LoadFailure";
+import { useModalChrome } from "./modal-chrome";
 import type {
   AutotradeStatus,
   KisItemsEnvelope,
@@ -70,16 +72,11 @@ const TONE_CLASS: Record<AutotradeTone, string> = {
   unreachable: styles.badgeUnreachable,
 };
 
-/** 섹션 하나가 조회에 실패했다는 표시 — `.empty`("없음")와 눈으로 갈린다. */
-function Failure({ what, message }: { what: string; message: string }) {
-  return (
-    <p className={styles.failure} role="status">
-      ⚠ {what} 조회 실패 — 값을 알 수 없습니다 (없다는 뜻이 아닙니다).
-      <br />
-      <span className={styles.failureDetail}>{message}</span>
-    </p>
-  );
-}
+/** 섹션 하나가 조회에 실패했다는 표시 — `.empty`("없음")와 눈으로 갈린다.
+ *
+ *  이 모달의 문장·생김새가 감사에서 "모범"으로 꼽혔으므로, 설정·이력·로그인
+ *  화면이 같은 말을 하도록 `LoadFailure`로 끌어올렸다 (F-5·F-12·F-13). */
+const Failure = LoadFailure;
 
 export function AutotradeModal({
   open,
@@ -102,6 +99,11 @@ export function AutotradeModal({
   // 조작(활성화/중지)의 실패 — 조회 실패와 섞이지 않도록 자리를 나눈다.
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // Esc 닫기 + 포커스 트랩 + 포커스 복원 — 공용 한 벌 (F-3: Tab 12회에
+  // 캔버스의 `노드 검색`까지 빠져나가던 자리).
+  useModalChrome({ open, onClose, dialogRef });
 
   /** KIS를 부르지 않는 로컬 조회 3종. 새로고침·활성화 후 재조회가 이것. */
   const loadLocal = useCallback(async () => {
@@ -140,15 +142,6 @@ export function AutotradeModal({
       setBalance({ state: "error", message: (e as Error).message });
     }
   }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
 
   // SettingsModal과 동일 — 효과 본문은 setState 없는 fetch만, setState는
   // .then 콜백(취소 가드)에서. (set-state-in-effect 회피.) 초기값이 이미
@@ -282,6 +275,7 @@ export function AutotradeModal({
   return (
     <div className={styles.backdrop} onClick={onClose} role="presentation">
       <div
+        ref={dialogRef}
         className={styles.modal}
         role="dialog"
         aria-modal="true"

@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useRef } from "react";
 
+import { useModalChrome } from "./modal-chrome";
 import styles from "./NodeInfoModal.module.css";
 import { CATEGORY_LABEL } from "./node-categories";
 import { classifyField, type FieldShape } from "./schema-utils";
@@ -66,14 +67,12 @@ export interface NodeInfoModalProps {
 }
 
 export function NodeInfoModal({ node, onClose }: NodeInfoModalProps) {
-  useEffect(() => {
-    if (!node) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [node, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // 이 모달은 `LibraryPanel`이 소유해서 App의 `modalOpen` 계산에 없었다 —
+  // 열어 둔 채 `?`를 누르면 단축키 모달이 위에 겹쳤다(F-4). 공용 크롬이
+  // 열림을 전역에 등록하므로 App이 소유 관계를 몰라도 단축키가 잠긴다.
+  useModalChrome({ open: node !== null, onClose, dialogRef });
 
   if (!node) return null;
 
@@ -86,6 +85,7 @@ export function NodeInfoModal({ node, onClose }: NodeInfoModalProps) {
       role="presentation"
     >
       <div
+        ref={dialogRef}
         className={styles.modal}
         role="dialog"
         aria-modal="true"

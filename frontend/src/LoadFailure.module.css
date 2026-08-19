@@ -1,0 +1,19 @@
+/* AutotradeModal의 `.failure`를 공용으로 끌어올린 것 — 생김새까지 같아야
+   "이건 실패다"가 화면을 옮겨 다녀도 같은 것으로 읽힌다 (감사 F-5·F-12·F-13). */
+.failure {
+  margin: 6px 0 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger-fg);
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border-strong);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.failureDetail {
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}

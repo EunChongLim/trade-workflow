@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useRef } from "react";
 
+import { useModalChrome } from "./modal-chrome";
 import styles from "./ShortcutsModal.module.css";
 
 interface ShortcutRow {
@@ -53,10 +54,6 @@ const GROUPS: ShortcutGroup[] = [
   },
 ];
 
-/** 포커스 가능한 요소 — 포커스 트랩 순환 대상. */
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export interface ShortcutsModalProps {
   open: boolean;
   onClose: () => void;
@@ -65,48 +62,9 @@ export interface ShortcutsModalProps {
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  const focusables = useCallback(
-    () =>
-      Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []),
-    [],
-  );
-
-  // Esc 닫기(기존 모달 패턴) + 포커스 트랩 — 다른 모달의 참고 구현.
-  useEffect(() => {
-    if (!open) return;
-    const restoreTo = document.activeElement as HTMLElement | null;
-    focusables()[0]?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        return;
-      }
-      const first = list[0];
-      const last = list[list.length - 1];
-      const active = document.activeElement;
-      const inside = dialogRef.current?.contains(active) ?? false;
-      if (e.shiftKey && (!inside || active === first)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (!inside || active === last)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      restoreTo?.focus?.();
-    };
-  }, [open, onClose, focusables]);
+  // Esc 닫기 + 포커스 트랩 + 포커스 복원 — 여기 있던 참고 구현을
+  // `modal-chrome`으로 옮겼고, 이제 모든 모달이 같은 한 벌을 쓴다 (F-3).
+  useModalChrome({ open, onClose, dialogRef });
 
   if (!open) return null;
 
