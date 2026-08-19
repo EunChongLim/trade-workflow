@@ -1558,6 +1558,8 @@ export default function App() {
           open={autotradeOpen}
           onClose={() => setAutotradeOpen(false)}
           buildActivationSpec={buildActivationSpec}
+          /* 저장한 캔버스만 이름이 있다 — 초안은 `undefined`(이름 없음). */
+          canvasKey={currentWorkspaceStr}
         />
       )}
       <ShortcutsModal

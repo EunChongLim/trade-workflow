@@ -144,11 +144,19 @@ export async function getActiveSpec(): Promise<PipelineSpec | null> {
 }
 
 /** 캔버스 스펙을 단일 활성 자동매매 스펙으로 활성화(정지도 해제).
- *  Trade(mode=실테스트) 노드 없으면 백엔드 422 — detail이 throw 메시지. */
+ *  Trade(mode=실테스트) 노드 없으면 백엔드 422 — detail이 throw 메시지.
+ *
+ *  `canvasKey`는 **라벨일 뿐이다** — 무엇이 도는지는 여기 보내는 스펙 본문이
+ *  정한다(백엔드가 그 사본을 저장한다). 저장하지 않은 초안 캔버스에는 이름이
+ *  없으므로 생략할 수 있고, 그때 상황판·알림은 "이름 없음"이라고 말한다. */
 export async function putActiveSpec(
   spec: PipelineSpec,
+  canvasKey?: string,
 ): Promise<AutotradeStatus> {
-  const res = await fetch(`${API_BASE}/autotrade/active-spec`, {
+  const query = canvasKey
+    ? `?canvas_key=${encodeURIComponent(canvasKey)}`
+    : "";
+  const res = await fetch(`${API_BASE}/autotrade/active-spec${query}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(spec),

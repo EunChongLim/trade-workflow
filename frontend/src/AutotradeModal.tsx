@@ -37,6 +37,11 @@ export interface AutotradeModalProps {
   open: boolean;
   onClose: () => void;
   buildActivationSpec: () => ActivationSpec;
+  /** 활성화할 때 함께 보낼 캔버스 키 — **이름표일 뿐이다.** 실제로 도는 것은
+   *  활성화 시점에 저장되는 스펙 본문이라, 나중에 이 캔버스를 고쳐도 계좌에서
+   *  도는 것은 그때의 사본이다. 저장하지 않은 초안 캔버스는 이름이 없으므로
+   *  `undefined`이고, 그때 상황판·알림은 "이름 없음"이라고 정직하게 말한다. */
+  canvasKey?: string;
 }
 
 /** 조회 하나의 상태 — **"실패"와 "없음"이 서로 다른 값이다** (감사 마찰 #2).
@@ -82,6 +87,7 @@ export function AutotradeModal({
   open,
   onClose,
   buildActivationSpec,
+  canvasKey,
 }: AutotradeModalProps) {
   // 조회 5개가 서로를 끌고 들어가지 않도록 **상태도 5벌**이다.
   const [status, setStatus] = useState<Loadable<AutotradeStatus>>(LOADING);
@@ -213,7 +219,7 @@ export function AutotradeModal({
     setBusy(true);
     setError(null);
     try {
-      await putActiveSpec(built.spec);
+      await putActiveSpec(built.spec, canvasKey);
       await loadLocal();
     } catch (e) {
       // 백엔드 422 detail(Trade 실테스트 노드 필요 등)이 곧 메시지.
@@ -342,7 +348,13 @@ export function AutotradeModal({
               <Failure what="활성 스펙" message={activeSpec.message} />
             ) : activeSpec.value ? (
               <p className={styles.muted}>
-                노드 {activeSpec.value.nodes.length}개 · Trade 모드:{" "}
+                {/* 이름은 라벨이고 도는 것은 저장된 본문이다 — 이름을 모르면
+                    (이름을 받기 전에 활성화됐거나 이름 없는 초안) 지어내지 않고
+                    그렇게 말한다. */}
+                {status.state === "ok"
+                  ? (status.value.active_spec_key ?? "이름 없음")
+                  : "이름 확인 불가"}{" "}
+                · 노드 {activeSpec.value.nodes.length}개 · Trade 모드:{" "}
                 {tradeModes.length > 0 ? tradeModes.join(", ") : "없음"}
               </p>
             ) : (

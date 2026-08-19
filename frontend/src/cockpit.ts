@@ -104,10 +104,13 @@ export type AutotradeRunState =
 
 export interface AutotradeSummary {
   state: AutotradeRunState;
-  /** 활성 스펙의 **이름** — 백엔드는 이름을 저장하지 않아 항상 `null`이다
-   *  (활성화 API가 캔버스 키가 아니라 스펙만 받는다). 그럴듯한 이름을
-   *  지어내지 않기로 한 결정이라, 화면은 아래 노드 수로 대신 말한다. */
+  /** 활성 스펙의 **이름** = 활성화 시점의 캔버스 키. `null` = 이름을 모른다
+   *  (이름을 받기 전에 활성화됐거나 이름 없는 초안) — 그때는 지어내지 않고
+   *  아래 노드 수로 대신 말한다. */
   activeSpec: string | null;
+  /** 그 이름의 캔버스를 **언제 찍은 사본**인가 (ISO, 없으면 null).
+   *  이름만 보여 주면 활성화 뒤 캔버스를 고쳤을 때 화면이 조용히 거짓말을 한다. */
+  activeSpecActivatedAt: string | null;
   /** 활성 스펙의 노드 수. `null` = **미설정**(스펙이 없다). */
   activeSpecNodeCount: number | null;
   nextJob: { name: string; at: string | null } | null;
@@ -322,6 +325,11 @@ export function normalizeCockpitToday(raw: unknown): CockpitToday {
           activeSpec:
             typeof b.active_spec === "string" && b.active_spec !== ""
               ? b.active_spec
+              : null,
+          activeSpecActivatedAt:
+            typeof b.active_spec_activated_at === "string" &&
+            b.active_spec_activated_at !== ""
+              ? b.active_spec_activated_at
               : null,
           activeSpecNodeCount: num(b.active_spec_node_count),
           nextJob:

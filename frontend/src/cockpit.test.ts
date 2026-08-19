@@ -71,6 +71,7 @@ const CONTRACT = {
     status: "ok",
     state: "running",
     active_spec: "user/jeonhwang-v1",
+    active_spec_activated_at: "2026-08-19T07:05:00+00:00",
     next_job: { name: "발굴", at: "2026-08-19T15:40:00+09:00" },
     error: null,
   },
@@ -127,6 +128,7 @@ describe("normalizeCockpitToday — 계약 그대로", () => {
     expect(t.autotrade.value).toEqual({
       state: "running",
       activeSpec: "user/jeonhwang-v1",
+      activeSpecActivatedAt: "2026-08-19T07:05:00+00:00",
       activeSpecNodeCount: null,
       nextJob: { name: "발굴", at: "2026-08-19T15:40:00+09:00" },
       lastProcessedTradeDay: null,
@@ -285,6 +287,24 @@ describe("자동매매 — 이름이 없으면 노드 수로 말한다", () => {
     expect(t.autotrade.value.activeSpecNodeCount).toBe(7);
     expect(t.autotrade.value.nextJob).toEqual({ name: "발굴", at: null });
     expect(t.autotrade.value.lastProcessedTradeDay).toBe("2026-08-19");
+  });
+
+  it("이름이 있어도 사본 시각이 없으면 지어내지 않는다", () => {
+    // 이름만으로는 "지금 캔버스"와 "도는 사본"을 가릴 수 없다 — 시각을
+    // 모르면 null이지 아무 시각이나 채우는 자리가 아니다.
+    const t = normalizeCockpitToday({
+      ...CONTRACT,
+      autotrade: {
+        status: "ok",
+        state: "running",
+        active_spec: "user/jeonhwang-v1",
+        active_spec_activated_at: null,
+        active_spec_node_count: 7,
+      },
+    });
+    if (t.autotrade.state !== "ok") throw new Error("ok여야 한다");
+    expect(t.autotrade.value.activeSpec).toBe("user/jeonhwang-v1");
+    expect(t.autotrade.value.activeSpecActivatedAt).toBeNull();
   });
 
   it("노드 수도 없으면 진짜 미설정이다", () => {

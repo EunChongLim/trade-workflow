@@ -50,6 +50,13 @@ export interface AutotradeStatus {
   /** S3 원장 파생 — 마지막 처리 거래일 (ISO YYYY-MM-DD) 또는 null. */
   last_processed_trade_day: string | null;
   has_active_spec: boolean;
+  /** 활성화한 캔버스 키(라벨) — `null` = **이름을 모른다**. 스펙이 없다는
+   *  뜻이 아니다(그 답은 `has_active_spec`이 갖는다). 이름을 받기 전에
+   *  활성화된 스펙이나 이름 없는 초안 캔버스가 여기 해당한다. */
+  active_spec_key: string | null;
+  /** 그 이름의 캔버스를 **언제 찍은 사본**인가 (ISO). 활성화 뒤 캔버스를
+   *  고치면 이름은 그대로고 도는 것은 이 시각의 사본이다. */
+  active_spec_activated_at: string | null;
 }
 
 /** "최근 주문 시도" — S3 원장 의도(거부 포함, submit_status). 체결 아님. */

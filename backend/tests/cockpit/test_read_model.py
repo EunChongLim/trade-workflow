@@ -312,14 +312,69 @@ def test_a_rejected_order_is_visible_as_failed(ledger):
     assert item["state"] == "실패" and item["reason"] == "잔고 부족"
 
 
+# ── 0과 null은 다른 값이다 (원장이 일부러 가른 것을 읽기 층이 되돌리지 않는다) ──
+
+
+def _item(**row):
+    from swing_trader.cockpit.read_model import _order_item
+
+    return _order_item({"submit_status": "submitted", "side": "buy",
+                        "ticker": "005930", "ordered_qty": 3, **row})
+
+
+def test_an_unknown_fill_price_and_a_zero_one_are_different_answers():
+    """``fill_price=null``은 "아직 안 물어봤다"이고 0은 값이다.
+
+    원장이 두 상태를 다른 열 값으로 갖고 있는데(``NULL`` vs ``0``) 읽기 층이
+    falsy로 접으면 그 구분이 사라진다. 0원 체결이 현실에 없다는 것은 코드가
+    옳다는 근거가 아니라 버그가 아직 안 보인다는 뜻일 뿐이다.
+    """
+    unknown = _item(plan_price=71000.0, fill_price=None)
+    zero = _item(plan_price=71000.0, fill_price=0.0, fill_status="filled")
+
+    assert unknown["fill_price"] is None
+    assert zero["fill_price"] == 0.0
+    assert unknown != zero
+
+
+def test_a_zero_fill_price_is_shown_not_replaced_by_the_plan_price():
+    """``price``는 "체결가를 확인했는가"로 갈린다 — 그 값이 0이 아닌가가 아니다."""
+    zero = _item(plan_price=71000.0, fill_price=0.0, fill_status="filled")
+    assert zero["price"] == 0.0
+
+    unknown = _item(plan_price=71000.0, fill_price=None)
+    assert unknown["price"] == 71000.0
+
+
+def test_a_zero_plan_price_is_not_an_unknown_one():
+    assert _item(plan_price=0.0)["plan_price"] == 0.0
+    assert _item(plan_price=None)["plan_price"] is None
+
+
+def test_the_ledger_distinction_survives_the_read_model(ledger):
+    """원장에 실제로 0을 적어도 읽기 층이 null로 접지 않는다."""
+    ledger.record_pending_intent(TODAY, "005930", "buy", 3, plan_price=0.0)
+    ledger.claim_intent(TODAY, "005930")
+    ledger.finalize_intent(TODAY, "005930", status="submitted", executed_date=TODAY)
+    ledger.record_fill(TODAY, "005930", filled_qty=3, fill_price=0.0,
+                       fill_status="filled")
+
+    item = build_orders_section(ledger, now=NOW, as_of=AS_OF)["items"][0]
+    assert item["plan_price"] == 0.0
+    assert item["fill_price"] == 0.0
+    assert item["state"] == "체결"
+
+
 # ── 자동매매 상태 ───────────────────────────────────────────────────────────
 
 
-def _autotrade(spec=None, stopped=None, *, scheduler_running=True, ledger=None):
+def _autotrade(
+    spec=None, stopped=None, *, scheduler_running=True, ledger=None, label=None
+):
     from swing_trader.cockpit.read_model import build_autotrade_section
 
     return build_autotrade_section(
-        FakeAutotradeStore(spec, stopped),
+        FakeAutotradeStore(spec, stopped, label),
         ledger,
         now=NOW,
         as_of=AS_OF,
@@ -350,9 +405,34 @@ def test_a_spec_without_a_running_scheduler_is_disconnected_not_running(ledger):
     assert section["next_job"] is None  # 예정된 잡이 없다
 
 
-def test_the_active_spec_name_is_null_because_it_is_not_stored(ledger):
-    """활성화 API가 캔버스 키를 받지 않는다 — 그럴듯한 이름을 지어내지 않는다."""
-    assert _autotrade(paper_spec(), ledger=ledger)["active_spec"] is None
+def test_the_active_spec_name_is_the_canvas_key_recorded_at_activation(ledger):
+    """무인 운영에서 "지금 무슨 전략이 도는가"에 답할 수 있어야 한다."""
+    section = _autotrade(
+        paper_spec(),
+        ledger=ledger,
+        label={"key": "user/jeonhwang-v1", "activated_at": "2026-08-19T07:05:00+00:00"},
+    )
+    assert section["active_spec"] == "user/jeonhwang-v1"
+    # 이름만 적으면 조용히 거짓말을 한다 — 활성화 뒤 같은 이름의 캔버스를
+    # 고치면 이름은 그대로고 도는 것은 옛 사본이다. 언제 찍은 사본인지 함께 말한다.
+    assert section["active_spec_activated_at"] == "2026-08-19T07:05:00+00:00"
+
+
+def test_a_spec_activated_without_a_name_says_nothing_instead_of_inventing_one(ledger):
+    """이 필드가 생기기 전에 활성화된 스펙·이름 없는 초안 — 둘 다 정상이다."""
+    section = _autotrade(paper_spec(), ledger=ledger, label=None)
+    assert section["active_spec"] is None
+    assert section["active_spec_activated_at"] is None
+    # "이름을 모른다"이지 "스펙이 없다"가 아니다 — 화면이 쓸 사실은 남는다.
+    assert section["state"] == "running"
+    assert section["active_spec_node_count"] == 2
+
+
+def test_no_active_spec_means_no_name_even_if_a_stale_label_survives(ledger):
+    """없는 스펙의 이름을 그리는 것이 더 큰 거짓말이다."""
+    section = _autotrade(None, ledger=ledger, label={"key": "user/old", "activated_at": None})
+    assert section["active_spec"] is None
+    assert section["state"] == "waiting"
 
 
 def test_a_broken_settings_store_is_an_error_section(ledger):

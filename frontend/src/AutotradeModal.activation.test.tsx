@@ -13,8 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutotradeModal } from "./AutotradeModal";
 import type { PipelineSpec } from "./types";
 
-const putActiveSpec = vi.fn(async (spec: PipelineSpec) => ({
+const putActiveSpec = vi.fn(async (spec: PipelineSpec, canvasKey?: string) => ({
   node_count: spec.nodes.length,
+  canvas_key: canvasKey ?? null,
 }));
 
 vi.mock("./api", () => ({
@@ -29,7 +30,8 @@ vi.mock("./api", () => ({
   getRecentOrders: async () => ({ items: [] }),
   getRecentFills: async () => ({ kis_connected: false, items: [] }),
   getPaperBalance: async () => ({ kis_connected: false, items: [] }),
-  putActiveSpec: (spec: PipelineSpec) => putActiveSpec(spec),
+  putActiveSpec: (spec: PipelineSpec, canvasKey?: string) =>
+    putActiveSpec(spec, canvasKey),
   deleteActiveSpec: async () => ({}),
 }));
 
@@ -40,12 +42,13 @@ const PAPER_TRADE = {
 };
 const SOURCE = { id: "src", type: "custom_tickers_source", params: {} };
 
-function renderModal(spec: PipelineSpec) {
+function renderModal(spec: PipelineSpec, canvasKey?: string) {
   render(
     <AutotradeModal
       open
       onClose={() => {}}
       buildActivationSpec={() => ({ spec })}
+      canvasKey={canvasKey}
     />,
   );
 }
@@ -95,5 +98,27 @@ describe("AutotradeModal — 활성화 전 고지", () => {
     await userEvent.click(screen.getByRole("button", { name: /현재 캔버스 활성화/ }));
 
     await waitFor(() => expect(putActiveSpec).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("AutotradeModal — 활성화한 전략의 이름", () => {
+  const OK = { nodes: [SOURCE, PAPER_TRADE], edges: [{ source: "src", target: "tr" }] };
+
+  it("캔버스 키를 함께 보낸다 — 폰 알림이 어느 전략인지 말할 수 있어야 한다", async () => {
+    renderModal(OK, "user/jeonhwang-v1");
+    await screen.findByText(/발굴 역할만/);
+    await userEvent.click(screen.getByRole("button", { name: /현재 캔버스 활성화/ }));
+
+    await waitFor(() =>
+      expect(putActiveSpec).toHaveBeenCalledWith(OK, "user/jeonhwang-v1"),
+    );
+  });
+
+  it("이름 없는 초안 캔버스는 이름 없이 보낸다 — 지어내지 않는다", async () => {
+    renderModal(OK);
+    await screen.findByText(/발굴 역할만/);
+    await userEvent.click(screen.getByRole("button", { name: /현재 캔버스 활성화/ }));
+
+    await waitFor(() => expect(putActiveSpec).toHaveBeenCalledWith(OK, undefined));
   });
 });

@@ -281,3 +281,76 @@ def test_delete_active_spec_expires_pending_intents(at_client):
 
     assert c.delete("/autotrade/active-spec").status_code == 200
     assert ledger.open_intents() == []
+
+
+# ── 활성 스펙의 이름 (캔버스 키) — "지금 무슨 전략이 도는가" ────────────────
+
+
+def test_activation_can_carry_the_canvas_key_as_a_name(at_client):
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec?canvas_key=user/jeonhwang-v1", json=_VALID_SPEC
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["active_spec_key"] == "user/jeonhwang-v1"
+    assert r.json()["active_spec_activated_at"] is not None
+
+
+def test_activation_without_a_canvas_key_stays_nameless(at_client):
+    """저장하지 않은 초안 캔버스에는 이름이 없다 — 지어내지 않는다."""
+    c, _, _ = at_client
+    r = c.put("/autotrade/active-spec", json=_VALID_SPEC)
+    assert r.json()["active_spec_key"] is None
+    assert r.json()["has_active_spec"] is True
+
+
+def test_the_name_does_not_leak_into_the_spec_that_runs(at_client):
+    """실행되는 것은 스펙 본문이다 — 이름이 본문에 섞이면 안 된다."""
+    c, _, _ = at_client
+    c.put("/autotrade/active-spec?canvas_key=user/jeonhwang-v1", json=_VALID_SPEC)
+    spec = c.get("/autotrade/active-spec").json()
+    assert "canvas_key" not in spec
+    assert [n["id"] for n in spec["nodes"]] == ["src", "tr"]
+
+
+def test_replacing_the_spec_without_a_key_drops_the_old_name(at_client):
+    c, _, _ = at_client
+    c.put("/autotrade/active-spec?canvas_key=user/old", json=_VALID_SPEC)
+    r = c.put("/autotrade/active-spec", json=_VALID_SPEC)
+    assert r.json()["active_spec_key"] is None
+
+
+def test_deactivation_drops_the_name_too(at_client):
+    c, _, _ = at_client
+    c.put("/autotrade/active-spec?canvas_key=user/jeonhwang-v1", json=_VALID_SPEC)
+    assert c.delete("/autotrade/active-spec").json()["active_spec_key"] is None
+
+
+def test_a_name_that_would_break_a_notification_line_is_rejected(at_client):
+    """라벨은 알림 한 줄에 실린다 — 줄바꿈이 들어오면 문장이 갈라진다."""
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec", params={"canvas_key": "user/a\nb"}, json=_VALID_SPEC
+    )
+    assert r.status_code == 422, r.text
+    # 이름 때문에 거부된 활성화는 **아무것도 활성화하지 않는다**.
+    assert c.get("/autotrade/status").json()["has_active_spec"] is False
+
+
+def test_an_overlong_name_is_rejected_not_silently_truncated(at_client):
+    c, _, _ = at_client
+    r = c.put(
+        "/autotrade/active-spec", params={"canvas_key": "user/" + "x" * 300},
+        json=_VALID_SPEC,
+    )
+    assert r.status_code == 422, r.text
+    assert c.get("/autotrade/status").json()["has_active_spec"] is False
+
+
+def test_an_existing_active_spec_without_a_name_is_not_forced_to_migrate(at_client):
+    """이 필드가 생기기 전에 활성화된 스펙은 이름만 모른 채 그대로 돈다."""
+    c, settings, _ = at_client
+    settings.set("active_autotrade_spec", _VALID_SPEC)
+    s = c.get("/autotrade/status").json()
+    assert s["has_active_spec"] is True and s["active"] is True
+    assert s["active_spec_key"] is None

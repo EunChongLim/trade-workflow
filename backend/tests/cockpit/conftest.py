@@ -110,9 +110,12 @@ class FakeDataSource:
 
 
 class FakeAutotradeStore:
-    def __init__(self, spec=None, stopped=None) -> None:
+    def __init__(self, spec=None, stopped=None, label=None) -> None:
         self._spec = spec
         self._stopped = stopped
+        # None = **이름을 모른다**(이 필드가 생기기 전에 활성화됐거나 이름 없는
+        # 초안). "스펙이 없다"와 다른 값이다.
+        self._label = label
 
     def get_active_spec(self):
         return self._spec
@@ -120,12 +123,18 @@ class FakeAutotradeStore:
     def get_stopped(self):
         return self._stopped
 
+    def get_active_spec_label(self):
+        return self._label
+
 
 class BrokenAutotradeStore:
     def get_active_spec(self):
         raise RuntimeError("설정 파일 손상")
 
     def get_stopped(self):  # pragma: no cover - 위에서 이미 터진다
+        raise RuntimeError("설정 파일 손상")
+
+    def get_active_spec_label(self):  # pragma: no cover - 위에서 이미 터진다
         raise RuntimeError("설정 파일 손상")
 
 

@@ -130,8 +130,10 @@ def _plan_line(row: dict[str, Any]) -> str:
     side = SIDE_LABEL.get(str(row.get("side", "")), str(row.get("side", "")))
     from .fills import reason_label
 
+    # ``is not None`` - 원장은 "모른다"(NULL)와 값을 갈라 갖고 있다. 여기서
+    # falsy로 읽으면 0이 "가격을 모른다"로 접혀 그 구분이 되돌아간다.
     price = row.get("plan_price")
-    at = f" (계획가 {float(price):,.0f}원)" if price else ""
+    at = f" (계획가 {float(price):,.0f}원)" if price is not None else ""
     return (
         f"  {side} {row.get('ticker')} {int(row.get('ordered_qty') or 0)}주{at}\n"
         f"    왜: {reason_label(row.get('intent_reason'))}"
@@ -182,10 +184,11 @@ def _executed_line(row: dict[str, Any]) -> str:
     qty = int(row.get("ordered_qty") or 0)
     if status == "submitted" and fill_status in (FILL_FILLED, FILL_PARTIAL):
         filled = int(row.get("filled_qty") or 0)
+        # ``is not None`` - 위 ``_plan_line``과 같은 이유다.
         price = row.get("fill_price")
         head = (
             f"  {side} {row.get('ticker')} {filled}주 체결 @ "
-            f"{float(price):,.0f}원" if price else
+            f"{float(price):,.0f}원" if price is not None else
             f"  {side} {row.get('ticker')} {filled}주 체결"
         )
         if fill_status == FILL_PARTIAL:

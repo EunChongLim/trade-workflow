@@ -397,16 +397,33 @@ def _hhmm(raw: Any) -> str | None:
     return moment.astimezone(KST).strftime("%H:%M")
 
 
+def _price(row: dict[str, Any], key: str) -> float | None:
+    """원장의 가격 한 칸 — **``NULL``(모른다)과 ``0``(값이다)을 가른다.**
+
+    원장은 이 둘을 일부러 나눠 갖고 있다(``fill_price=NULL`` = "아직 체결을
+    물어보지 않았다"). 여기서 ``if row.get(key)``로 읽으면 0이 다시 null로
+    접혀, 읽기 층이 원장의 구분을 되돌린다. 0원 체결이 현실에 없다는 것은
+    이 코드가 옳다는 근거가 아니라 **버그가 아직 안 보인다는 뜻**일 뿐이다.
+    """
+    value = row.get(key)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _order_item(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("submit_status", ""))
     reason = row.get("intent_reason")
     state = ORDER_STATE_LABEL.get(status, status)
-    plan_price = float(row["plan_price"]) if row.get("plan_price") else None
+    plan_price = _price(row, "plan_price")
     # 체결 확인이 붙은 행만 상태·가격을 갈아 끼운다. ``fill_status``가 없으면
     # 아직 물어보지 않은 것이라 종전대로 "접수" + 계획 기준가다.
     fill_status = row.get("fill_status")
     filled_qty = row.get("filled_qty")
-    fill_price = float(row["fill_price"]) if row.get("fill_price") else None
+    fill_price = _price(row, "fill_price")
     if status == "submitted" and isinstance(fill_status, str) and fill_status:
         state = FILL_STATE_LABEL.get(fill_status, state)
     return {
@@ -419,7 +436,9 @@ def _order_item(row: dict[str, Any]) -> dict[str, Any]:
         # **체결가가 있으면 체결가**, 없으면 계획 기준가다. 무엇을 보고 있는지
         # 화면이 말할 수 있도록 둘을 각각의 필드로도 싣는다 — ``price``만
         # 남기면 "이 숫자가 실제로 낸 값인가"에 다시 답할 수 없다.
-        "price": fill_price if fill_price else plan_price,
+        # ``is not None`` — 체결가를 **확인했다**는 사실이 기준이지 그 값이
+        # 0이 아니라는 사실이 기준이 아니다.
+        "price": fill_price if fill_price is not None else plan_price,
         "plan_price": plan_price,
         "fill_price": fill_price,
         "filled_qty": int(filled_qty) if filled_qty is not None else None,
@@ -497,6 +516,7 @@ def build_autotrade_section(
     try:
         spec = autotrade_store.get_active_spec()
         stopped = autotrade_store.get_stopped()
+        label = autotrade_store.get_active_spec_label()
         last = ledger.last_processed_trade_day() if ledger is not None else None
     except Exception as e:  # noqa: BLE001
         _logger.exception("조종석 자동매매 상태 조회 실패")
@@ -505,6 +525,7 @@ def build_autotrade_section(
             f"자동매매 상태 조회 실패 — {_reason(e)}",
             state=None,
             active_spec=None,
+            active_spec_activated_at=None,
             active_spec_node_count=None,
             next_job=None,
             last_processed_trade_day=None,
@@ -519,13 +540,20 @@ def build_autotrade_section(
     else:
         state = "waiting"
     nodes = spec.get("nodes", []) if isinstance(spec, dict) else None
+    # 스펙이 없으면 라벨도 없다 — 없는 스펙의 이름이 남아 있으면(저장이 어긋난
+    # 경우) 그것을 그리는 쪽이 더 큰 거짓말이다.
+    label = label if isinstance(label, dict) and spec is not None else None
     return _ok(
         as_of,
         state=state,
-        # 활성 스펙의 **이름**은 저장돼 있지 않다 — 활성화 API가 캔버스 키를
-        # 받지 않고 스펙(노드·엣지)만 저장하기 때문이다. 그럴듯한 이름을
-        # 지어내는 대신 null로 두고, 화면이 쓸 수 있는 사실(노드 수)만 준다.
-        active_spec=None,
+        # 활성 스펙의 **이름** = 활성화 시점의 캔버스 키. 라벨일 뿐이며 무엇이
+        # 도는지는 저장된 스펙 본문이 정한다. 키 없이 활성화된 스펙(이 필드가
+        # 생기기 전에 활성화됐거나 이름 없는 초안)은 **null**이다 — 지어내지
+        # 않는다. ``active_spec_activated_at``이 "이 이름의 캔버스를 언제 찍은
+        # 사본인가"를 말한다: 활성화 뒤 캔버스를 고치면 이름은 같고 내용은
+        # 다르므로, 시각 없이는 이름이 조용히 거짓말을 하게 된다.
+        active_spec=label["key"] if label else None,
+        active_spec_activated_at=label["activated_at"] if label else None,
         active_spec_node_count=len(nodes) if nodes is not None else None,
         next_job=next_job_after(now) if scheduler_running else None,
         last_processed_trade_day=last.isoformat() if last else None,

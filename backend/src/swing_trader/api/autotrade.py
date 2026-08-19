@@ -10,6 +10,12 @@ PUT 경계검증 네 겹 — 전부 "무인 데몬이 사용자가 검증한 것
   2. 우회(bypass) 노드 0             (실험 스펙 활성화 차단, 이슈 07)
   3. 실행되지 않는 역할 배선 0       (타점·퇴출·청산 포트 = 조용히 무시됨)
   4. 실테스트 Trade 파라미터 계약     (청산 규칙 ≥1개 — 절대 팔지 않는 봇 차단)
+
+PUT은 ``canvas_key``(캔버스 키)를 **선택적으로** 함께 받는다 — 무인 운영에서
+폰으로 알림을 받았을 때 "어느 전략이 낸 주문인가"에 답하기 위한 **라벨**이다.
+이름으로 무엇을 실행할지 고르지 않는다: 실행되는 것은 활성화 시점에 저장된
+스펙 본문이고, 라벨은 아예 다른 저장 키에 산다(``AutotradeStore``). 키를 안
+보내는 것도 정상이다(저장하지 않은 초안 캔버스에는 이름이 없다).
 """
 
 from __future__ import annotations
@@ -175,9 +181,43 @@ def delete_active_spec(
     return store.status(ledger)
 
 
+MAX_CANVAS_KEY_LEN = 200
+
+
+def normalize_canvas_key(raw: str | None) -> str | None:
+    """활성화 요청이 실어 보낸 캔버스 키 — **라벨로만 쓰이는 값**이다.
+
+    검증이 형식뿐인 이유가 중요하다. 이 값으로 무엇을 실행할지 고르지 않으므로
+    "존재하는 워크스페이스인가"를 확인할 이유가 없다 — 확인하면 오히려 이름이
+    판정에 참여하는 구조가 되고, 저장하지 않은 초안 캔버스를 활성화하는 정상
+    경로가 막힌다. 대신 **문구를 깨뜨리는 값**만 거른다: 알림 한 줄에 실리는
+    라벨이라 줄바꿈·제어문자가 들어오면 텔레그램 문장이 갈라진다.
+
+    빈 값은 오류가 아니라 **"이름 없음"**이다 — 초안 캔버스에는 이름이 없다.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return None
+    if len(value) > MAX_CANVAS_KEY_LEN:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"캔버스 키가 너무 깁니다 ({len(value)}자, 최대 "
+                f"{MAX_CANVAS_KEY_LEN}자). 활성 스펙 이름은 알림 한 줄에 실립니다."
+            ),
+        )
+    if any(ch in value for ch in "\r\n\t") or any(ord(ch) < 32 for ch in value):
+        raise HTTPException(
+            status_code=422,
+            detail="캔버스 키에 줄바꿈·제어문자를 넣을 수 없습니다 (알림 문구가 갈라집니다).",
+        )
+    return value
+
+
 @owner_router.put("/autotrade/active-spec")
 def put_active_spec(
     spec: PipelineSpec,
+    canvas_key: str | None = None,
     settings: SettingsStore = Depends(get_settings),
     ledger=Depends(get_ledger),
 ) -> dict:
@@ -192,8 +232,11 @@ def put_active_spec(
     _reject_bypassed_nodes(spec)
     _reject_unrun_role_wiring(spec)
     _reject_invalid_paper_params(spec)
+    # 라벨은 **본문 검증을 다 통과한 뒤에** 붙는다. 거부된 활성화가 이름만
+    # 남기면 화면이 돌지 않는 전략의 이름을 보여 준다.
+    key = normalize_canvas_key(canvas_key)
     store = AutotradeStore(settings)
-    store.set_active_spec(spec.model_dump(mode="json"))
+    store.set_active_spec(spec.model_dump(mode="json"), canvas_key=key)
     _drop_open_intents(ledger)
     return store.status(ledger)
 

@@ -25,6 +25,10 @@ _logger = logging.getLogger(__name__)
 
 _KEY_ACTIVE_SPEC = "active_autotrade_spec"
 _KEY_STOPPED = "autotrade_stopped"
+# 활성 스펙의 **라벨** — 활성화 시점의 캔버스 키와 그 시각. 스펙 본문과
+# **다른 키**에 두는 것이 이 설계의 핵심이다. 자세한 이유는
+# ``AutotradeStore.set_active_spec`` 주석 참조.
+_KEY_ACTIVE_SPEC_LABEL = "active_autotrade_spec_label"
 
 # KSE 정규장 15:30 마감 + 일봉 확정 버퍼. 사용자 튜너블 아님(내부
 # 운영값) — 상수로 둔다(ADR 0005 개정 S4). TZ=Asia/Seoul(stdlib).
@@ -56,13 +60,70 @@ class AutotradeStore:
     def get_active_spec(self) -> dict[str, Any] | None:
         return self._s.get(_KEY_ACTIVE_SPEC, None)
 
-    def set_active_spec(self, spec: dict[str, Any]) -> None:
+    def set_active_spec(
+        self,
+        spec: dict[str, Any],
+        *,
+        canvas_key: str | None = None,
+        at: datetime | None = None,
+    ) -> None:
+        """활성 스펙을 갈아 끼운다 — 본문이 진실, ``canvas_key``는 **라벨**이다.
+
+        ## 왜 라벨을 스펙 본문 안이 아니라 옆 키에 두는가
+
+        무인 데몬이 실행하는 것은 **활성화 시점에 저장된 이 본문**이다
+        (`run_eod`가 읽는 것도 ``get_active_spec()`` 하나뿐이다). 이름을
+        본문에 섞으면 언젠가 이름으로 무엇을 실행할지 고르는 코드가 생길
+        자리가 열린다 — 그 순간 "검증한 것과 다른 것이 돈다"가 되살아난다.
+        옆 키에 두면 판정 경로가 이름을 **볼 수조차 없다**.
+
+        ## 이름과 본문이 갈릴 수 있다
+
+        사용자가 활성화한 뒤 같은 이름의 캔버스를 고치면, 캔버스는 바뀌고
+        도는 것은 여기 저장된 사본이다. 그래서 이름만 적지 않고 ``activated_at``
+        (사본을 뜬 시각)을 **함께** 적는다. 화면·알림이 "이 이름의 캔버스를
+        언제 찍은 사본인가"까지 말할 수 있어야 이름이 거짓말을 하지 않는다.
+
+        키를 주지 않으면 라벨은 **None으로 덮인다**. 옛 라벨이 새 본문 위에
+        남는 것이 최악이기 때문이다 — 그때 이름은 아무 관계없는 스펙을 가리킨다.
+        """
         # 사용자 명시 활성화 = 재활성 → 트레이딩 중지도 해제(Q1 전진 재개).
         self._s.set(_KEY_ACTIVE_SPEC, spec)
         self._s.set(_KEY_STOPPED, None)
+        key = canvas_key.strip() if isinstance(canvas_key, str) else ""
+        self._s.set(
+            _KEY_ACTIVE_SPEC_LABEL,
+            {
+                "key": key,
+                "activated_at": (at or datetime.now(timezone.utc)).isoformat(),
+            }
+            if key
+            else None,
+        )
 
     def clear_active_spec(self) -> None:
         self._s.set(_KEY_ACTIVE_SPEC, None)
+        # 라벨이 본문보다 오래 살면 "없는 스펙의 이름"이 화면에 남는다.
+        self._s.set(_KEY_ACTIVE_SPEC_LABEL, None)
+
+    def get_active_spec_label(self) -> dict[str, Any] | None:
+        """활성 스펙의 라벨 ``{"key", "activated_at"}`` — 없으면 None.
+
+        None인 경우는 둘이고 **뜻이 같다**: 이 저장소가 캔버스 키를 받기
+        전에 활성화된 스펙(마이그레이션 없음), 또는 이름 없는 초안 캔버스.
+        둘 다 "이름을 모른다"이지 "스펙이 없다"가 아니다.
+        """
+        raw = self._s.get(_KEY_ACTIVE_SPEC_LABEL, None)
+        if not isinstance(raw, dict):
+            return None
+        key = raw.get("key")
+        if not isinstance(key, str) or not key.strip():
+            return None
+        at = raw.get("activated_at")
+        return {
+            "key": key.strip(),
+            "activated_at": at if isinstance(at, str) and at else None,
+        }
 
     def get_stopped(self) -> dict[str, Any] | None:
         return self._s.get(_KEY_STOPPED, None)
@@ -78,6 +139,7 @@ class AutotradeStore:
         거래일은 S3 원장에서 파생(중복 저장 0)."""
         stopped = self.get_stopped()
         has_spec = self.get_active_spec() is not None
+        label = self.get_active_spec_label() if has_spec else None
         last = ledger.last_processed_trade_day()
         return {
             "active": has_spec and stopped is None,
@@ -85,6 +147,11 @@ class AutotradeStore:
             "stopped_reason": stopped["reason"] if stopped else None,
             "last_processed_trade_day": last.isoformat() if last else None,
             "has_active_spec": has_spec,
+            # 라벨 — 활성화한 캔버스 이름과 사본을 뜬 시각. **없으면 null**이고
+            # 그것은 "이름을 모른다"이지 "스펙이 없다"가 아니다(has_active_spec이
+            # 그 답을 따로 갖는다).
+            "active_spec_key": label["key"] if label else None,
+            "active_spec_activated_at": label["activated_at"] if label else None,
         }
 
 

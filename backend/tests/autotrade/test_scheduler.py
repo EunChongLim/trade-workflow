@@ -86,6 +86,9 @@ def test_status_derived_view(tmp_path):
         "stopped_reason": None,
         "last_processed_trade_day": None,
         "has_active_spec": False,
+        # 라벨(활성화한 캔버스 이름·시각) — 스펙이 없으니 둘 다 null.
+        "active_spec_key": None,
+        "active_spec_activated_at": None,
     }
     st.set_active_spec({"nodes": [], "edges": []})
     s = st.status(_FakeLedger(date(2026, 5, 20)))

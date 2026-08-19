@@ -76,6 +76,7 @@ function ok(overrides: Record<string, unknown> = {}) {
       status: "ok",
       state: "running",
       active_spec: "user/jeonhwang-v1",
+      active_spec_activated_at: "2026-08-19T07:05:00+00:00",
       next_job: { name: "발굴", at: "2026-08-19T15:40:00+09:00" },
       error: null,
     },
@@ -118,6 +119,11 @@ describe("정상 — 여섯 섹션이 다 보인다", () => {
     expect(within(card("자동매매")).getByText("가동 중")).toBeInTheDocument();
     expect(
       within(card("자동매매")).getByText("user/jeonhwang-v1"),
+    ).toBeInTheDocument();
+    // 이름만 그리면 캔버스를 고친 뒤 화면이 조용히 거짓말을 한다 — 도는 것은
+    // 활성화 시점의 사본이므로 언제 찍은 사본인지 함께 말한다.
+    expect(
+      within(card("자동매매")).getByText(/활성화 사본/),
     ).toBeInTheDocument();
     expect(within(card("시황 게이트")).getByText(/열림/)).toBeInTheDocument();
     expect(within(card("최근 알림")).getByText("주문 1건 실패")).toBeInTheDocument();
@@ -214,6 +220,28 @@ describe("'없음'은 '없습니다'라고만 말한다", () => {
       within(card("시황 게이트")).getByText(/닫혔다는 뜻이 아닙니다/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/조회 실패 — 값을 알 수 없습니다/)).toBeNull();
+  });
+
+  it("이름을 모르는 활성 스펙은 '미설정'이 아니라 노드 수로 말한다", async () => {
+    // 이름을 받기 전에 활성화된 스펙 — 마이그레이션을 강요하지 않는다.
+    getCockpitToday.mockResolvedValue(
+      ok({
+        autotrade: {
+          status: "ok",
+          state: "running",
+          active_spec: null,
+          active_spec_activated_at: null,
+          active_spec_node_count: 12,
+          next_job: null,
+        },
+      }),
+    );
+    render(<CockpitView now={NOW} />);
+    await screen.findByRole("heading", { name: "자동매매" });
+    expect(
+      within(card("자동매매")).getByText("노드 12개 (이름 없음)"),
+    ).toBeInTheDocument();
+    expect(within(card("자동매매")).queryByText("미설정")).toBeNull();
   });
 });
 

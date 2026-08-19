@@ -327,16 +327,28 @@ function Sections({ today }: { today: CockpitToday }) {
               <dl className={styles.kv}>
                 <div className={styles.kvRow}>
                   <dt>활성 스펙</dt>
-                  {/* 백엔드는 스펙 **이름**을 저장하지 않는다(지어내지 않기로
-                      한 결정). 이름이 없으면 아는 사실(노드 수)로 말한다 —
-                      "미설정"은 스펙 자체가 없을 때만 쓴다. */}
+                  {/* 이름 = 활성화 시점의 캔버스 키. **라벨일 뿐이고** 실제로
+                      도는 것은 그때 저장된 스펙 본문이라, 이름만 적으면 캔버스를
+                      고친 뒤 화면이 조용히 거짓말을 한다 — 사본을 뜬 시각을
+                      함께 말한다. 이름을 모르면(이름을 받기 전에 활성화됐거나
+                      이름 없는 초안) 아는 사실(노드 수)로 말하고, "미설정"은
+                      스펙 자체가 없을 때만 쓴다. */}
                   <dd>
-                    {autotrade.value.activeSpec ??
-                      (autotrade.value.activeSpecNodeCount !== null ? (
-                        `노드 ${autotrade.value.activeSpecNodeCount}개 (이름 없음)`
-                      ) : (
-                        <span className={styles.emptyInline}>미설정</span>
-                      ))}
+                    {autotrade.value.activeSpec !== null ? (
+                      <>
+                        {autotrade.value.activeSpec}
+                        {autotrade.value.activeSpecActivatedAt !== null && (
+                          <span className={styles.specStamp}>
+                            {formatAsOf(autotrade.value.activeSpecActivatedAt)}{" "}
+                            활성화 사본
+                          </span>
+                        )}
+                      </>
+                    ) : autotrade.value.activeSpecNodeCount !== null ? (
+                      `노드 ${autotrade.value.activeSpecNodeCount}개 (이름 없음)`
+                    ) : (
+                      <span className={styles.emptyInline}>미설정</span>
+                    )}
                   </dd>
                 </div>
                 <div className={styles.kvRow}>

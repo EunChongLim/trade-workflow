@@ -34,6 +34,8 @@ const ACTIVE: AutotradeStatus = {
   stopped_reason: null,
   last_processed_trade_day: "2026-08-18",
   has_active_spec: true,
+  active_spec_key: "user/jeonhwang-v1",
+  active_spec_activated_at: "2026-08-19T07:05:00+00:00",
 };
 
 describe("nextEodRun", () => {
@@ -148,6 +150,8 @@ describe("deriveAutotradeBadge", () => {
         stopped_reason: null,
         last_processed_trade_day: null,
         has_active_spec: false,
+        active_spec_key: null,
+        active_spec_activated_at: null,
       },
       reachable: true,
       checkedAt: now,

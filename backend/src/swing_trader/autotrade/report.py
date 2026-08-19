@@ -26,7 +26,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timezone
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -162,6 +162,68 @@ def resolve_chat_id(settings: Any) -> str | None:
     return setting_chat_id(settings) or env_chat_id() or None
 
 
+def active_spec_line(settings: Any) -> str | None:
+    """알림에 실을 "지금 무슨 전략이 도는가" 한 줄 — 없으면 None.
+
+    무인 운영에서 폰으로 받는 알림은 **어느 전략이 낸 주문인지**를 스스로
+    말해야 한다. 이름을 여기 한 곳에서 붙이는 이유는 ``send_notification``이
+    알림 6종(발굴·발주·아침·체결·마감·이상)의 유일한 문이기 때문이다 —
+    문구마다 따로 붙이면 새 알림이 늘 때 빠뜨릴 자리가 하나씩 생긴다.
+
+    **이름은 라벨이다.** 무엇이 도는지는 활성화 시점에 저장된 스펙 본문이
+    정한다. 그래서 이름만 적지 않고 ``활성화`` 시각을 함께 적는다 - 활성화
+    뒤 같은 이름의 캔버스를 고치면 이름은 그대로고 도는 것은 옛 사본이라,
+    시각이 없으면 이름이 조용히 거짓말을 한다.
+
+    이름이 없는 경우(이 필드가 생기기 전에 활성화됐거나 이름 없는 초안)는
+    **지어내지 않고 그렇게 말한다**. cp949 밖 문자를 쓰지 않는다(daily.py 주석).
+    """
+    try:
+        from .scheduler import AutotradeStore
+
+        store = AutotradeStore(settings)
+        if store.get_active_spec() is None:
+            return None  # 활성 스펙이 없다 - 본문이 이미 그렇게 말한다
+        label = store.get_active_spec_label()
+    except Exception:  # noqa: BLE001 - 라벨 조회 실패가 알림을 막아선 안 된다
+        _logger.exception("활성 스펙 라벨 조회 실패")
+        return None
+    if label is None:
+        return "전략: 이름 없음 (활성화할 때 캔버스 이름이 기록되지 않았습니다)"
+    at = _label_time(label.get("activated_at"))
+    return f"전략: {label['key']}" + (f" ({at} 활성화 사본)" if at else "")
+
+
+def _label_time(raw: Any) -> str | None:
+    """활성화 시각을 KST ``YYYY-MM-DD HH:MM``으로. 못 읽으면 None(지어내지 않는다)."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    from datetime import datetime as _dt
+
+    from .order_window import KST
+
+    try:
+        moment = _dt.fromisoformat(raw)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(KST).strftime("%Y-%m-%d %H:%M")
+
+
+def with_active_spec_line(settings: Any, text: str) -> str:
+    """문구 **둘째 줄**에 전략 이름을 끼운다 - 폰 미리보기에 걸리는 자리다.
+
+    맨 끝에 붙이면 알림 목록에서 접혀 정작 급할 때 안 보이고, 첫 줄을 갈아
+    끼우면 ``[아침 브리핑] 2026-08-19`` 같은 제목이 사라진다.
+    """
+    line = active_spec_line(settings)
+    if not line:
+        return text
+    head, sep, rest = text.partition("\n")
+    return f"{head}\n{line}" + (f"{sep}{rest}" if sep else "")
+
+
 def send_notification(settings: Any, text: str, *, kind: str) -> bool:
     """알림 1건 전송 — **전송 경로도 생략 로그도 여기 한 곳뿐이다.**
 
@@ -190,7 +252,9 @@ def send_notification(settings: Any, text: str, *, kind: str) -> bool:
     try:
         from ..nodes.library.notify import send_telegram_message
 
-        sent = send_telegram_message(chat_id, text)
+        # 전략 이름은 **보내기 직전**에 붙인다 - chat_id가 없어 생략되는
+        # 경로에서 굳이 설정을 한 번 더 읽을 이유가 없다.
+        sent = send_telegram_message(chat_id, with_active_spec_line(settings, text))
     except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
         _logger.exception("%s 알림 전송 실패", kind)
         return False

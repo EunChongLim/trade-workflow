@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import ast
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -291,3 +291,89 @@ def test_the_notify_jobs_do_not_touch_the_order_surface(tmp_path, monkeypatch):
     now = datetime(2026, 5, 20, 16, 0)
     assert daily.close_tick(settings=settings, ledger=ledger, data_source=_DS(),
                             trade_client=_NoOrderTC(), now=now) == "ran"
+
+
+# ── "어느 전략이 낸 것인가" — 알림 6종 전부가 이름을 싣는다 ──────────────────
+
+
+def _sent_text(settings, monkeypatch, body="[아침 브리핑] 2026-08-19\n계좌: 평가 1원"):
+    from swing_trader.autotrade.report import send_notification
+
+    captured: list[str] = []
+    monkeypatch.setattr(
+        "swing_trader.nodes.library.notify.send_telegram_message",
+        lambda chat_id, text: captured.append(text) or True,
+    )
+    settings.set("autotrade_notify_chat_id", "123456789")
+    assert send_notification(settings, body, kind="아침 브리핑") is True
+    return captured[0]
+
+
+def test_a_notification_says_which_strategy_it_came_from(tmp_path, monkeypatch):
+    """폰으로 받았을 때 어느 전략이 낸 주문인지 알아야 한다."""
+    from swing_trader.autotrade.scheduler import AutotradeStore
+
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec(
+        {"nodes": [], "edges": []},
+        canvas_key="user/jeonhwang-v1",
+        at=datetime(2026, 8, 19, 7, 5, tzinfo=timezone.utc),
+    )
+
+    text = _sent_text(settings, monkeypatch)
+    lines = text.split("\n")
+    # **둘째 줄** — 폰 미리보기에 걸리는 자리다. 첫 줄은 제목이라 건드리지 않는다.
+    assert lines[0] == "[아침 브리핑] 2026-08-19"
+    assert lines[1] == "전략: user/jeonhwang-v1 (2026-08-19 16:05 활성화 사본)"
+
+
+def test_a_nameless_active_spec_says_so_instead_of_inventing_a_name(tmp_path, monkeypatch):
+    """이 필드가 생기기 전에 활성화된 스펙 — 마이그레이션을 강요하지 않는다."""
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.set("active_autotrade_spec", {"nodes": [], "edges": []})
+
+    assert "전략: 이름 없음" in _sent_text(settings, monkeypatch)
+
+
+def test_without_an_active_spec_no_strategy_line_is_added(tmp_path, monkeypatch):
+    """활성 스펙이 없으면 본문이 이미 그렇게 말한다 — 줄을 늘리지 않는다."""
+    settings = SettingsStore(tmp_path / "settings.json")
+
+    assert "전략:" not in _sent_text(settings, monkeypatch)
+
+
+def test_the_strategy_line_fits_in_a_korean_windows_console(tmp_path):
+    """이 줄도 로그로 나간다 — cp949 밖 문자가 있으면 콘솔이 죽는다."""
+    from swing_trader.autotrade.report import active_spec_line
+    from swing_trader.autotrade.scheduler import AutotradeStore
+
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": []}, canvas_key="user/전황-v1")
+    active_spec_line(settings).encode("cp949")
+
+    settings.set("active_autotrade_spec_label", None)
+    active_spec_line(settings).encode("cp949")
+
+
+def test_the_strategy_name_never_decides_what_runs(tmp_path):
+    """이름은 라벨이다 — 판정 경로(``get_active_spec``)는 이름을 보지 못한다."""
+    from swing_trader.autotrade.scheduler import AutotradeStore
+
+    settings = SettingsStore(tmp_path / "settings.json")
+    body = {"nodes": [{"id": "tr", "type": "trade", "params": {}}], "edges": []}
+    store = AutotradeStore(settings)
+    store.set_active_spec(body, canvas_key="user/전혀-다른-이름")
+
+    assert store.get_active_spec() == body
+
+
+def test_a_broken_label_does_not_stop_the_notification(tmp_path, monkeypatch):
+    """관측 장치가 알림을 깨뜨리는 것은 본말전도다."""
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.set("active_autotrade_spec", {"nodes": []})
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.AutotradeStore.get_active_spec_label",
+        lambda self: (_ for _ in ()).throw(RuntimeError("설정 파일 손상")),
+    )
+
+    assert "[아침 브리핑]" in _sent_text(settings, monkeypatch)

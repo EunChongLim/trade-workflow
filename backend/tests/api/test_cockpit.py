@@ -119,6 +119,29 @@ def test_exit_levels_follow_the_active_spec(wired):
     assert levels == {"stop_loss": 67450.0, "take_profit": 74550.0}
 
 
+def test_the_cockpit_names_the_strategy_that_is_actually_running(wired):
+    """"지금 무슨 전략이 도는가" — 활성화 시점의 캔버스 키를 그대로 말한다."""
+    from swing_trader.autotrade.scheduler import AutotradeStore
+
+    AutotradeStore(wired["settings"]).set_active_spec(
+        paper_spec(stop_loss_pct=0.05), canvas_key="user/jeonhwang-v1"
+    )
+    autotrade = TestClient(app).get("/cockpit/today").json()["autotrade"]
+    assert autotrade["active_spec"] == "user/jeonhwang-v1"
+    # 이름만으로는 "지금 캔버스"와 "도는 사본"을 가릴 수 없다.
+    assert autotrade["active_spec_activated_at"] is not None
+
+
+def test_an_active_spec_activated_without_a_name_is_not_given_one(wired):
+    """이름을 받기 전에 활성화된 스펙 — 마이그레이션을 강요하지 않는다."""
+    from swing_trader.autotrade.scheduler import AutotradeStore
+
+    AutotradeStore(wired["settings"]).set_active_spec(paper_spec(stop_loss_pct=0.05))
+    autotrade = TestClient(app).get("/cockpit/today").json()["autotrade"]
+    assert autotrade["active_spec"] is None
+    assert autotrade["active_spec_node_count"] == 2  # 아는 사실은 남는다
+
+
 def test_a_missing_trade_client_fails_only_the_account_sections(wired):
     """부분 성공 — 계좌를 못 봐도 원장·상태·알림은 답한다."""
     app.dependency_overrides[get_trade_client] = lambda: None
