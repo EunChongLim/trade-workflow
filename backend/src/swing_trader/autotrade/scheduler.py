@@ -268,7 +268,14 @@ def eod_tick(
     # 않으므로**(defer_orders=True) 여기서 가드는 *단언*이다: 발동하면 발굴
     # 경로가 계좌에 손댔다는 뜻이고, report가 그것을 경고로 표면화한다.
     # 실제 발주를 막고 여는 자리는 발주 잡(`execute.run_execution`)으로 옮겼다.
-    guard = OrderWindowGuard(trade_client) if trade_client is not None else None
+    # 가드는 이 틱이 계산한 ``moment``를 본다 — 벽시계를 따로 보면 단언이
+    # 무의미해진다(15:40 판정인데 가드는 장중이라 통과시키는 등). 시각 주입
+    # 경로는 틱·가드·규칙 엔진이 한 줄기여야 한다.
+    guard = (
+        OrderWindowGuard(trade_client, now_fn=lambda: moment)
+        if trade_client is not None
+        else None
+    )
     before = _order_counts(ledger, day)
     before_stale = _stale_open_intents(ledger, day)
     error: str | None = None

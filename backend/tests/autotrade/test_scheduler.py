@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 
 from swing_trader.autotrade.scheduler import AutotradeStore, eod_tick, run_eod
+from swing_trader.data_sources.errors import DataSourceError
 from swing_trader.settings import SettingsStore
 
 
@@ -380,6 +381,10 @@ def test_eod_tick_counts_only_this_run(tmp_path, monkeypatch):
 
 def test_eod_tick_surfaces_blocked_orders(tmp_path, monkeypatch):
     # 장 시간 밖 발주는 가드가 로컬에서 막고, 그 사실이 결과 요약에 실린다.
+    #
+    # **시각 독립**: 판정도 가드도 주입한 15:40만 본다. 예전에는 가드가
+    # 벽시계를 봐서 이 테스트가 09:00~15:30 사이에 돌면 붉어졌다 —
+    # 실행 시각에 따라 결과가 달라지는 것 자체가 테스트 결함이었다.
     seen = _capture_notify(monkeypatch)
     settings = SettingsStore(tmp_path / "settings.json")
     AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
@@ -400,6 +405,37 @@ def test_eod_tick_surfaces_blocked_orders(tmp_path, monkeypatch):
         now=datetime(2026, 5, 20, 15, 40),
     )
     assert out == "ran"
+    assert seen[0].blocked == ("매수 005930 3주",)
+
+
+def test_eod_tick_guard_reads_the_tick_moment_not_the_wall_clock(
+    tmp_path, monkeypatch
+):
+    # 회귀 — 거래 경로의 시각 어긋남: 틱이 계산한 moment와 가드가 보는 시각이
+    # 갈리면 "15:40으로 판정 → 가드는 장중이라 통과"(또는 그 반대)가 난다.
+    # 가드가 남기는 거부 사유에 **주입한 15:40**이 실려야 한다 — 지금 몇 시든.
+    seen = _capture_notify(monkeypatch)
+    settings = SettingsStore(tmp_path / "settings.json")
+    AutotradeStore(settings).set_active_spec({"nodes": [], "edges": []})
+    reasons: list[str] = []
+
+    def fake_pipeline(spec, *, reference_time, data_source, trade_client,
+                      ledger):
+        try:
+            trade_client.order_cash_buy("005930", 3)
+        except DataSourceError as e:
+            reasons.append(str(e))
+
+    monkeypatch.setattr(
+        "swing_trader.autotrade.scheduler.default_run_pipeline", fake_pipeline
+    )
+    eod_tick(
+        settings=settings, ledger=_CountingLedger(),
+        data_source=_Cal([date(2026, 5, 20)]), trade_client=object(),
+        now=datetime(2026, 5, 20, 15, 40),
+    )
+    assert reasons, "가드가 발동하지 않았다 — 벽시계를 보고 있다"
+    assert "15:40 KST" in reasons[0]
     assert seen[0].blocked == ("매수 005930 3주",)
 
 

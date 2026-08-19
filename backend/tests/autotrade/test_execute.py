@@ -99,6 +99,9 @@ def _plan_buy(led, d=_D, ticker="005930", qty=2, price=100_000.0,
 
 
 def test_executes_yesterdays_intent_at_open(env):
+    # 시각 독립 — 집행 판정도 OrderWindowGuard도 주입한 09:05만 본다. 가드가
+    # 벽시계를 보던 시절엔 장 밖에서 이 테스트를 돌리면 의도가 rejected로
+    # 소각됐다(c366797). 그 주입이 유일 경로임을 여기서 계속 붙잡는다.
     led, store = env
     _plan_buy(led)
     tc = _TC()

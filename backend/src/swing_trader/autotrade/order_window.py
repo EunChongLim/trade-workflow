@@ -13,9 +13,14 @@
 근본 해결이고 별도 작업이다). 여기서 보장하는 것은 **조용하지 않게 하는
 것** 하나다.
 
-적용 범위는 **무인 EOD 경로 한정**이다 — `eod_tick`이 주입 시점에만
-감싼다. 캔버스 수동 실행(`api/pipeline.py`)은 감싸지 않으므로, "KIS가
-15:40 시장가를 실제로 어떻게 처리하는가"의 HITL 1회 확인은 그대로 가능하다.
+적용 범위는 **무인 경로 한정**이다 — 발주 잡(`execute.run_execution`)이
+실제 창을 여닫고, 발굴 잡(`scheduler.eod_tick`)은 "발굴이 계좌에 손대지
+않았다"는 *단언*으로 감싼다. 캔버스 수동 실행(`api/pipeline.py`)은 감싸지
+않으므로, "KIS가 15:40 시장가를 실제로 어떻게 처리하는가"의 HITL 1회 확인은
+그대로 가능하다.
+
+두 호출부 모두 **자기가 계산한 시각을 ``now_fn``으로 주입**한다. 이 모듈은
+스스로 시계를 읽지 않는다 (아래 ``OrderWindowGuard`` 참조).
 """
 
 from __future__ import annotations
@@ -57,13 +62,19 @@ class OrderWindowGuard:
     (잔고·체결·당일 주문 조회)는 그대로 위임한다. 차단은 ``DataSourceError``
     로 알려 기존 거부 경로를 그대로 탄다 — 가정 체결 없이 원장에
     ``rejected``로 남고 재시도하지 않는다.
+
+    ``now_fn``은 **필수**다. 예전에는 벽시계(``datetime.now(KST)``)로 기본값을
+    뒀는데, 그 기본값이 **조용한 어긋남의 발생원**이었다: 틱은 주입된 ``now``로
+    판정하고 가드는 벽시계를 보므로 둘이 갈리면 "장중이라 판정 → 가드가
+    소각"(또는 그 반대)이 난다. 두 호출부(발굴 `eod_tick`·발주
+    `run_execution`)가 모두 이미 자기 ``moment``를 들고 있으므로, 기본값을
+    없애 **주입을 빠뜨리면 즉시 TypeError**가 나게 한다 — 어긋남을 런타임
+    미스터리가 아니라 조립 시점 오류로 옮긴다.
     """
 
-    def __init__(self, inner: Any, *, now_fn: Any = None) -> None:
+    def __init__(self, inner: Any, *, now_fn: Any) -> None:
         self._inner = inner
-        self._now_fn = now_fn if now_fn is not None else (
-            lambda: datetime.now(KST)
-        )
+        self._now_fn = now_fn
         # 이번 실행에서 막힌 발주 설명 목록 — 호출자가 알림·로그로 쓴다.
         self.blocked: list[str] = []
 

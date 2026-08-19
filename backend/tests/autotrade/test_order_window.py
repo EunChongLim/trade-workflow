@@ -97,6 +97,14 @@ def test_guard_delegates_other_surfaces():
     assert inner.balance_calls == 1
 
 
+def test_guard_requires_an_explicit_clock():
+    # 예전 기본값(벽시계)이 곧 어긋남의 발생원이었다 — 호출부가 주입을
+    # 빠뜨려도 가드가 조용히 *다른 시각*으로 판정했다. 이제 조립 시점에
+    # 즉시 터진다: 시각 주입 경로는 한 줄기여야 한다.
+    with pytest.raises(TypeError):
+        OrderWindowGuard(_FakeTradeClient())  # type: ignore[call-arg]
+
+
 def test_guard_does_not_delegate_private_attributes():
     g = OrderWindowGuard(_FakeTradeClient(), now_fn=lambda: _at(10, 0))
     with pytest.raises(AttributeError):
