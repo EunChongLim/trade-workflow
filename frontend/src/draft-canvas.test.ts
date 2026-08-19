@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
 
 import {
+  clearDraftCanvas,
   loadDraftCanvas,
+  loadSelectedWorkspace,
   makeDebouncedDraftPersist,
   persistDraftCanvas,
+  persistSelectedWorkspace,
 } from "./draft-canvas";
 
 afterEach(() => {
@@ -123,5 +126,56 @@ describe("draft canvas persistence", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// ── 열려 있던 워크스페이스 선택 (감사 F-7) ─────────────────────────────────
+//
+// 캔버스 내용은 새로고침을 넘어 살아남는데 "이게 어느 캔버스인가"는 메모리에만
+// 있어서, 저장해 둔 캔버스가 `— 드래프트 (저장 안 됨)`으로 보였다.
+
+const SELECTED_KEY = "swing-trader.selectedWorkspace";
+
+describe("selected workspace persistence", () => {
+  it("user/* 선택은 새로고침을 넘어 살아남는다", () => {
+    persistSelectedWorkspace({ namespace: "user", name: "h1" });
+    expect(loadSelectedWorkspace()).toEqual({ namespace: "user", name: "h1" });
+  });
+
+  it("드래프트(null)는 기록을 지운다 — 남으면 빈 캔버스에 이름이 붙는다", () => {
+    persistSelectedWorkspace({ namespace: "user", name: "h1" });
+    persistSelectedWorkspace(null);
+    expect(loadSelectedWorkspace()).toBeNull();
+    expect(localStorage.getItem(SELECTED_KEY)).toBeNull();
+  });
+
+  it("claude/*는 기록하지 않는다 — 내용이 드래프트에 없어 라벨만 복원하면 거짓말", () => {
+    // persistDraftCanvas는 claude/* 보기 중 skip된다(App). 그래서 새로고침 후
+    // 화면에 뜨는 그래프는 claude/*의 것이 아니다 — 라벨만 되살리면 안 된다.
+    persistSelectedWorkspace({ namespace: "claude", name: "jeonhwang-v1" });
+    expect(loadSelectedWorkspace()).toBeNull();
+  });
+
+  it("claude/*로 전환하면 앞서 저장된 user/* 기록도 지운다", () => {
+    persistSelectedWorkspace({ namespace: "user", name: "h1" });
+    persistSelectedWorkspace({ namespace: "claude", name: "jeonhwang-v1" });
+    expect(loadSelectedWorkspace()).toBeNull();
+  });
+
+  it("손상된 값은 없는 것으로 본다", () => {
+    localStorage.setItem(SELECTED_KEY, "{not json");
+    expect(loadSelectedWorkspace()).toBeNull();
+    localStorage.setItem(SELECTED_KEY, JSON.stringify({ namespace: "user" }));
+    expect(loadSelectedWorkspace()).toBeNull();
+    localStorage.setItem(SELECTED_KEY, JSON.stringify({ name: "h1" }));
+    expect(loadSelectedWorkspace()).toBeNull();
+  });
+
+  it("캔버스 초기화는 라벨도 함께 지운다 — 빈 캔버스에 이름이 남으면 안 된다", () => {
+    persistDraftCanvas({ nodes: [], edges: [] });
+    persistSelectedWorkspace({ namespace: "user", name: "h1" });
+    clearDraftCanvas();
+    expect(loadDraftCanvas()).toBeNull();
+    expect(loadSelectedWorkspace()).toBeNull();
   });
 });

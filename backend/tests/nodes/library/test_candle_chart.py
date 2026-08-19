@@ -276,3 +276,29 @@ def test_cancels_mid_ticker_loop_via_unified_sink_channel():
 
     # 첫 ticker만 fetch (두 번째 루프 상단에서 중단)
     assert len(ds.ohlcv_calls) == 1
+
+
+# ── 기본값이 화면에 보여야 한다 (감사 F-8) ─────────────────────────────────
+#
+# 프론트 파라미터 패널은 ``params_schema``의 ``default``를 읽어 새 노드를 시드한다
+# (frontend `schema-utils.defaultParamsFromSchema`). pydantic v2는
+# ``default_factory``의 결과를 JSON Schema에 싣지 않으므로, factory로 두면 화면은
+# **빈 칸**인데 실행하면 MA_5/20/60이 그려진다 — 설명("빈 리스트면 이평선 없음")과
+# 실제가 갈린다. 리터럴 default로 그 간극을 닫았고, 이 테스트가 되돌아가는 것을 막는다.
+
+
+def test_ma_periods_default_is_visible_in_json_schema():
+    schema = CandleChartParams.model_json_schema()
+    assert schema["properties"]["ma_periods"]["default"] == [5, 20, 60]
+
+
+def test_ma_periods_default_is_not_shared_between_instances():
+    a = CandleChartParams()
+    b = CandleChartParams()
+    a.ma_periods.append(999)
+    assert b.ma_periods == [5, 20, 60]
+
+
+def test_explicit_empty_ma_periods_means_no_moving_average():
+    # 화면에서 칸을 비운 것 = 진짜 빈 리스트. 기본값과 구분된다.
+    assert CandleChartParams(ma_periods=[]).ma_periods == []

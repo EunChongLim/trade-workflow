@@ -455,6 +455,40 @@ def test_backtest_mode_still_accepts_hold_days_only():
     assert p.hold_days == 3
 
 
+# ── 프론트 미러 고정 (감사 F-11) ────────────────────────────────────────────
+#
+# 프론트 `validate.ts`의 `BACKTEST_EXIT_RULE_KEYS`가 이 진리표를 베낀다. 여기가
+# 조용히 바뀌면 프론트 게이트는 통과시키고 사용자는 실행 후 422 원문을 보게
+# 된다 — 그 드리프트를 이 테스트가 잡는다. 실테스트와 **집합이 다르다**는 것이
+# 요점이다: hold_days는 인정, account_stop_pct는 불인정.
+
+_BACKTEST_BASE = dict(
+    mode="백테스트",
+    max_positions=5,
+    start_date=date(2026, 5, 11),
+    end_date=date(2026, 5, 15),
+)
+
+
+def test_backtest_mode_requires_at_least_one_exit_rule():
+    with pytest.raises(ValueError, match="청산 규칙 최소 1개"):
+        TradeParams(**_BACKTEST_BASE)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [{"hold_days": 3}, {"stop_loss_pct": 0.05}, {"take_profit_pct": 0.05}],
+)
+def test_backtest_exit_rule_keys_are_exactly_these_three(rule):
+    assert TradeParams(**_BACKTEST_BASE, **rule) is not None
+
+
+def test_backtest_mode_does_not_count_account_stop_as_exit_rule():
+    # 계좌 차단기는 종목 청산 경로가 아니다 — 실테스트에서는 세지만 여기선 아니다.
+    with pytest.raises(ValueError, match="청산 규칙 최소 1개"):
+        TradeParams(**_BACKTEST_BASE, account_stop_pct=0.10)
+
+
 # ===== 실행되지 않는 역할 배선 거부 (감사 P1 #9) =====
 
 

@@ -318,3 +318,10 @@ def test_metadata():
     assert StockDetailCardOutputNode.type_name == "stock_detail_card"
     assert StockDetailCardOutputNode.category == NodeCategory.OUTPUT
     assert StockDetailCardOutputNode.display_name
+
+
+def test_list_defaults_are_visible_in_json_schema():
+    """기본값이 프론트 화면에 보여야 한다 (감사 F-8 — candle_chart와 같은 사유)."""
+    props = StockDetailCardParams.model_json_schema()["properties"]
+    assert props["metrics"]["default"] == ["price", "fundamental", "indicators"]
+    assert props["ma_periods"]["default"] == [5, 20, 60]

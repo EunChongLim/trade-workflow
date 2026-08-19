@@ -172,3 +172,66 @@ describe("clearDraftCanvas — 지우는 범위", () => {
     expect(localStorage.getItem("swing-trader.panelLayout")).toBe("{}");
   });
 });
+
+// ── [에러 상세 복사]의 피드백 (감사 F-10) ──────────────────────────────────
+//
+// 클립보드는 있을 수도 없을 수도, 거부할 수도 있다. 어느 쪽이든 **말은 해야
+// 한다** — 침묵하면 사용자는 복사된 줄 알고 빈 클립보드를 붙여넣는다.
+// SettingsModal의 [복사]가 이미 문구를 띄우는 것과 동작을 맞춘다.
+
+describe("AppErrorBoundary — [에러 상세 복사] 피드백", () => {
+  function renderBoundary() {
+    writeBrokenDraft();
+    render(
+      <AppErrorBoundary>
+        <FakeApp />
+      </AppErrorBoundary>,
+    );
+  }
+
+  function setClipboard(value: unknown) {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value,
+    });
+  }
+
+  it("성공하면 복사했다고 말한다 — 그리고 내용은 에러 메시지를 담는다", async () => {
+    const writeText = vi.fn((text: string) => Promise.resolve(void text));
+    setClipboard({ writeText });
+    renderBoundary();
+
+    await userEvent.click(screen.getByRole("button", { name: "에러 상세 복사" }));
+
+    expect(await screen.findByText(/복사했어요/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toContain("swing-trader 앱 오류");
+  });
+
+  it("거부되면 직접 복사하라고 안내한다 (무반응 금지)", async () => {
+    setClipboard({ writeText: () => Promise.reject(new Error("denied")) });
+    renderBoundary();
+
+    await userEvent.click(screen.getByRole("button", { name: "에러 상세 복사" }));
+
+    expect(await screen.findByText(/복사에 실패했어요/)).toBeTruthy();
+  });
+
+  it("클립보드 API 자체가 없어도 침묵하지 않는다", async () => {
+    setClipboard(undefined);
+    renderBoundary();
+
+    await userEvent.click(screen.getByRole("button", { name: "에러 상세 복사" }));
+
+    expect(await screen.findByText(/복사에 실패했어요/)).toBeTruthy();
+  });
+
+  it("누르기 전에는 아무 문구도 없다", async () => {
+    setClipboard({ writeText: () => Promise.resolve() });
+    renderBoundary();
+    await screen.findByText("앱에 문제가 생겼습니다");
+
+    expect(screen.queryByText(/복사했어요/)).toBeNull();
+    expect(screen.queryByText(/복사에 실패했어요/)).toBeNull();
+  });
+});

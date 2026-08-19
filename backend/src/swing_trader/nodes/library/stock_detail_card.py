@@ -30,8 +30,10 @@ def _f(v: object) -> float | None:
 
 
 class StockDetailCardParams(ParamsBase):
+    # 리터럴 default — default_factory는 JSON Schema에 실리지 않아 프론트가
+    # 기본값을 못 보여 준다 (감사 F-8, candle_chart.ma_periods와 같은 사유).
     metrics: list[str] = Field(
-        default_factory=lambda: ["price", "fundamental", "indicators"],
+        default=["price", "fundamental", "indicators"],
         description=(
             "카드에 포함할 메트릭 묶음. price/fundamental/indicators/demand. "
             "demand(외국인·기관)는 KRX 회원 인증 필요 — 명시 선택 시에만."
@@ -42,7 +44,7 @@ class StockDetailCardParams(ParamsBase):
         default=14, ge=2, description="indicators 묶음 RSI 계산 기간 (영업일)."
     )
     ma_periods: list[int] = Field(
-        default_factory=lambda: [5, 20, 60],
+        default=[5, 20, 60],
         description="indicators 묶음 이동평균 기간 리스트.",
     )
     demand_period_days: int = Field(

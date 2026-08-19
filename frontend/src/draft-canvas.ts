@@ -72,8 +72,70 @@ export function clearDraftCanvas(): void {
   try {
     localStorage.removeItem(storageKey());
     localStorage.removeItem(DRAFT_CANVAS_STORAGE_BASE);
+    // 캔버스를 비웠으면 "어느 캔버스인가"라는 라벨도 함께 무효다 —
+    // 남기면 빈 캔버스에 user/foo가 붙어 또 다른 거짓말이 된다.
+    localStorage.removeItem(selectedKey());
+    localStorage.removeItem(SELECTED_WORKSPACE_STORAGE_BASE);
   } catch {
     // 저장소 접근 불가 — 지울 것도 없다
+  }
+}
+
+// ── 열려 있는 워크스페이스 선택 (감사 F-7) ─────────────────────────────────
+//
+// 캔버스 **내용**은 위의 드래프트 저장으로 새로고침을 넘어 살아남는데, "이게
+// 어느 캔버스인가"라는 라벨은 메모리에만 있었다. 그래서 저장해 둔 워크스페이스를
+// 열어 두고 새로고침하면 같은 내용이 `— 드래프트 (저장 안 됨)`으로 보였다.
+// 저장된 것이 미저장 초안처럼 보이는 것은 사용자에게 "잃어버렸나?"이고, 그
+// 상태로 [저장]을 누르면 이름을 다시 묻는다.
+//
+// **user/\* 만 저장한다.** claude/\*는 위 persistDraft가 의도적으로 건너뛰므로
+// (read-only 캔버스를 드래프트에 섞지 않는다) 브라우저에 그 내용이 없다.
+// 라벨만 복원하면 "claude/x라고 쓰여 있는데 화면은 다른 그래프"가 되어 지금보다
+// 더 나쁜 거짓말이 된다. claude/\*는 종전대로 드래프트로 떨어진다 — 그때는
+// 라벨과 내용이 서로 맞는다.
+export interface SelectedWorkspace {
+  namespace: "user";
+  name: string;
+}
+
+/** 작업 데이터의 일부라 사용자별로 갈린다 (draftCanvas와 같은 이유). */
+const SELECTED_WORKSPACE_STORAGE_BASE = "swing-trader.selectedWorkspace";
+
+function selectedKey(): string {
+  return scopedKey(SELECTED_WORKSPACE_STORAGE_BASE);
+}
+
+export function loadSelectedWorkspace(): SelectedWorkspace | null {
+  try {
+    const raw = localStorage.getItem(selectedKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SelectedWorkspace>;
+    // 저장 규약을 만족하지 않는 값은 없는 것으로 — 옛 형식·손상 대비.
+    if (parsed?.namespace !== "user") return null;
+    if (typeof parsed.name !== "string" || parsed.name === "") return null;
+    return { namespace: "user", name: parsed.name };
+  } catch {
+    localStorage.removeItem(selectedKey());
+    return null;
+  }
+}
+
+/** user/\* 만 기록한다. draft(null)·claude/\*는 기록을 **지운다**. */
+export function persistSelectedWorkspace(
+  ref: { namespace: string; name: string } | null,
+): void {
+  try {
+    if (ref === null || ref.namespace !== "user") {
+      localStorage.removeItem(selectedKey());
+      return;
+    }
+    localStorage.setItem(
+      selectedKey(),
+      JSON.stringify({ namespace: "user", name: ref.name }),
+    );
+  } catch {
+    // 저장소 접근 불가 — 선택 복원은 편의 기능이라 조용히 포기한다
   }
 }
 

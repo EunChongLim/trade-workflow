@@ -134,3 +134,19 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* [에러 상세 복사] 결과 — 성공/실패를 말로 한다 (감사 F-10).
+   침묵하면 사용자는 복사된 줄 알고 빈 클립보드를 붙여넣는다. */
+.copyOk,
+.copyFail {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.copyOk {
+  color: var(--positive-fg);
+}
+
+.copyFail {
+  color: var(--danger-fg-deep);
+}

@@ -129,6 +129,49 @@ export function paperExitRuleReason(
   );
 }
 
+/** 백테스트에서 **포지션을 닫는** 파라미터들 — 백엔드 `TradeParams._validate`
+ *  (mode=백테스트 분기)의 미러.
+ *
+ *  실테스트(`PAPER_EXIT_RULE_KEYS`)와 **집합이 다르다**. 두 줄로 요약하면:
+ *   - `hold_days`는 백테스트에만 있다 — 시뮬레이터는 entry_date를 알아 N일 뒤
+ *     청산할 수 있지만, 실테스트는 KIS 잔고에 entry_date가 없어
+ *     `hold_days=None`을 하드코딩해 넘긴다 (ADR 0005 개정 2026-05-19).
+ *   - `account_stop_pct`는 실테스트에만 있다 — 백엔드의 백테스트 분기는
+ *     계좌 차단기를 청산 규칙으로 세지 않는다(종목 청산 경로가 아니다).
+ *
+ *  베끼지 말고 확인할 것: backend `nodes/library/trade.py`의
+ *  `TradeParams._validate` 백테스트 분기 조건이 정확히 이 셋이다. */
+export const BACKTEST_EXIT_RULE_KEYS = [
+  "hold_days",
+  "stop_loss_pct",
+  "take_profit_pct",
+] as const;
+
+/** 백테스트 Trade 노드에 청산 규칙이 하나도 없다 — 백엔드가 422로 거절한다.
+ *
+ *  프론트 게이트가 실테스트만 보던 시절(감사 F-11), 사용자는 실행 버튼을 누른
+ *  뒤에야 pydantic 원문을 봤다:
+ *  `validation: trade-1 (trade) 파라미터 오류: TradeParams(mode=백테스트):
+ *   청산 규칙 최소 1개 …`. paperExitRuleReason과 같은 이유·같은 패턴으로
+ *  같은 사실을 한 박자 먼저 말한다. */
+export function backtestExitRuleReason(
+  nodeType: string,
+  params: Record<string, unknown>,
+): string | null {
+  if (nodeType !== "trade") return null;
+  if (tradeMode(params) !== "백테스트") return null;
+  const wired = BACKTEST_EXIT_RULE_KEYS.filter(
+    (k) => !isEmptyParamValue(params[k]),
+  );
+  if (wired.length > 0) return null;
+  return (
+    "백테스트는 청산 규칙이 최소 1개 필요합니다 " +
+    `(${BACKTEST_EXIT_RULE_KEYS.join(" / ")}) — 없으면 산 종목을 닫을 ` +
+    "근거가 없어 시뮬레이션이 성립하지 않습니다. account_stop_pct는 계좌 " +
+    "차단기라 종목 청산 규칙으로 세지 않습니다(실테스트와 갈리는 지점)."
+  );
+}
+
 /** 백엔드 `EdgeSpec.target_port`(역할 포트). 캔버스가 만드는 스펙에는 아직
  *  실리지 않지만, 서버·AI가 만든 스펙을 그대로 받는 경로가 있어 읽기는 한다. */
 type RoleAwareEdge = EdgeSpec & { target_port?: string | null };
@@ -309,6 +352,15 @@ export function validatePipelineForRun(
     const noExit = paperExitRuleReason(data.type, data.params);
     if (noExit) {
       issues.push({ nodeId: node.id, reason: noExit });
+      continue;
+    }
+
+    // 백테스트 청산 경로 — 같은 TradeParams가 백테스트 분기에서 거절하는 자리.
+    // 여기가 비어 있던 동안(감사 F-11) 프론트 게이트는 통과하고 백엔드 422
+    // 원문만 남았다. 규칙 집합이 실테스트와 다르다(hold_days 인정).
+    const noBacktestExit = backtestExitRuleReason(data.type, data.params);
+    if (noBacktestExit) {
+      issues.push({ nodeId: node.id, reason: noBacktestExit });
       continue;
     }
 

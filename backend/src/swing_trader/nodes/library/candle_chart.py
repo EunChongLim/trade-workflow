@@ -24,8 +24,15 @@ class CandleChartParams(ParamsBase):
         ge=1,
         description="기준 시점 직전 N영업일의 OHLCV를 차트에 표시.",
     )
+    # ``default_factory``가 아니라 ``default``인 이유 (감사 F-8): pydantic v2는
+    # JSON Schema에 default_factory의 결과를 싣지 않는다. 그래서 프론트
+    # 파라미터 패널이 이 칸을 **빈 값**으로 그렸고, 설명은 "빈 리스트면 이평선
+    # 없음"이라 말하는데 실행하면 MA_5/20/60이 그려졌다 — 화면과 실제가 갈렸다.
+    # 리터럴 default는 스키마에 실려(`"default": [5, 20, 60]`) 새 노드가 그 값으로
+    # 시드되고, 사용자가 칸을 비우면 그때는 진짜 빈 리스트가 된다.
+    # (pydantic v2는 가변 default를 인스턴스마다 복사하므로 공유 사고는 없다.)
     ma_periods: list[int] = Field(
-        default_factory=lambda: [5, 20, 60],
+        default=[5, 20, 60],
         description="이평선 기간 리스트. 빈 리스트면 이평선 없음.",
     )
 

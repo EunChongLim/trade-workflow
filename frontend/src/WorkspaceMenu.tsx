@@ -40,6 +40,10 @@ export function WorkspaceMenu({
   const [userEntries, setUserEntries] = useState<WorkspaceMeta[]>([]);
   const [claudeEntries, setClaudeEntries] = useState<WorkspaceMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** 한 번이라도 조회가 끝났는가 — 목록이 "아직 안 왔다"와 "정말 없다"를 가른다. */
+  const [settled, setSettled] = useState(false);
+  /** [다시 시도] — 실패한 조회를 사용자가 직접 재시도하는 손잡이 (감사 F-9). */
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,14 +53,17 @@ export function WorkspaceMenu({
         setUserEntries(u);
         setClaudeEntries(c);
         setError(null);
+        setSettled(true);
       })
       .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
+        if (cancelled) return;
+        setError(e.message);
+        setSettled(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, retryKey]);
 
   const handleSelect = useCallback(
     (value: string) => {
@@ -107,6 +114,18 @@ export function WorkspaceMenu({
     ? `${currentWorkspace.namespace}/${currentWorkspace.name}`
     : "";
 
+  // 열려 있는 캔버스가 목록에 없다 — 그러면 <select>는 아무 option과도 맞지
+  // 않아 **첫 항목(드래프트)을 표시**한다. 저장된 캔버스를 열어 둔 채로
+  // "드래프트"라고 쓰여 있는 그 화면이다(감사 F-7의 다른 얼굴).
+  // 일어나는 경우: 조회 실패 / 다른 곳에서 삭제됨 / 새로고침 복원 직후.
+  // 숨기지 않고 **그 사실을 적은 option**을 만들어 라벨과 상태를 맞춘다.
+  const listedValues = new Set([
+    ...userEntries.map((w) => `user/${w.name}`),
+    ...claudeEntries.map((w) => `claude/${w.name}`),
+  ]);
+  const currentIsUnlisted =
+    settled && currentWorkspace !== null && !listedValues.has(currentValue);
+
   // 삭제 가능한 건 **열려 있는 user/\* 하나**뿐이다.
   //
   //  - draft: 서버에 없는 것이라 지울 대상이 없다.
@@ -148,6 +167,20 @@ export function WorkspaceMenu({
         }
       >
         <option value="">— 드래프트 (저장 안 됨)</option>
+        {/* 실패한 조회 때문에 목록이 빈 그 자리에서 사실을 말한다 (감사 F-9).
+            헤더의 경고는 옆에 있지만, 사용자가 "저장한 게 없구나"로 잘못 읽는
+            지점은 **드롭다운을 열어 본 순간**이다. 거기에 한 줄을 둔다. */}
+        {error && userEntries.length === 0 && claudeEntries.length === 0 && (
+          <option value="__list-error" disabled>
+            ⚠ 목록을 불러오지 못했습니다 — 비어 있다는 뜻이 아닙니다
+          </option>
+        )}
+        {currentIsUnlisted && (
+          <option value={currentValue}>
+            {currentValue} —{" "}
+            {error ? "목록 조회 실패 (아래 참조)" : "목록에 없음 (삭제됐을 수 있음)"}
+          </option>
+        )}
         {userEntries.length > 0 && (
           <optgroup label={`내 캔버스 (${userEntries.length})`}>
             {userEntries.map((w) => (
@@ -188,9 +221,25 @@ export function WorkspaceMenu({
       >
         🗑 삭제
       </button>
+      {/* 실패를 문장으로 말한다 (감사 F-9).
+          예전에는 `⚠` 한 글자에 title 툴팁뿐이라 무엇이 왜 실패했는지 알 수
+          없었다 — 게다가 드롭다운은 **비어 보이기만** 해서 "저장한 게 없구나"로
+          읽힌다. 실패와 없음을 구분하는 것은 이 앱의 다른 화면들(자동매매 모달·
+          헤더 배지)이 이미 지키는 규칙이고, 여기만 예외였다. */}
       {error && (
-        <span className={styles.error} title={error}>
-          ⚠
+        <span
+          className={styles.error}
+          role="alert"
+          title={`워크스페이스 목록 조회 실패 — 드롭다운이 비어 보이는 것은 "없다"는 뜻이 아닙니다. ${error}`}
+        >
+          <span className={styles.errorText}>⚠ 목록 조회 실패 · {error}</span>
+          <button
+            type="button"
+            className={styles.retryButton}
+            onClick={() => setRetryKey((k) => k + 1)}
+          >
+            다시 시도
+          </button>
         </span>
       )}
     </div>

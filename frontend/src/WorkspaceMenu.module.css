@@ -54,8 +54,40 @@
   cursor: not-allowed;
 }
 
+/* 실패는 한 글자가 아니라 문장으로 (감사 F-9). 헤더 한 줄 안에 들어가되
+   읽을 수 있어야 하므로 폭을 묶고 줄바꿈을 허용한다. */
 .error {
-  color: var(--warning);
-  font-size: 14px;
-  cursor: help;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning-fg-brown);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+/* 헤더 한 줄(48px) 안에 들어가야 한다 — 최대 두 줄까지만 보이고 나머지는
+   말줄임. 전문은 title에, "비어 있음 ≠ 없음"이라는 핵심은 드롭다운 안의
+   항목에 따로 둔다. */
+.errorText {
+  max-width: 260px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.retryButton {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.retryButton:hover {
+  background: var(--bg-hover);
 }

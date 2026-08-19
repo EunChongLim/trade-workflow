@@ -68,7 +68,12 @@ import {
   computeCanvasPositions,
   pipelineSpecToCanvas,
 } from "./pipeline-spec";
-import { loadDraftCanvas, makeDebouncedDraftPersist } from "./draft-canvas";
+import {
+  loadDraftCanvas,
+  loadSelectedWorkspace,
+  makeDebouncedDraftPersist,
+  persistSelectedWorkspace,
+} from "./draft-canvas";
 import { NODE_CATEGORIES } from "./node-categories";
 import {
   PANEL_MAX_WIDTH,
@@ -291,8 +296,12 @@ export default function App() {
   const canvasRef = useRef<PipelineCanvasHandle | null>(null);
   // ── Claude–Canvas 워크스페이스 동기화 (ADR 0007) ──
   // 일찍 선언 — persistDraft useEffect가 currentWorkspace를 참조하므로.
+  //
+  // 새로고침을 넘어 선택이 살아남는다 (감사 F-7). 드래프트 캔버스(내용)와
+  // **같은 읽기 시점**에 라벨을 되살려, 저장해 둔 캔버스가 미저장 초안처럼
+  // 보이던 것을 없앤다. 복원 대상은 user/* 뿐 — 근거는 draft-canvas.ts 주석.
   const [currentWorkspace, setCurrentWorkspace] = useState<WorkspaceRef | null>(
-    null,
+    loadSelectedWorkspace,
   );
   // AI가 현재 캔버스를 수정했을 때 표시하는 배지 — 일찍 선언
   // (draft 미러 push 게이팅 useEffect가 참조).
@@ -390,6 +399,11 @@ export default function App() {
     if (currentWorkspace?.namespace === "claude") return;
     persistDraft({ nodes, edges });
   }, [nodes, edges, persistDraft, currentWorkspace]);
+
+  // 내용 옆에 라벨도 함께 영속 (감사 F-7) — 디바운스 없음(선택은 드물고 싸다).
+  useEffect(() => {
+    persistSelectedWorkspace(currentWorkspace);
+  }, [currentWorkspace]);
 
   // draft 서버 미러 push — AI 패널이 현재 draft 구성을 읽는 통로 (이슈 02).
   // draft 캔버스일 때만: 다른 워크스페이스 내용이 draft 미러를 오염시키지 않게.

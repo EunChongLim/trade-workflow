@@ -4,11 +4,14 @@ import { describe, expect, it } from "vitest";
 import type { CanvasNodeData } from "./CanvasNode";
 import type { NodeCategory, NodeMeta } from "./types";
 import {
+  BACKTEST_EXIT_RULE_KEYS,
+  backtestExitRuleReason,
   bypassBlockedReason,
   dateRangeIssue,
   isBypassAllowed,
   isConnectionAllowed,
   isEmptyParamValue,
+  paperExitRuleReason,
   validatePipelineForRun,
 } from "./validate";
 
@@ -260,5 +263,126 @@ describe("validatePipelineForRun — 기간 역전 배선", () => {
     const issues = validatePipelineForRun(nodes, [makeEdge("src", "bt")], lib);
     expect(issues).toHaveLength(1);
     expect(issues[0].reason).toContain("필수 파라미터 누락");
+  });
+});
+
+// ── 백테스트 청산 규칙 (감사 F-11) ──────────────────────────────────────────
+//
+// 백엔드 `TradeParams._validate`(mode=백테스트 분기)의 미러. 이 게이트가 없던
+// 동안 프론트는 통과시키고 사용자는 실행 후 pydantic 원문을 봤다.
+// **실테스트와 규칙 집합이 다르다** — hold_days는 인정, account_stop_pct는 불인정.
+
+function makeTradeNode(id: string, params: Record<string, unknown>): Node {
+  const data: CanvasNodeData = {
+    label: id,
+    type: "trade",
+    category: "meta",
+    params,
+  };
+  return { id, type: "swingNode", position: { x: 0, y: 0 }, data } as Node;
+}
+
+const TRADE_LIB: NodeMeta[] = [
+  makeMeta("source"),
+  {
+    type: "trade",
+    category: "meta",
+    display_name: "Trade",
+    description: "",
+    params_schema: { type: "object", properties: {} },
+  },
+];
+
+describe("backtestExitRuleReason — 백엔드 TradeParams(mode=백테스트) 미러", () => {
+  it("백테스트 청산 규칙 키는 정확히 셋이다", () => {
+    expect([...BACKTEST_EXIT_RULE_KEYS]).toEqual([
+      "hold_days",
+      "stop_loss_pct",
+      "take_profit_pct",
+    ]);
+  });
+
+  it("청산 규칙이 하나도 없는 백테스트는 사유가 붙는다", () => {
+    expect(backtestExitRuleReason("trade", { mode: "백테스트" })).toContain(
+      "청산 규칙",
+    );
+    // mode 미지정 = 백엔드 기본값 백테스트 — 같은 판정이어야 한다
+    expect(backtestExitRuleReason("trade", {})).toContain("청산 규칙");
+  });
+
+  it.each(BACKTEST_EXIT_RULE_KEYS)("%s 하나만 있어도 통과한다", (key) => {
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", [key]: 3 }),
+    ).toBeNull();
+  });
+
+  it("account_stop_pct는 백테스트 청산 규칙이 아니다 (실테스트와 갈리는 지점)", () => {
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", account_stop_pct: 0.1 }),
+    ).not.toBeNull();
+  });
+
+  it("hold_days는 백테스트 청산 규칙이다 (실테스트와 갈리는 지점)", () => {
+    expect(
+      paperExitRuleReason("trade", { mode: "실테스트", hold_days: 3 }),
+    ).not.toBeNull();
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", hold_days: 3 }),
+    ).toBeNull();
+  });
+
+  it("빈 문자열·null은 값이 아니다", () => {
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", stop_loss_pct: "" }),
+    ).not.toBeNull();
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", hold_days: null }),
+    ).not.toBeNull();
+  });
+
+  // 0은 "비어 있음"이 아니다(isEmptyParamValue 규약 공유) — 즉 "배선은 됐다"고
+  // 본다. 그 값이 **유효한 범위**인지(hold_days는 ge=1)는 백엔드 pydantic의
+  // 몫이고, 이 게이트가 흉내 낼 대상이 아니다. 여기서 겹쳐 잡으면 두 곳에서
+  // 범위를 정의하게 된다.
+  it("0은 '비어 있음'이 아니다 — 범위 유효성은 백엔드 몫", () => {
+    expect(
+      backtestExitRuleReason("trade", { mode: "백테스트", hold_days: 0 }),
+    ).toBeNull();
+  });
+
+  it("실테스트·실운영은 여기서 막지 않는다 (각자의 규칙이 따로 있다)", () => {
+    expect(backtestExitRuleReason("trade", { mode: "실테스트" })).toBeNull();
+    expect(backtestExitRuleReason("trade", { mode: "실운영" })).toBeNull();
+  });
+
+  it("trade가 아닌 노드는 무관하다", () => {
+    expect(backtestExitRuleReason("some_filter", {})).toBeNull();
+  });
+});
+
+describe("validatePipelineForRun — 백테스트 청산 경로 배선", () => {
+  it("청산 규칙 없는 백테스트 Trade를 실행 전에 잡는다", () => {
+    const nodes = [
+      makeNode("src", "source"),
+      makeTradeNode("trade-1", { mode: "백테스트", max_positions: 3 }),
+    ];
+    const issues = validatePipelineForRun(
+      nodes,
+      [makeEdge("src", "trade-1")],
+      TRADE_LIB,
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].nodeId).toBe("trade-1");
+    expect(issues[0].reason).toContain("청산 규칙");
+  });
+
+  it("hold_days만 배선해도 실행 게이트를 통과한다", () => {
+    const nodes = [
+      makeNode("src", "source"),
+      makeTradeNode("trade-1", { mode: "백테스트", hold_days: 5 }),
+    ];
+    expect(
+      validatePipelineForRun(nodes, [makeEdge("src", "trade-1")], TRADE_LIB),
+    ).toEqual([]);
   });
 });

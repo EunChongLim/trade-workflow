@@ -125,9 +125,20 @@ describe("validatePipelineForRun — 실테스트 청산 경로", () => {
     expect(validatePipelineForRun(nodes, edges, LIBRARY)).toEqual([]);
   });
 
-  it("백테스트 노드는 청산 없이도 통과한다 — 분석 평면 과잉 차단 금지", () => {
-    const { nodes, edges } = canvas({ mode: "백테스트" });
+  // 개정(감사 F-11): 예전엔 "백테스트는 청산 없이도 통과"였다. 백엔드
+  // `TradeParams`는 백테스트에도 청산 규칙을 요구하는데 프론트만 통과시켜,
+  // 사용자가 실행 후 422 원문을 보던 자리다. 지금 지키는 것은 원래 의도대로
+  // **실테스트 규칙이 백테스트로 번지지 않는 것** — 두 집합은 다르다.
+  it("실테스트 규칙이 백테스트로 번지지 않는다 — hold_days만으로 통과", () => {
+    const { nodes, edges } = canvas({ mode: "백테스트", hold_days: 5 });
     expect(validatePipelineForRun(nodes, edges, LIBRARY)).toEqual([]);
+  });
+
+  it("백테스트의 사유는 백테스트 규칙으로 말한다 (account_stop_pct는 안 센다)", () => {
+    const { nodes, edges } = canvas({ mode: "백테스트", account_stop_pct: 0.1 });
+    const issues = validatePipelineForRun(nodes, edges, LIBRARY);
+    expect(issues.map((i) => i.nodeId)).toEqual(["tr"]);
+    expect(issues[0].reason).toContain("백테스트는 청산 규칙");
   });
 });
 

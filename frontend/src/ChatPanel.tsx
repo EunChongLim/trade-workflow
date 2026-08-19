@@ -572,14 +572,23 @@ export function ChatPanel({
           handleSend(inputText);
         }}
       >
-        <input
+        {/* textarea인 이유 (감사 F-6): 단축키 목록이 `Shift+Enter 줄바꿈`을
+            안내하는데 입력이 <input>이면 **줄바꿈 자체가 불가능**해 안내가
+            거짓말이었다. 안내를 지우는 대신 입력을 고친 것은, AI에게 여러 줄로
+            묻는 것(로그 붙여넣기·조건 나열)이 실제 수요이기 때문이다.
+            Enter=전송 / Shift+Enter=줄바꿈은 아래 onKeyDown이 그대로 유지한다
+            (textarea 기본 동작이 줄바꿈이라 Shift+Enter는 손댈 것이 없다). */}
+        <textarea
           className={styles.input}
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
+          // 줄 수만큼 자란다(최대 6줄) — DOM 측정 없이 값에서 파생해 결정적.
+          rows={Math.min(6, Math.max(2, inputText.split("\n").length))}
+          aria-label="메시지 입력"
           placeholder={
             authBlocked
               ? "Claude 연결이 필요합니다 — [연결 복구]를 누르세요"
-              : "메시지를 입력하세요…"
+              : "메시지를 입력하세요… (Enter 전송 · Shift+Enter 줄바꿈)"
           }
           disabled={busy || authBlocked}
           onKeyDown={(e) => {

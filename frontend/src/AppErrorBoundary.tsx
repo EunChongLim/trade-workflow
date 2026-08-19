@@ -33,10 +33,20 @@ interface State {
   stack: string | null;
   /** [캔버스 초기화] 확인 단계 노출 여부 — 되돌릴 수 없는 동작이라 2단. */
   confirmingReset: boolean;
+  /** [에러 상세 복사]의 결과 — 눌렀는데 아무 일도 안 일어나는 것처럼 보이지
+   *  않게 (감사 F-10). 클립보드는 브라우저·컨텍스트에 따라 그냥 없거나
+   *  거부하는데, 그때 침묵하면 사용자는 복사된 줄 알고 붙여넣기를 시도한다.
+   *  SettingsModal의 [복사]가 이미 문구를 띄우는 것과 동작을 맞춘다. */
+  copyState: "ok" | "fail" | null;
 }
 
 export class AppErrorBoundary extends Component<Props, State> {
-  state: State = { error: null, stack: null, confirmingReset: false };
+  state: State = {
+    error: null,
+    stack: null,
+    confirmingReset: false,
+    copyState: null,
+  };
 
   static getDerivedStateFromError(error: Error): Partial<State> {
     return { error };
@@ -62,7 +72,17 @@ export class AppErrorBoundary extends Component<Props, State> {
   }
 
   private copy = () => {
-    void navigator.clipboard?.writeText(this.details());
+    const write = navigator.clipboard?.writeText(this.details());
+    // 클립보드 API 자체가 없는 환경(비보안 컨텍스트·구형)에서는 undefined다 —
+    // 그 경우도 "실패"로 말해 준다. 침묵이 가장 나쁜 결과다.
+    if (!write) {
+      this.setState({ copyState: "fail" });
+      return;
+    }
+    write.then(
+      () => this.setState({ copyState: "ok" }),
+      () => this.setState({ copyState: "fail" }),
+    );
   };
 
   /** 확인까지 받은 뒤에만 — 드래프트를 비우고 빈 캔버스로 재기동한다. */
@@ -72,7 +92,7 @@ export class AppErrorBoundary extends Component<Props, State> {
   };
 
   render() {
-    const { error, stack, confirmingReset } = this.state;
+    const { error, stack, confirmingReset, copyState } = this.state;
     if (!error) return this.props.children;
 
     return (
@@ -107,6 +127,19 @@ export class AppErrorBoundary extends Component<Props, State> {
               에러 상세 복사
             </button>
           </div>
+
+          {copyState !== null && (
+            <p
+              className={
+                copyState === "ok" ? styles.copyOk : styles.copyFail
+              }
+              role="status"
+            >
+              {copyState === "ok"
+                ? "에러 내용을 복사했어요 — 이슈나 대화에 붙여넣으세요"
+                : "복사에 실패했어요 — 아래 [에러 상세]를 펼쳐 직접 선택해 복사하세요"}
+            </p>
+          )}
 
           {confirmingReset && (
             <div className={styles.confirm} role="alertdialog" aria-label="캔버스 초기화 확인">

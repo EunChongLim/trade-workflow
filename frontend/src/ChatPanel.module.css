@@ -276,6 +276,8 @@
 /* 입력폼 */
 .inputRow {
   display: flex;
+  /* 여러 줄 입력(textarea)이 위로 자라도 [전송]은 바닥에 붙어 있게. */
+  align-items: flex-end;
   gap: 6px;
   padding: 8px 10px;
   flex-shrink: 0;
@@ -290,9 +292,15 @@
   border-radius: 7px;
   font-size: 13px;
   font-family: inherit;
+  line-height: 1.45;
   background: var(--bg-surface);
   color: var(--text);
   outline: none;
+  /* 여러 줄 입력 — rows로 자라고, 사용자가 더 늘리고 싶으면 세로만 끈다. */
+  resize: vertical;
+  min-height: 2.6em;
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
 .input:focus {

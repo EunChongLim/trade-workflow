@@ -110,7 +110,7 @@ describe("ChatPanel — Claude 연결 게이트 (D)", () => {
     expect(
       screen.queryByRole("status", { name: "Claude 연결 안내" }),
     ).toBeNull();
-    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+    expect(screen.getByPlaceholderText(/메시지를 입력하세요/)).toHaveProperty(
       "disabled",
       false,
     );
@@ -120,7 +120,7 @@ describe("ChatPanel — Claude 연결 게이트 (D)", () => {
     getClaudeAuthStatus.mockRejectedValue(new Error("네트워크"));
     renderPanel();
     await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
-    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+    expect(screen.getByPlaceholderText(/메시지를 입력하세요/)).toHaveProperty(
       "disabled",
       false,
     );
@@ -299,7 +299,7 @@ describe("ChatPanel — 만료 토큰 입력 차단 (감사 우려 2)", () => {
     getClaudeAuthStatus.mockResolvedValue(LOGGED_IN);
     renderPanel();
     await waitFor(() => expect(getClaudeAuthStatus).toHaveBeenCalled());
-    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+    expect(screen.getByPlaceholderText(/메시지를 입력하세요/)).toHaveProperty(
       "disabled",
       false,
     );
@@ -340,7 +340,7 @@ describe("ChatPanel — 만료 토큰 입력 차단 (감사 우려 2)", () => {
         screen.queryByRole("status", { name: "Claude 연결 안내" }),
       ).toBeNull(),
     );
-    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+    expect(screen.getByPlaceholderText(/메시지를 입력하세요/)).toHaveProperty(
       "disabled",
       false,
     );
@@ -355,7 +355,7 @@ describe("ChatPanel — 만료 토큰 입력 차단 (감사 우려 2)", () => {
     captured.onEvent?.({ type: "done" });
 
     await waitFor(() => expect(screen.getByText(/응답 시간 초과/)).toBeTruthy());
-    expect(screen.getByPlaceholderText("메시지를 입력하세요…")).toHaveProperty(
+    expect(screen.getByPlaceholderText(/메시지를 입력하세요/)).toHaveProperty(
       "disabled",
       false,
     );
