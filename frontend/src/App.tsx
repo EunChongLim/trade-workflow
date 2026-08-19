@@ -49,6 +49,7 @@ import {
 import { cloneSubgraph, type Subgraph } from "./canvas-utils";
 import type { CanvasNodeData } from "./CanvasNode";
 import { ChatPanel } from "./ChatPanel";
+import { CockpitView } from "./CockpitView";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
@@ -117,6 +118,9 @@ function runResultKey(): string {
 
 /** 복제·붙여넣기 오프셋 — 원본 위에 정확히 겹쳐 안 보이는 일을 막는다. */
 const DUPLICATE_OFFSET = { x: 40, y: 40 };
+
+/** 첫 화면은 조종석(오늘의 상황판), 작업장(캔버스)은 옆 탭이다 (PRD S2). */
+type MainTab = "cockpit" | "canvas";
 
 function loadStoredRunResult(): PipelineResult | null {
   try {
@@ -215,6 +219,17 @@ export default function App() {
   // 최종 방어선은 백엔드다 — 여기서 하는 일은 못 쓸 것을 내밀지 않는 것뿐.
   const { user } = useAuth();
   const owner = isOwner(user);
+  // 첫 화면 = **오늘의 상황판** (PRD S2, 사용자 결정 2026-08-19). 캔버스는
+  // 별도 탭이다. 멤버에게는 상황판이 없으므로(거래 평면 · 백엔드 403) 탭 자체가
+  // 없고 캔버스가 곧 첫 화면 — 자동매매·사용자관리 버튼과 같은 규칙이다.
+  // **저장하지 않는다**: "앱을 열면 상황판"이 결정이므로 매번 여기서 시작한다.
+  const [tab, setTab] = useState<MainTab>(() => (owner ? "cockpit" : "canvas"));
+  const canvasTab = tab === "canvas";
+  // 캔버스는 한 번 보여 준 뒤로는 **숨기기만** 한다 — 언마운트하면 뷰포트
+  // (확대·이동)와 React Flow 내부 상태가 탭을 옮길 때마다 초기화된다. 반대로
+  // 처음부터 숨긴 채 마운트하면 크기 0에서 fitView가 돌아 엉뚱한 뷰포트가
+  // 남으므로, **처음 캔버스 탭에 들어갈 때** 마운트한다.
+  const [canvasMounted, setCanvasMounted] = useState(canvasTab);
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   // 드래프트 복원은 노드·엣지를 **같은 읽기에서 한 번에** 시드한다.
@@ -1510,9 +1525,19 @@ export default function App() {
   // wsKey와 달리 드래프트를 undefined로 표현 (ChatPanel은 "캔버스 없음" 의미).
   const currentWorkspaceStr = currentWorkspace ? wsKey : undefined;
 
+  /** 탭 전환 — 캔버스는 처음 들어갈 때 마운트하고, 그 뒤로는 숨기기만 한다. */
+  const selectTab = (next: MainTab) => {
+    setTab(next);
+    if (next === "canvas") setCanvasMounted(true);
+  };
+  /** 캔버스 영역(라이브러리·캔버스·사이드바·AI 패널)에 붙는 숨김 클래스. */
+  const hideCanvas = canvasTab ? "" : ` ${styles.hiddenArea}`;
+
   return (
     <div
-      className={`${styles.layout}${chatOpen ? ` ${styles.layoutWithChat}` : ""}`}
+      className={`${styles.layout}${
+        chatOpen && canvasTab ? ` ${styles.layoutWithChat}` : ""
+      }`}
       style={layoutStyle}
     >
       <SettingsModal
@@ -1572,6 +1597,31 @@ export default function App() {
       </ResultErrorBoundary>
       <header className={styles.header}>
         <h1 className={styles.title}>swing-trader</h1>
+        {/* 조종석 ↔ 작업장. 멤버에게는 상황판이 없어 탭도 없다 — 잿빛 탭을
+            남기면 "언젠가 열릴 것"을 암시하는데, 거래 평면은 소유자의 계좌라
+            그런 날이 오지 않는다 (자동매매 버튼과 같은 판단). */}
+        {owner && (
+          <nav className={styles.tabs} aria-label="화면 전환">
+            <button
+              type="button"
+              className={`${styles.tab}${!canvasTab ? ` ${styles.tabActive}` : ""}`}
+              onClick={() => selectTab("cockpit")}
+              aria-current={!canvasTab ? "page" : undefined}
+              title="오늘의 상황판 — 계좌·보유·주문·자동매매·시황·알림"
+            >
+              오늘
+            </button>
+            <button
+              type="button"
+              className={`${styles.tab}${canvasTab ? ` ${styles.tabActive}` : ""}`}
+              onClick={() => selectTab("canvas")}
+              aria-current={canvasTab ? "page" : undefined}
+              title="캔버스 — 노드 라이브러리 · 파라미터 · 결과 · AI 조수"
+            >
+              캔버스
+            </button>
+          </nav>
+        )}
         {running && (
           <div className={styles.headerProgress}>
             {hasMeta ? (
@@ -1623,35 +1673,42 @@ export default function App() {
         <div className={styles.headerActions}>
           {/* 현재 사용자 + 로그아웃 (이슈 13 E항) */}
           <UserMenu />
-          <WorkspaceMenu
-            currentWorkspace={currentWorkspace}
-            onLoad={handleLoadWorkspace}
-            onSave={handleSaveDraft}
-            onDelete={handleDeleteWorkspace}
-            refreshKey={workspaceRefreshKey}
-          />
-          {aiModifiedBadge && (
-            <span className={styles.aiBadge}>
-              AI가 수정함
+          {/* 캔버스에 매인 조작들 — 상황판 탭에서는 **대상이 화면에 없다**.
+              남겨 두면 보이지 않는 캔버스를 저장하거나 되돌리게 된다.
+              탭 하나로 전부 되돌아오므로 기능이 사라지는 것은 아니다. */}
+          {canvasTab && (
+            <>
+              <WorkspaceMenu
+                currentWorkspace={currentWorkspace}
+                onLoad={handleLoadWorkspace}
+                onSave={handleSaveDraft}
+                onDelete={handleDeleteWorkspace}
+                refreshKey={workspaceRefreshKey}
+              />
+              {aiModifiedBadge && (
+                <span className={styles.aiBadge}>
+                  AI가 수정함
+                  <button
+                    type="button"
+                    className={styles.aiBadgeRefresh}
+                    onClick={handleAiBadgeRefresh}
+                    title="AI 수정사항을 캔버스에 반영"
+                  >
+                    새로고침
+                  </button>
+                </span>
+              )}
               <button
                 type="button"
-                className={styles.aiBadgeRefresh}
-                onClick={handleAiBadgeRefresh}
-                title="AI 수정사항을 캔버스에 반영"
+                className={`${styles.settingsButton}${chatOpen ? ` ${styles.settingsButtonActive}` : ""}`}
+                onClick={() => setChatOpen((v) => !v)}
+                title="AI 조수 패널 열기/닫기"
+                aria-label="AI 조수"
               >
-                새로고침
+                🤖 AI
               </button>
-            </span>
+            </>
           )}
-          <button
-            type="button"
-            className={`${styles.settingsButton}${chatOpen ? ` ${styles.settingsButtonActive}` : ""}`}
-            onClick={() => setChatOpen((v) => !v)}
-            title="AI 조수 패널 열기/닫기"
-            aria-label="AI 조수"
-          >
-            🤖 AI
-          </button>
           {/* 자동매매 진입점 — 라벨 + 상태 배지 (감사 마찰 #6 · #19).
               이모지 하나로는 무엇인지도, 돌고 있는지도 읽을 수 없었다. */}
           {owner && (
@@ -1722,37 +1779,45 @@ export default function App() {
           >
             ⚙
           </button>
-          <button
-            type="button"
-            className={styles.settingsButton}
-            onClick={onAutoArrange}
-            disabled={isReadOnly || nodes.length === 0}
-            title="노드 자동 정렬 (grid 재배치)"
-            aria-label="노드 정렬"
+          {canvasTab && (
+            <>
+              <button
+                type="button"
+                className={styles.settingsButton}
+                onClick={onAutoArrange}
+                disabled={isReadOnly || nodes.length === 0}
+                title="노드 자동 정렬 (grid 재배치)"
+                aria-label="노드 정렬"
+              >
+                ⇥
+              </button>
+              <button
+                type="button"
+                className={styles.settingsButton}
+                onClick={onUndo}
+                disabled={!canvasEditable || !historyFlags.undo}
+                title={historyFlags.undo ? "되돌리기 (Ctrl+Z)" : "되돌릴 편집 없음"}
+                aria-label="되돌리기"
+              >
+                ↶
+              </button>
+              <button
+                type="button"
+                className={styles.settingsButton}
+                onClick={onRedo}
+                disabled={!canvasEditable || !historyFlags.redo}
+                title={
+                  historyFlags.redo ? "다시 실행 (Ctrl+Shift+Z)" : "다시 실행할 편집 없음"
+                }
+                aria-label="다시 실행"
+              >
+                ↷
+              </button>
+            </>
+          )}
+          <label
+            className={`${styles.refTime}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
           >
-            ⇥
-          </button>
-          <button
-            type="button"
-            className={styles.settingsButton}
-            onClick={onUndo}
-            disabled={!canvasEditable || !historyFlags.undo}
-            title={historyFlags.undo ? "되돌리기 (Ctrl+Z)" : "되돌릴 편집 없음"}
-            aria-label="되돌리기"
-          >
-            ↶
-          </button>
-          <button
-            type="button"
-            className={styles.settingsButton}
-            onClick={onRedo}
-            disabled={!canvasEditable || !historyFlags.redo}
-            title={historyFlags.redo ? "다시 실행 (Ctrl+Shift+Z)" : "다시 실행할 편집 없음"}
-            aria-label="다시 실행"
-          >
-            ↷
-          </button>
-          <label className={styles.refTime}>
             <span className={styles.refTimeLabel}>기준일</span>
             <input
               type="date"
@@ -1772,6 +1837,8 @@ export default function App() {
               </button>
             )}
           </label>
+          {/* 실행 중이면 **어느 탭에서도** 중지할 수 있다 — 돌고 있는 것을
+              멈추는 수단이 탭 뒤에 숨으면 안 된다. 시작은 캔버스에서만. */}
           {running ? (
             <button
               className={`${styles.runButton} ${styles.cancelButton}`}
@@ -1779,7 +1846,7 @@ export default function App() {
             >
               중지
             </button>
-          ) : (
+          ) : canvasTab ? (
             // 실주문 실행은 버튼부터 다르다 (감사 마찰 #3) — 같은 파란 버튼이
             // 시뮬과 실주문 양쪽을 눌러 왔다.
             <button
@@ -1796,14 +1863,25 @@ export default function App() {
             >
               {runButtonLabel(orderPlacingRun)}
             </button>
-          )}
+          ) : null}
         </div>
       </header>
 
+      {/* 오늘의 상황판 — 헤더 아래 전 폭. 캔버스 트랙(라이브러리·사이드바)이
+          숨어 있어도 열 자체는 남으므로 **모든 열을 가로질러** 배치한다. */}
+      {!canvasTab && (
+        <div className={styles.cockpitArea}>
+          <CockpitView />
+        </div>
+      )}
+
+      {/* 캔버스 평면 — 처음 캔버스 탭에 들어갈 때 마운트하고, 그 뒤로는 탭이
+          바뀌어도 **숨기기만** 한다(뷰포트·패널 상태 보존). */}
+      {canvasMounted && (
       <aside
         className={`${styles.library}${
           panelLayout.libraryCollapsed ? ` ${styles.collapsedPanel}` : ""
-        }`}
+        }${hideCanvas}`}
       >
         {panelLayout.libraryCollapsed ? (
           <button
@@ -1833,7 +1911,8 @@ export default function App() {
           </>
         )}
       </aside>
-      {!panelLayout.libraryCollapsed && (
+      )}
+      {canvasMounted && canvasTab && !panelLayout.libraryCollapsed && (
         <div
           className={`${styles.resizer} ${styles.resizerLibrary}`}
           style={{ left: panelLayout.libraryWidth }}
@@ -1848,7 +1927,7 @@ export default function App() {
           aria-valuemax={PANEL_MAX_WIDTH}
         />
       )}
-      {!panelLayout.sidebarCollapsed && (
+      {canvasMounted && canvasTab && !panelLayout.sidebarCollapsed && (
         <div
           className={`${styles.resizer} ${styles.resizerSidebar}`}
           style={{
@@ -1867,7 +1946,8 @@ export default function App() {
         />
       )}
 
-      <main className={styles.canvas}>
+      {canvasMounted && (
+      <main className={`${styles.canvas}${hideCanvas}`}>
         {isReadOnly && (
           <div className={styles.readOnlyBanner}>
             <span>
@@ -1911,6 +1991,7 @@ export default function App() {
           </ReactFlowProvider>
         )}
       </main>
+      )}
 
       {toast && (
         <WorkspaceToast
@@ -1929,10 +2010,11 @@ export default function App() {
         />
       )}
 
+      {canvasMounted && (
       <aside
         className={`${styles.sidebar}${
           panelLayout.sidebarCollapsed ? ` ${styles.collapsedPanel}` : ""
-        }`}
+        }${hideCanvas}`}
       >
         {panelLayout.sidebarCollapsed ? (
           <button
@@ -2034,9 +2116,10 @@ export default function App() {
           </>
         )}
       </aside>
+      )}
 
-      {chatOpen && (
-        <div className={styles.chatPanel}>
+      {canvasMounted && chatOpen && (
+        <div className={`${styles.chatPanel}${hideCanvas}`}>
           <ChatPanel
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}

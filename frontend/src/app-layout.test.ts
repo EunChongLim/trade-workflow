@@ -42,6 +42,14 @@ describe("좁은 화면 레이아웃", () => {
     expect(APP).toMatch(/--w-canvas-min:\s*\d+px/);
   });
 
+  it("헤더 줄바꿈 구간이 헤더 자연폭 위에 있다 (PRD S2 탭 추가 후)", () => {
+    // `오늘 / 캔버스` 탭이 들어오며 헤더 자연폭이 1287 → 1499로 늘었다.
+    // 줄바꿈 구간이 그 아래면 1280~1440에서 헤더가 자기 안에서 스크롤하고
+    // 오른쪽 끝의 [실행]이 화면 밖으로 밀린다(실측). 구간을 자연폭 위로.
+    const bp = APP.match(/@media \(max-width:\s*(\d+)px\)\s*\{\s*\.title/)?.[1];
+    expect(Number(bp)).toBeGreaterThanOrEqual(1500);
+  });
+
   it("셸이 가로로 넘칠 통로를 막아 둔다 (100vw · 헤더 min-content)", () => {
     expect(APP).not.toContain("100vw");
     // 헤더는 버튼 min-content가 그리드를 넓히지 못하게 스스로 끊는다.

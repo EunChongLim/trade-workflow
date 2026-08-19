@@ -147,6 +147,51 @@
   white-space: nowrap;
 }
 
+/* ── 첫 화면 탭 (PRD S2) ────────────────────────────────────────────────
+   조종석(오늘) ↔ 작업장(캔버스). 앱 이름은 1199px 이하에서 접히지만
+   **탭은 접지 않는다** — 화면을 바꾸는 유일한 수단이라 기능이 있는 요소다. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 14px;
+  /* 헤더는 space-between이라 그냥 두면 탭이 한가운데로 떠 버린다(실측).
+     앱 이름 바로 옆에 붙이고 남는 공간은 오른쪽 조작군에 넘긴다. */
+  margin-right: auto;
+  flex-shrink: 0;
+}
+
+.tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tabActive {
+  background: var(--accent-tint);
+  border-color: var(--accent-tint-border);
+  color: var(--accent-text);
+}
+
+/* 상황판은 헤더 아래 **전 폭**. 캔버스가 숨어도 그리드 열 정의는 남으므로
+   (라이브러리·사이드바 트랙) 이름 있는 영역 대신 전 열을 가로지른다. */
+.cockpitArea {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .headerProgress {
   flex: 1 1 auto;
   min-width: 0;
@@ -191,7 +236,7 @@
    두 단계로 양보한다(자연폭 실측: 앱 이름 포함 1287px, 이름을 접으면 1152px).
      ≤1365px : 좌우 여백 16→8 · 버튼 간격 8→4  (−60px)
                1280에서 필요폭 1287 → 1227이 되어 한 줄에 그대로 들어온다.
-     ≤1199px : 앱 이름을 접고(헤더에서 유일하게 기능이 없는 요소) **줄바꿈을
+     ≤1519px : 앱 이름을 접고(헤더에서 유일하게 기능이 없는 요소) **줄바꿈을
                허용**한다. 1024는 1152가 필요해 한 줄로는 답이 없는데, 폭을
                쥐어짜면 "💾 저장"이 뭉개지고 "실행"이 두 글자로 접혀 잘린다
                (둘 다 실측). 잘린 버튼보다 두 줄짜리 헤더가 낫다.
@@ -199,7 +244,18 @@
                375px에서도 컨트롤이 전부 살아 있고 캔버스만 그만큼 짧아진다.
    ⚠️ 이 블록들은 ``.headerActions`` 정의 **뒤에** 있어야 한다. 미디어쿼리는
    특정도를 올려 주지 않아서, 앞에 두면 나중에 오는 ``gap: 8px``에 진다
-   (실제로 그렇게 새서 gap이 8px로 남는 것을 실측했다). */
+   (실제로 그렇게 새서 gap이 8px로 남는 것을 실측했다).
+
+   ⚠️ 둘째 단계가 1199 → **1519**로 올라간 이유 (PRD S2 탭 추가):
+   `오늘 / 캔버스` 탭이 헤더에 들어오면서 자연폭이 1287 → **1499**가 됐다.
+   1199를 그대로 두면 1280~1440에서 헤더가 자기 안에서 가로 스크롤하고
+   **오른쪽 끝의 [실행]이 화면 밖으로 밀린다**(1440·1366·1280에서 실측:
+   header.scrollWidth 1499 > clientWidth). 스크롤로 닿을 수는 있어도 보이지
+   않는 실행 버튼은 "숨기지 않는다"는 이 블록의 약속을 깨는 것이라, **접는
+   구간을 자연폭 위로 올린다**.
+   변경 후 실측(캔버스 탭, 소유자): 1920·1600·1520 = 한 줄 48px,
+   1440 = 두 줄 76px, 1366~900 = 109~113px, 375 = 208px. 어느 폭에서도
+   헤더 내부 가로 스크롤 0 · 문서 가로 스크롤 0 · [실행] 보임. */
 @media (max-width: 1365px) {
   .header {
     padding: 0 8px;
@@ -210,7 +266,7 @@
   }
 }
 
-@media (max-width: 1199px) {
+@media (max-width: 1519px) {
   .title {
     display: none;
   }
@@ -697,4 +753,14 @@
 
 .historyFallbackButton:hover {
   background: var(--bg-hover);
+}
+
+/* 캔버스 평면을 **언마운트하지 않고** 숨긴다 — 뷰포트(확대·이동)와 패널
+   상태를 탭 전환마다 잃지 않기 위해서다. ``display: none``이라 그리드
+   아이템으로도 사라지므로, 상황판이 열 전체를 가로지를 수 있다.
+   ⚠️ **파일 맨 끝이어야 한다**: 숨길 대상(.library/.canvas/.sidebar/
+   .chatPanel/.refTime)이 전부 같은 특정도의 단일 클래스라, 위에 두면
+   나중에 오는 ``display: flex``에 조용히 진다(라이브에서 실측). */
+.hiddenArea {
+  display: none;
 }
