@@ -191,8 +191,14 @@ textarea.input {
   min-height: 80px;
 }
 
+/* select만 배경을 명시하는 이유: UA 기본 select는 표면색이 아니라 옅은 회색
+   버튼면이라 옆의 input/textarea와 톤이 어긋난다. 그래서 표면 토큰으로 맞춘다.
+   ⚠️ 여기 있던 ``var(--accent-fg)``는 *강조색 위 글자색*(라이트·다크 모두 흰색)
+   이라 다크에서 흰 배경 + 흰 글자가 됐다 (감사 F-1). 글자색도 같이 못 박아
+   color-scheme 기본값에 기대지 않는다. 회귀 고정은 token-roles.test.ts. */
 select.input {
-  background-color: var(--accent-fg);
+  background-color: var(--bg-surface);
+  color: var(--text);
   cursor: pointer;
 }
 

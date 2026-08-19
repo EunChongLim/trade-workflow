@@ -5,40 +5,64 @@
   --w-sidebar: 360px;
   --w-chat: 320px;
   --h-header: 48px;
+  /* 캔버스가 지켜야 할 최소폭 (감사 F-14). 좁은 화면에서 줄어드는 쪽은
+     **패널이지 캔버스가 아니다** — 캔버스가 0이 되면 앱이 아니게 된다.
+     ``min(…, 100%)``으로 뷰포트가 이 값보다 좁아도 가로 스크롤은 안 난다. */
+  --w-canvas-min: 360px;
 
   position: relative;
   display: grid;
-  grid-template-columns: var(--w-library) 1fr var(--w-sidebar);
+  /* 열 폭 규칙 (F-14)
+     ────────────────
+     이전: ``var(--w-library) 1fr var(--w-sidebar)`` — 패널은 고정, 캔버스만
+     ``1fr``이라 좁아지면 **캔버스가 전부 흡수**했다(1024에서 104px, 900 이하 0).
+     지금: 패널 트랙을 ``minmax(0, 폭)``으로 **줄어들 수 있게** 만들고 캔버스에
+     하한을 준다. 넓은 화면에서는 패널이 최대치(=폭)까지 자라므로 기존 화면과
+     동일하고, 좁아지면 패널이 먼저 양보한다.
+     폭 변수는 App이 인라인 style로 덮어쓴다(접힘·드래그) — 미디어쿼리로 변수를
+     재정의하면 인라인이 이겨서 무력하다. 그래서 **변수는 그대로 두고 트랙
+     규칙만** 바꾼다. */
+  grid-template-columns:
+    minmax(0, var(--w-library))
+    minmax(min(var(--w-canvas-min), 100%), 1fr)
+    minmax(0, var(--w-sidebar));
   grid-template-rows: var(--h-header) 1fr;
   grid-template-areas:
     "header header header"
     "library canvas sidebar";
   height: 100vh;
-  width: 100vw;
+  /* 100vw는 세로 스크롤바 폭까지 포함해 그 자체로 가로 스크롤을 만든다. */
+  width: 100%;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   background: var(--bg-app);
   color: var(--text);
 }
 
 .layoutWithChat {
-  grid-template-columns: var(--w-library) 1fr var(--w-sidebar) var(--w-chat);
+  grid-template-columns:
+    minmax(0, var(--w-library))
+    minmax(min(var(--w-canvas-min), 100%), 1fr)
+    minmax(0, var(--w-sidebar))
+    minmax(0, var(--w-chat));
   grid-template-areas:
     "header header header header"
     "library canvas sidebar chatpanel";
 }
 
-/* 패널 경계 드래그 리사이즈 — 스크롤 컨테이너 안이 아니라 레이아웃 기준으로
-   띄운다(패널 내부 스크롤과 함께 움직이지 않게). */
+/* 패널 경계 드래그 리사이즈 — **그리드 트랙 경계에 직접** 붙인다.
+   예전에는 absolute + 인라인 ``left/right``(=저장된 패널 폭)로 띄웠는데,
+   패널이 줄어들 수 있게 된 뒤로는(F-14) 저장 폭 ≠ 실제 트랙 폭이라 손잡이가
+   경계에서 떨어진다. 자기 영역의 끝에 붙는 그리드 아이템으로 두면 실제 렌더된
+   경계를 항상 따라간다. ``position: static``이라 App이 넘기는 인라인
+   ``left/right``는 자연히 무시된다(위치 지정 요소에만 적용되는 속성). */
 .resizer {
-  position: absolute;
-  top: var(--h-header);
-  bottom: 0;
   width: 7px;
   z-index: 5;
   cursor: col-resize;
   background: transparent;
   border: none;
   padding: 0;
+  align-self: stretch;
 }
 
 .resizer:hover,
@@ -48,11 +72,15 @@
 }
 
 .resizerLibrary {
-  margin-left: -3px;
+  grid-area: library;
+  justify-self: end;
+  margin-right: -3px;
 }
 
 .resizerSidebar {
-  margin-right: -3px;
+  grid-area: sidebar;
+  justify-self: start;
+  margin-left: -3px;
 }
 
 /* 패널 헤더 — 제목 + 접기 버튼 */
@@ -87,6 +115,13 @@
   color: var(--text);
 }
 
+/* 헤더는 버튼이 많아 min-content가 1100px을 넘는다. 그리드 아이템의 기본
+   ``min-width: auto``를 그대로 두면 그 min-content가 **그리드 전체를 넓혀**
+   문서에 가로 스크롤을 만든다(F-14: 1024에서 86px). min-width를 끊어 문서
+   레이아웃을 뷰포트 안에 가둔다.
+   넘치는 분의 처리는 폭에 따라 다르다: 1200px 이상에서는 헤더가 자기 안에서
+   가로로 스크롤하고(예: 워크스페이스 이름이 아주 길 때), 그 아래에서는 아래
+   미디어쿼리가 **줄바꿈**으로 받는다. 어느 쪽이든 버튼을 숨기지는 않는다. */
 .header {
   grid-area: header;
   display: flex;
@@ -95,16 +130,26 @@
   padding: 0 16px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.header::-webkit-scrollbar {
+  display: none;
 }
 
 .title {
   font-size: 16px;
   font-weight: 600;
   margin: 0;
+  white-space: nowrap;
 }
 
 .headerProgress {
   flex: 1 1 auto;
+  min-width: 0;
   max-width: 420px;
   margin: 0 16px;
   display: flex;
@@ -118,6 +163,76 @@
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+/* 헤더 항목은 **줄어들지 않는다**. flex 기본값(shrink: 1)에 맡기면 좁은 화면에서
+   버튼 글자가 두 줄로 접히고 48px 행에 잘린다("실행"이 "실/행"으로 잘리는 것을
+   1024에서 실측). 아이콘·짧은 라벨은 한 글자만 잘려도 뜻이 사라진다. */
+.headerActions > * {
+  flex-shrink: 0;
+}
+
+/* 예외 하나 — 워크스페이스 메뉴. 폭이 **이름 길이에 따라 제멋대로**라 긴 이름
+   하나로 헤더 전체가 넘칠 수 있다. 여기만 양보시킨다: 잘리는 건 select 안의
+   이름이고(네이티브 동작), 그 옆 저장·삭제 버튼은 자연폭을 지킨다 —
+   버튼까지 같이 줄면 "💾 저장"이 아이콘만 남고 뭉개지는 것을 1024에서 실측했다.
+   App.tsx가 넘기는 클래스를 여기서 붙일 수 없어 **내용으로** 고른다(위치 기반
+   nth-child는 헤더에 버튼 하나만 늘어도 엉뚱한 항목을 줄인다). */
+.headerActions > *:has(select) {
+  flex-shrink: 1;
+  min-width: 200px;
+}
+
+.headerActions > *:has(select) > button {
+  flex-shrink: 0;
+}
+
+/* 좁은 화면의 헤더 — **컨트롤을 하나도 숨기거나 뭉개지 않는다**.
+   두 단계로 양보한다(자연폭 실측: 앱 이름 포함 1287px, 이름을 접으면 1152px).
+     ≤1365px : 좌우 여백 16→8 · 버튼 간격 8→4  (−60px)
+               1280에서 필요폭 1287 → 1227이 되어 한 줄에 그대로 들어온다.
+     ≤1199px : 앱 이름을 접고(헤더에서 유일하게 기능이 없는 요소) **줄바꿈을
+               허용**한다. 1024는 1152가 필요해 한 줄로는 답이 없는데, 폭을
+               쥐어짜면 "💾 저장"이 뭉개지고 "실행"이 두 글자로 접혀 잘린다
+               (둘 다 실측). 잘린 버튼보다 두 줄짜리 헤더가 낫다.
+               헤더 행 높이도 ``auto``로 풀어 어느 폭에서도 잘리지 않게 한다 —
+               375px에서도 컨트롤이 전부 살아 있고 캔버스만 그만큼 짧아진다.
+   ⚠️ 이 블록들은 ``.headerActions`` 정의 **뒤에** 있어야 한다. 미디어쿼리는
+   특정도를 올려 주지 않아서, 앞에 두면 나중에 오는 ``gap: 8px``에 진다
+   (실제로 그렇게 새서 gap이 8px로 남는 것을 실측했다). */
+@media (max-width: 1365px) {
+  .header {
+    padding: 0 8px;
+  }
+
+  .headerActions {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 1199px) {
+  .title {
+    display: none;
+  }
+
+  .layout,
+  .layoutWithChat {
+    grid-template-rows: auto 1fr;
+  }
+
+  .header {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 4px;
+    padding: 6px 8px;
+    /* 줄바꿈으로 다 담으므로 헤더 안쪽 스크롤은 더 필요 없다. */
+    overflow-x: visible;
+  }
+
+  .headerActions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 
 .settingsButton {

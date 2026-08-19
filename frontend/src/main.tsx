@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 
 // 디자인 토큰이 가장 먼저 — 아래 컴포넌트 CSS가 전부 이 변수를 참조한다(이슈 05).
 import "./tokens.css";
+// 문서 기본값 리셋(body 여백) — 토큰 다음, 컴포넌트 CSS 앞 (감사 F-14).
+import "./global.css";
 import App from "./App";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import { AuthGate } from "./AuthGate";
