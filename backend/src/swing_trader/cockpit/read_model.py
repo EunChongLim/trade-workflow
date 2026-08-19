@@ -72,6 +72,16 @@ ORDER_STATE_LABEL = {
     "expired": "만료",
 }
 
+# 체결 확인(S1 #2)이 붙은 뒤의 상태. ``submitted``는 이제 종착이 아니라
+# **중간역**이다 — 접수(아직 안 물어봤다) / 접수·미체결(물어봤는데 안 붙었다) /
+# 일부 체결 / 체결. 이 넷을 한 칸에 뭉개면 "냈다"와 "붙었다"가 다시 같은 말이
+# 되고, 그것이 이 작업이 없애려던 거짓말이다.
+FILL_STATE_LABEL = {
+    "filled": "체결",
+    "partial": "일부 체결",
+    "unfilled": "접수(미체결)",
+}
+
 SIDE_LABEL = {"buy": "매수", "sell": "매도"}
 
 
@@ -155,15 +165,31 @@ def exit_levels_for(avg_price: float | None, params: dict[str, Any]) -> dict[str
     }
 
 
-def build_account_section(trade_client: Any, *, as_of: str) -> dict[str, Any]:
-    """예수금·평가금액. 조회 실패는 **숨기지 않고** error로 말한다.
+def build_account_section(
+    trade_client: Any,
+    *,
+    as_of: str,
+    baseline: tuple[date, float] | None = None,
+) -> dict[str, Any]:
+    """예수금·평가금액·전일 대비. 조회 실패는 **숨기지 않고** error로 말한다.
 
-    ``pnl_today``는 지금 채울 수 없다 — 로컬에 전일 기준 자산이 없고, KIS
-    잔고 응답에서 우리가 읽는 것은 예수금·총평가금액 둘뿐이다. 0으로 채우면
-    "오늘 변동 없음"이라는 **거짓 정보**가 되므로 null로 둔다(계약도 null을
-    허용한다: "전일 기준가 없으면").
+    ``pnl_today``는 예전에 **항상 null**이었다 — 전일 기준 자산이 로컬에도
+    KIS 응답에도 없었기 때문이다. 이제 조종석 저장소가 계좌를 볼 때마다 그날
+    총평가금액을 한 줄 남기고(``CockpitStore.record_equity``), 그 직전 기록이
+    ``baseline``으로 들어온다. 기준선이 아직 없으면 **여전히 null**이다: 0으로
+    채우면 "오늘 변동 없음"이라는 거짓말이 된다.
+
+    ``baseline_date``를 함께 싣는 이유 — 연휴 뒤엔 "전일"이 나흘 전일 수 있다.
+    무엇과 비교한 숫자인지 말하지 않으면 그 손익은 읽을 수 없는 값이다.
     """
-    empty = {"cash": None, "total_value": None, "pnl_today": None, "pnl_today_pct": None}
+    empty = {
+        "cash": None,
+        "total_value": None,
+        "pnl_today": None,
+        "pnl_today_pct": None,
+        "baseline_date": None,
+        "baseline_value": None,
+    }
     if trade_client is None:
         return _error(as_of, NO_TRADE_CLIENT_MESSAGE, **empty)
     try:
@@ -173,12 +199,19 @@ def build_account_section(trade_client: Any, *, as_of: str) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001 — 한 섹션 실패가 다른 섹션을 막지 않는다
         _logger.exception("조종석 계좌 조회 실패")
         return _error(as_of, f"계좌 조회 실패 — {_reason(e)}", **empty)
+    pnl = pnl_pct = base_day = base_value = None
+    if baseline is not None and baseline[1] > 0:
+        base_day, base_value = baseline[0].isoformat(), float(baseline[1])
+        pnl = round(equity - base_value, 2)
+        pnl_pct = round(equity / base_value - 1, 6)
     return _ok(
         as_of,
         cash=cash,
         total_value=equity,
-        pnl_today=None,
-        pnl_today_pct=None,
+        pnl_today=pnl,
+        pnl_today_pct=pnl_pct,
+        baseline_date=base_day,
+        baseline_value=base_value,
     )
 
 
@@ -326,6 +359,7 @@ def build_snapshot(
     trade_client: Any,
     data_source: Any,
     active_spec: dict[str, Any] | None,
+    equity_baseline: tuple[date, float] | None = None,
 ) -> dict[str, Any]:
     """KIS를 봐야 아는 세 섹션을 한 번에 찍는다 — **여기가 유일한 KIS 경로다.**
 
@@ -335,7 +369,9 @@ def build_snapshot(
     today = to_kst(now).date()
     return {
         "as_of": as_of,
-        "account": build_account_section(trade_client, as_of=as_of),
+        "account": build_account_section(
+            trade_client, as_of=as_of, baseline=equity_baseline
+        ),
         "positions": build_positions_section(
             trade_client, data_source, as_of=as_of, today=today, active_spec=active_spec
         ),
@@ -364,6 +400,15 @@ def _hhmm(raw: Any) -> str | None:
 def _order_item(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("submit_status", ""))
     reason = row.get("intent_reason")
+    state = ORDER_STATE_LABEL.get(status, status)
+    plan_price = float(row["plan_price"]) if row.get("plan_price") else None
+    # 체결 확인이 붙은 행만 상태·가격을 갈아 끼운다. ``fill_status``가 없으면
+    # 아직 물어보지 않은 것이라 종전대로 "접수" + 계획 기준가다.
+    fill_status = row.get("fill_status")
+    filled_qty = row.get("filled_qty")
+    fill_price = float(row["fill_price"]) if row.get("fill_price") else None
+    if status == "submitted" and isinstance(fill_status, str) and fill_status:
+        state = FILL_STATE_LABEL.get(fill_status, state)
     return {
         # 집행 시각이 있으면 그것, 없으면 의도가 태어난 시각. 둘 다 못 읽으면
         # null — 원장이 모르는 시각을 화면이 지어내지 않는다.
@@ -371,10 +416,14 @@ def _order_item(row: dict[str, Any]) -> dict[str, Any]:
         "side": SIDE_LABEL.get(str(row.get("side", "")), str(row.get("side", ""))),
         "ticker": str(row.get("ticker", "")),
         "qty": int(row.get("ordered_qty") or 0),
-        # 체결가가 아니라 **계획 기준가**다 — 로컬 원장은 체결가를 갖지 않는다
-        # (진실은 KIS 당일 체결 조회). 없으면 null.
-        "price": float(row["plan_price"]) if row.get("plan_price") else None,
-        "state": ORDER_STATE_LABEL.get(status, status),
+        # **체결가가 있으면 체결가**, 없으면 계획 기준가다. 무엇을 보고 있는지
+        # 화면이 말할 수 있도록 둘을 각각의 필드로도 싣는다 — ``price``만
+        # 남기면 "이 숫자가 실제로 낸 값인가"에 다시 답할 수 없다.
+        "price": fill_price if fill_price else plan_price,
+        "plan_price": plan_price,
+        "fill_price": fill_price,
+        "filled_qty": int(filled_qty) if filled_qty is not None else None,
+        "state": state,
         # "왜 샀는지"는 원장에 없다 — 청산 의도만 사유(stop_loss/take_profit/
         # account_block)를 싣고 진입 의도는 빈 문자열로 적힌다. 없는 것을
         # 지어내지 않고 null로 둔다.
@@ -536,6 +585,8 @@ def build_today(
                 total_value=None,
                 pnl_today=None,
                 pnl_today_pct=None,
+                baseline_date=None,
+                baseline_value=None,
             )
     payload["orders_today"] = build_orders_section(ledger, now=now, as_of=live_as_of)
     payload["autotrade"] = build_autotrade_section(

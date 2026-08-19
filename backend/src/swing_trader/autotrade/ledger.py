@@ -46,6 +46,12 @@ LEDGER_TABLES: tuple[str, ...] = ("paper_order_intent", "processed_trade_day")
 # 때문이다 — 다만 *선점*은 ``pending``만 대상으로 한다(재발주 금지).
 OPEN_INTENT_STATUSES: tuple[str, ...] = ("pending", "sending")
 
+# 체결 확인 결과 3종. ``unfilled``은 "확인했는데 한 주도 안 붙었다"이고,
+# 열이 NULL인 것은 "아직 확인하지 않았다"다 — 다른 사실이라 값을 나눈다.
+FILL_FILLED = "filled"
+FILL_PARTIAL = "partial"
+FILL_UNFILLED = "unfilled"
+
 # 기존 원장(발굴/발주 융합 시절)에 없던 열. ``ALTER TABLE ADD COLUMN``은
 # 기존 행에 NULL을 채우므로 하위호환이 성립한다 — 옛 행은 전부 종결 상태
 # (submitted/rejected)라 발주 잡의 ``pending`` 질의에 잡히지 않고, 그대로
@@ -65,6 +71,15 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("commission_pct", "REAL"),
     # 실제로 집행된 거래일 — 의도일(trade_date)과 다르다(D vs D+1).
     ("executed_date", "TEXT"),
+    # ── 체결 확인 (S1 알림 4종) ──────────────────────────────────────────
+    # 원장은 여기까지 오기 전에는 "주문을 접수시켰다"까지만 알았다. 실제로
+    # 몇 주가 얼마에 붙었는지는 KIS 당일 체결 조회(VTTC0081R)만이 안다.
+    # ``NULL``은 **아직 확인하지 않았다**이고 ``0``은 **확인했는데 안 붙었다**
+    # 이다 — 둘을 뭉개면 "미체결"과 "모름"이 같은 말이 된다.
+    ("filled_qty", "INTEGER"),
+    ("fill_price", "REAL"),
+    ("fill_status", "TEXT"),
+    ("fill_checked_at", "TEXT"),
     # 집행(종결) **시각** UTC ISO — 날짜만으로는 "오늘 몇 시에 나갔나"에 답할 수
     # 없다. ``recorded_at``은 의도가 태어난 시각(전날 15:40)이라 그것을 집행
     # 시각인 양 보여 주면 조종석의 "오늘 주문" 목록이 거짓말을 한다. 없는 값을
@@ -324,12 +339,78 @@ class PaperLedger:
             )
         return n
 
+    # ── 체결 확인 (S1) ──────────────────────────────────────────────────
+
+    def unconfirmed_fills(self, executed_date: date) -> list[dict[str, Any]]:
+        """그날 **접수한** 주문 중 아직 전량 체결을 확인하지 못한 것.
+
+        체결 확인의 작업 목록이자, 이 목록이 비어 있으면 **KIS를 아예 부르지
+        않는다**는 판정자다(호출 예산의 실체 — 주문이 없던 날은 0건).
+        ``fill_status``가 ``filled``인 행은 다시 묻지 않는다: 체결은 되돌아가지
+        않는 사실이라 한 번 확인하면 끝이다.
+        """
+        return self._select_intents(
+            "WHERE submit_status = 'submitted' AND executed_date = ? "
+            "AND (fill_status IS NULL OR fill_status != ?) ORDER BY rowid",
+            (executed_date.isoformat(), FILL_FILLED),
+        )
+
+    def executed_on(self, executed_date: date) -> list[dict[str, Any]]:
+        """그날 **집행된** 의도 전부(제출·거부·건너뜀·만료 포함).
+
+        마감 보고가 "오늘 무엇을 했나"에 답하는 출처다. ``orders_for_day``는
+        *의도일*로 뽑으므로 어제 판정→오늘 집행분이 빠진다.
+        """
+        return self._select_intents(
+            "WHERE executed_date = ? ORDER BY rowid", (executed_date.isoformat(),)
+        )
+
+    def record_fill(
+        self,
+        trade_date: date,
+        ticker: str,
+        *,
+        filled_qty: int,
+        fill_price: float,
+        fill_status: str,
+        checked_at: datetime | None = None,
+    ) -> None:
+        """확인한 체결을 원장에 적는다 — **접수와 체결을 다른 열에 둔다.**
+
+        ``ordered_qty``를 덮어쓰지 않는 것이 요점이다: "몇 주 주문했나"와
+        "몇 주 붙었나"가 한 칸에 뭉개지면 부분체결이 사라진다.
+        """
+        moment = (checked_at or datetime.now(timezone.utc)).isoformat()
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "UPDATE paper_order_intent SET filled_qty = ?, fill_price = ?, "
+                "fill_status = ?, fill_checked_at = ? "
+                "WHERE trade_date = ? AND ticker = ?",
+                (
+                    int(filled_qty),
+                    float(fill_price),
+                    fill_status,
+                    moment,
+                    trade_date.isoformat(),
+                    ticker,
+                ),
+            )
+        log = _logger.info if fill_status == FILL_FILLED else _logger.warning
+        log(
+            "체결 확인 - %s %s %s %d주 @ %s",
+            trade_date.isoformat(),
+            ticker,
+            fill_status,
+            int(filled_qty),
+            f"{fill_price:.0f}" if fill_price else "-",
+        )
+
     def _select_intents(self, where: str, args: tuple) -> list[dict[str, Any]]:
         cols = (
             "trade_date, ticker, side, ordered_qty, kis_order_no, "
             "submit_status, recorded_at, intent_reason, plan_price, "
             "size_multiplier, max_positions, commission_pct, executed_date, "
-            "executed_at"
+            "executed_at, filled_qty, fill_price, fill_status, fill_checked_at"
         )
         with sqlite3.connect(self._db_path) as conn:
             rows = conn.execute(

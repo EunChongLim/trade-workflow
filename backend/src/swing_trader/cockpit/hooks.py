@@ -51,23 +51,41 @@ def refresh_snapshot(
     trade_client: Any,
     data_source: Any,
     now: datetime,
-) -> bool:
-    """스냅샷을 지금 값으로 갈아 끼운다. 성공하면 True (실패해도 raise 없음)."""
-    try:
-        from ..autotrade.scheduler import AutotradeStore
-        from .read_model import build_snapshot
+) -> dict[str, Any] | None:
+    """스냅샷을 지금 값으로 갈아 끼운다 — **계좌를 보는 경로는 이 함수 하나뿐.**
 
+    무인 잡(발굴·발주·아침 브리핑·마감 보고)과 사용자의 [지금 조회]가 전부
+    여기를 지난다. 한 곳으로 모은 대가가 **전일 기준선의 일관성**이다:
+    계좌를 본 사람이 누구든 그날의 총평가금액이 한 번 기록되므로, 내일의
+    손익 계산에 구멍이 나지 않는다. 조회 경로가 둘이었다면 "무인 잡으로 본
+    날은 기준선이 있고 사용자가 본 날은 없다"가 된다.
+
+    실패해도 raise하지 않는다(None 반환).
+    """
+    try:
+        from ..autotrade.order_window import to_kst
+        from ..autotrade.scheduler import AutotradeStore
+        from .read_model import STATUS_OK, build_snapshot
+
+        store = CockpitStore(settings)
+        today = to_kst(now).date()
         snapshot = build_snapshot(
             now=now,
             trade_client=trade_client,
             data_source=data_source,
             active_spec=AutotradeStore(settings).get_active_spec(),
+            equity_baseline=store.equity_baseline(today),
         )
-        CockpitStore(settings).save_snapshot(snapshot)
-        return True
+        store.save_snapshot(snapshot)
+        account = snapshot.get("account") or {}
+        # **조회에 성공한 날만** 기준선을 남긴다. 실패를 0으로 적으면 다음 날
+        # 손익이 "하루 만에 전 재산이 생겼다"가 된다.
+        if account.get("status") == STATUS_OK and account.get("total_value"):
+            store.record_equity(today, float(account["total_value"]))
+        return snapshot
     except Exception:  # noqa: BLE001 — 조종석 갱신 실패가 트레이딩을 깨선 안 된다
         _logger.exception("조종석 스냅샷 갱신 실패")
-        return False
+        return None
 
 
 def after_tick(

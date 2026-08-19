@@ -33,6 +33,24 @@ from ..sim_adapter import (
 Mode = Literal["백테스트", "실테스트", "실운영"]
 
 
+def _entry_reason(cand: dict[str, Any], params: "TradeParams") -> str:
+    """"왜 샀는지" 한 줄 - 무인 진입 사유를 의도에 실어 적는다.
+
+    예전에는 빈 문자열이었다. 청산은 ``stop_loss``/``take_profit``/
+    ``account_block``을 남기는데 진입만 비어 있어, 체결 알림과 조종석이
+    "왜 이 종목을 샀나"에 답할 수 없었다(PRD §6 "아직 못 채우는 값").
+
+    **지어내지 않는다.** 여기서 확실히 아는 사실은 둘뿐이다 - 발굴
+    파이프라인의 마지막 노드를 통과했고, 정렬 기준 컬럼이 있으면 그 값으로
+    상위에 뽑혔다는 것. 규칙 이름을 그럴듯하게 붙이는 대신 그 둘만 적는다.
+    """
+    col = getattr(params, "sort_by_column", None)
+    value = cand.get(col) if col else None
+    if col and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"발굴 선정 (정렬 기준 {col}={value:.4g})"
+    return "발굴 선정 (발굴 규칙 통과)"
+
+
 class TradeParams(ParamsBase):
     mode: Mode = Field(
         default="백테스트",
@@ -705,6 +723,7 @@ class TradeNode(MetaNode):
             res = self._submit_and_record(
                 tc, ledger, today, ticker, "buy", qty, tc.order_cash_buy,
                 defer=context.defer_orders,
+                reason=_entry_reason(cand, params),
                 plan_price=entry_price,
                 size_multiplier=multiplier,
                 params=params,

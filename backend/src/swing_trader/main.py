@@ -61,6 +61,17 @@ def start_autotrade_scheduler(app: FastAPI):
     """
     from apscheduler.schedulers.background import BackgroundScheduler
 
+    from .autotrade.daily import (
+        BRIEFING_HOUR,
+        BRIEFING_MINUTE,
+        CLOSE_HOUR,
+        CLOSE_MINUTE,
+        FILL_CHECK_HOUR,
+        FILL_CHECK_MINUTE,
+        briefing_tick,
+        close_tick,
+        fill_check_tick,
+    )
     from .autotrade.execute import OPEN_HOUR, OPEN_MINUTE, execution_tick
     from .autotrade.scheduler import EOD_HOUR, EOD_MINUTE, KST, eod_tick
 
@@ -96,6 +107,34 @@ def start_autotrade_scheduler(app: FastAPI):
         except Exception:
             _scheduler_logger.exception("자동매매 발주 틱(%s) 예외", trigger)
 
+    def _notify_tick(name: str, fn, trigger: str, **extra) -> None:
+        # 알림 잡 셋(브리핑·체결 확인·마감)의 공용 셸. 이 잡들은 **주문을 내지
+        # 않는다** - 계좌·원장을 읽어 문장으로 옮길 뿐이라 새 주문 코드경로가
+        # 늘지 않는다. 각 틱이 자기 예외를 잡지만 APScheduler가 조용히
+        # 삼키는 경로를 확실히 없애기 위해 여기서도 한 번 더 감싼다.
+        try:
+            result = fn(
+                settings=app.state.settings,
+                ledger=app.state.ledger,
+                trade_client=app.state.trade_client,
+                trigger=trigger,
+                **extra,
+            )
+            _scheduler_logger.info("자동매매 %s 틱(%s) 결과: %s", name, trigger, result)
+        except Exception:
+            _scheduler_logger.exception("자동매매 %s 틱(%s) 예외", name, trigger)
+
+    def _briefing(trigger: str) -> None:
+        _notify_tick("아침 브리핑", briefing_tick, trigger,
+                     data_source=app.state.data_source)
+
+    def _fill_check(trigger: str) -> None:
+        _notify_tick("체결 확인", fill_check_tick, trigger)
+
+    def _close(trigger: str) -> None:
+        _notify_tick("마감 보고", close_tick, trigger,
+                     data_source=app.state.data_source)
+
     scheduler = BackgroundScheduler()
     scheduler.add_job(
         _tick,
@@ -113,6 +152,19 @@ def start_autotrade_scheduler(app: FastAPI):
         minute=OPEN_MINUTE,
         timezone=KST,
     )
+    # 알림 4종 (S1) — 아침 브리핑 08:30 · 체결 후속 확인 09:20 · 마감 16:00.
+    # **기동 catch-up을 두지 않는다**: 이 잡들은 "그 시각에 알린다"가 전부라,
+    # 재기동할 때마다 지난 브리핑이 다시 오면 알림이 소음이 된다(정작 사고
+    # 알림이 묻힌다 - 발굴/발주의 catch-up은 계좌 상태를 따라잡는 것이라
+    # 목적이 다르다).
+    for job, hour, minute in (
+        (_briefing, BRIEFING_HOUR, BRIEFING_MINUTE),
+        (_fill_check, FILL_CHECK_HOUR, FILL_CHECK_MINUTE),
+        (_close, CLOSE_HOUR, CLOSE_MINUTE),
+    ):
+        scheduler.add_job(
+            job, "cron", args=["cron"], hour=hour, minute=minute, timezone=KST
+        )
     # 기동 catch-up — 즉시 1회(비차단), 두 잡 각각.
     # 발굴: run_eod가 "EOD 시각 이후"인지 스스로 판정하므로(is_after_eod)
     #   오전 재기동은 여기서 실행되지 않고 그날 정규 15:40 실행이 담당한다
@@ -126,12 +178,19 @@ def start_autotrade_scheduler(app: FastAPI):
     scheduler.add_job(_order_tick, "date", args=["startup-catchup"])
     scheduler.start()
     _startup_logger.info(
-        "자동매매 스케줄러 기동 - 발굴 %02d:%02d KST / 발주 %02d:%02d KST "
-        "(기동 catch-up 각 1회)",
+        "자동매매 스케줄러 기동 - 발굴 %02d:%02d / 발주 %02d:%02d KST "
+        "(기동 catch-up 각 1회) · 알림 브리핑 %02d:%02d / 체결확인 %02d:%02d / "
+        "마감 %02d:%02d KST",
         EOD_HOUR,
         EOD_MINUTE,
         OPEN_HOUR,
         OPEN_MINUTE,
+        BRIEFING_HOUR,
+        BRIEFING_MINUTE,
+        FILL_CHECK_HOUR,
+        FILL_CHECK_MINUTE,
+        CLOSE_HOUR,
+        CLOSE_MINUTE,
     )
     return scheduler
 

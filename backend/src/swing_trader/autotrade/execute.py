@@ -379,6 +379,17 @@ def execution_tick(
         outcome.skipped,
     )
     notify_execution(settings, outcome)
+    # 체결 확인 (S1 #2) — **발주 직후가 "즉시"의 실체다.** 시장가 개장 주문은
+    # 보통 바로 붙지만 0은 아니라, 여기서 한 번 묻고(KIS 호출 1) 안 붙은
+    # 잔량은 09:20 후속 잡·16:00 마감 보고가 다시 본다. 폴링하지 않는 이유는
+    # `fills` 모듈 docstring 참조. 제출이 0건이면 아예 묻지 않는다.
+    if outcome.submitted:
+        from .fills import notify_fills, reconcile_fills
+
+        rec = reconcile_fills(
+            ledger=ledger, trade_client=trade_client, now=moment
+        )
+        notify_fills(settings, rec)
     # 조종석 — 발굴 틱과 대칭. 집행한 날(result="ran")은 방금 잔고를 봤으므로
     # 스냅샷을 그 값으로 갈아 끼운다(사용자가 아침에 앱을 열면 그날 값이 보인다).
     from ..cockpit.hooks import after_tick

@@ -12,19 +12,26 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 _logger = logging.getLogger(__name__)
 
 KEY_SNAPSHOT = "cockpit_snapshot"
 KEY_ALERTS = "cockpit_alerts"
+# 날짜별 총평가금액 이력 — **전일 기준 손익의 유일한 출처**. 아래 참조.
+KEY_EQUITY_DAILY = "cockpit_equity_daily"
 
 # 최근 알림 보관 상한. 조종석은 "지금 무슨 일인가"를 보는 자리라 긴 역사는
 # 원장·로그의 몫이다. 설정 JSON 한 파일에 사는 값이라 크기도 묶어 둔다.
 MAX_ALERTS = 50
 
 LEVELS = ("info", "warn", "error")
+
+# 자산 이력 보관 일수. 전일 대비 하나만 쓰지만 **하루치만 두면 주말·휴장·
+# 앱을 며칠 안 연 구간에서 기준선이 통째로 사라진다**. 40일이면 연휴를 다
+# 덮고 설정 JSON 한 파일에 사는 값이라 크기도 무해하다.
+MAX_EQUITY_DAYS = 40
 
 
 class CockpitStore:
@@ -43,6 +50,50 @@ class CockpitStore:
 
     def save_snapshot(self, snapshot: dict[str, Any]) -> None:
         self._s.set(KEY_SNAPSHOT, snapshot)
+
+    # ── 전일 기준 자산 (손익 보고의 기준선) ───────────────────────────────
+    #
+    # ``account.pnl_today``가 계약에서 **항상 null**이었던 이유는 하나다:
+    # 전일 기준 자산이 로컬에도 KIS 잔고 응답에도 없다. KIS가 돌려주는 것은
+    # *지금* 예수금·총평가금액 둘뿐이고, "어제 얼마였나"를 묻는 API는 이
+    # 클라이언트에 없다.
+    #
+    # 그래서 **우리가 매일 남긴다.** 계좌를 볼 때마다(무인 잡·[지금 조회])
+    # 그날의 총평가금액을 한 줄 적어 두면, 다음 날의 손익은 뺄셈 하나다.
+    # 새 저장 메커니즘이 아니라 이 저장소의 세 번째 키일 뿐이다 —
+    # 스냅샷·알림과 같은 파일, 같은 소유권, 같은 수명.
+    #
+    # 기준선이 아직 없는 날(오늘 처음 켠 계좌)은 여전히 **null**이다.
+    # 0으로 채우면 "오늘 변동 없음"이라는 거짓말이 된다.
+
+    def record_equity(self, day: date, equity: float) -> None:
+        """그날의 총평가금액을 적는다 (같은 날 재조회면 마지막 값이 이긴다)."""
+        rows = [r for r in self._equity_rows() if r["date"] != day.isoformat()]
+        rows.insert(0, {"date": day.isoformat(), "equity": float(equity)})
+        rows.sort(key=lambda r: r["date"], reverse=True)
+        self._s.set(KEY_EQUITY_DAILY, rows[:MAX_EQUITY_DAYS])
+
+    def equity_baseline(self, before: date) -> tuple[date, float] | None:
+        """``before`` **이전**의 가장 최근 총평가금액 — 없으면 None(모른다)."""
+        for row in self._equity_rows():
+            if row["date"] < before.isoformat():
+                return date.fromisoformat(row["date"]), float(row["equity"])
+        return None
+
+    def _equity_rows(self) -> list[dict[str, Any]]:
+        raw = self._s.get(KEY_EQUITY_DAILY, None)
+        if not isinstance(raw, list):
+            return []
+        rows = []
+        for r in raw:
+            if not isinstance(r, dict):
+                continue
+            try:
+                rows.append({"date": str(r["date"]), "equity": float(r["equity"])})
+            except (KeyError, TypeError, ValueError):
+                continue
+        rows.sort(key=lambda r: r["date"], reverse=True)
+        return rows
 
     # ── 알림 ──────────────────────────────────────────────────────────────
 

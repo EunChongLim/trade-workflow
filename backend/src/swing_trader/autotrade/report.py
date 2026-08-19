@@ -162,6 +162,43 @@ def resolve_chat_id(settings: Any) -> str | None:
     return setting_chat_id(settings) or env_chat_id() or None
 
 
+def send_notification(settings: Any, text: str, *, kind: str) -> bool:
+    """알림 1건 전송 — **전송 경로도 생략 로그도 여기 한 곳뿐이다.**
+
+    이 함수가 생긴 이유는 반복된 사고 하나다: "알림 함수는 있는데 chat_id가
+    없어 전부 생략"이 오래 잡히지 않았다. 생략을 각 호출부가 각자 로깅하면
+    새 알림 종류가 늘 때마다 그 로그를 빠뜨릴 자리가 하나씩 생긴다. 알림 4종
+    (아침 브리핑·체결·마감·이상)이 전부 이 문을 지나므로, **조용한 생략은
+    구조적으로 불가능하다** — chat_id가 없으면 반드시 WARNING이 남는다.
+
+    봇 **토큰** 미설정도 마찬가지로 조용하지 않다: 전송 함수
+    (``send_telegram_message``)가 자기 자리에서 경고를 남기고 False를 준다.
+    토큰 값은 어느 경로로도 로그·예외에 실리지 않는다(``notify._redact``).
+
+    **절대 raise하지 않는다.** 알림 실패가 무인 틱을 깨뜨리는 것은 본말전도다.
+    """
+    chat_id = resolve_chat_id(settings)
+    if not chat_id:
+        _logger.warning(
+            "%s 알림 생략 - 대상 chat_id 미설정 (설정 키 %s 또는 환경변수 %s). "
+            "설정 모달 > 자동매매 알림에서 채우세요.",
+            kind,
+            SETTING_KEY_CHAT_ID,
+            ENV_CHAT_ID,
+        )
+        return False
+    try:
+        from ..nodes.library.notify import send_telegram_message
+
+        sent = send_telegram_message(chat_id, text)
+    except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
+        _logger.exception("%s 알림 전송 실패", kind)
+        return False
+    if not sent:
+        _logger.warning("%s 알림이 전송되지 않았습니다 - 전송 경로 로그 참조", kind)
+    return sent
+
+
 def format_report(outcome: EodOutcome) -> str:
     label = _RESULT_LABEL.get(outcome.result, outcome.result)
     lines = [
@@ -231,23 +268,9 @@ def notify_eod(settings: Any, outcome: EodOutcome) -> bool:
     """
     if not should_notify(outcome):
         return False
-    chat_id = resolve_chat_id(settings)
-    if not chat_id:
-        _logger.warning(
-            "EOD 결과 알림 생략 — 대상 chat_id 미설정 "
-            "(설정 키 %s 또는 환경변수 %s). result=%s",
-            SETTING_KEY_CHAT_ID,
-            ENV_CHAT_ID,
-            outcome.result,
-        )
-        return False
-    try:
-        from ..nodes.library.notify import send_telegram_message
-
-        return send_telegram_message(chat_id, format_report(outcome))
-    except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
-        _logger.exception("EOD 결과 알림 전송 실패 — result=%s", outcome.result)
-        return False
+    return send_notification(
+        settings, format_report(outcome), kind=f"발굴({outcome.result})"
+    )
 
 
 def notify_execution(settings: Any, outcome: Any) -> bool:
@@ -259,20 +282,6 @@ def notify_execution(settings: Any, outcome: Any) -> bool:
     """
     if not should_notify_execution(outcome):
         return False
-    chat_id = resolve_chat_id(settings)
-    if not chat_id:
-        _logger.warning(
-            "발주 결과 알림 생략 — 대상 chat_id 미설정 "
-            "(설정 키 %s 또는 환경변수 %s). result=%s",
-            SETTING_KEY_CHAT_ID,
-            ENV_CHAT_ID,
-            outcome.result,
-        )
-        return False
-    try:
-        from ..nodes.library.notify import send_telegram_message
-
-        return send_telegram_message(chat_id, format_execution_report(outcome))
-    except Exception:  # noqa: BLE001 — 알림 경로 어떤 실패도 틱을 깨지 않는다
-        _logger.exception("발주 결과 알림 전송 실패 — result=%s", outcome.result)
-        return False
+    return send_notification(
+        settings, format_execution_report(outcome), kind=f"발주({outcome.result})"
+    )

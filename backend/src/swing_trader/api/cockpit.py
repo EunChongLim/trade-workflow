@@ -23,7 +23,8 @@ from fastapi import APIRouter, Depends, Request
 
 from ..autotrade.order_window import KST
 from ..autotrade.scheduler import AutotradeStore
-from ..cockpit import CockpitStore, build_snapshot, build_today
+from ..cockpit import CockpitStore, build_today
+from ..cockpit.hooks import refresh_snapshot
 from ..dependencies import (
     get_data_source,
     get_ledger,
@@ -84,13 +85,11 @@ def refresh(
     now = datetime.now(KST)
     store = CockpitStore(settings)
     autotrade_store = AutotradeStore(settings)
-    snapshot = build_snapshot(
-        now=now,
-        trade_client=trade_client,
-        data_source=data_source,
-        active_spec=autotrade_store.get_active_spec(),
-    )
-    store.save_snapshot(snapshot)
+    # 무인 잡과 **같은 함수**를 쓴다 — 조회 경로가 둘이면 전일 기준선이
+    # "누가 계좌를 봤느냐"에 따라 생겼다 말았다 한다(손익 보고가 그 위에 선다).
+    snapshot = refresh_snapshot(
+        settings, trade_client=trade_client, data_source=data_source, now=now
+    ) or store.get_snapshot()
     return build_today(
         now=now,
         snapshot=snapshot,
