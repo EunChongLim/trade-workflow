@@ -326,4 +326,19 @@ def eod_tick(
         len(outcome.blocked),
     )
     notify_eod(settings, outcome)
+    # 조종석 — 텔레그램과 **같은 판정**(should_notify)으로 알림을 남기고,
+    # 실제로 실행한 틱(result="ran")에서만 스냅샷을 갱신한다. 무동작 틱까지
+    # 갱신하면 기동 catch-up이 곧 KIS 호출이 된다(자동 조회 금지).
+    from ..cockpit.hooks import after_tick
+    from .report import format_report, should_notify
+
+    after_tick(
+        settings,
+        outcome,
+        message=format_report(outcome),
+        notable=should_notify(outcome),
+        trade_client=trade_client,
+        data_source=data_source,
+        now=moment,
+    )
     return result

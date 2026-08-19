@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import ClassVar, Literal
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any, ClassVar, Literal
 
 import pandas as pd
 from pydantic import Field, model_validator
@@ -120,6 +121,75 @@ class MarketTrendFilterParams(ParamsBase):
 _INDEX_LABEL_TO_KIS_CODE = {"KOSPI": "0001", "KOSDAQ": "1001"}
 
 
+@dataclass(frozen=True)
+class MarketTrendVerdict:
+    """시황 게이트 1회 판정 — 통과 여부 + **사람이 읽을 근거**.
+
+    노드는 ``passes``만 쓰지만 조종석은 "왜 열렸나/닫혔나"를 그대로 보여 준다.
+    두 곳이 같은 함수를 부르므로 화면의 판정과 계좌에서 도는 판정이 갈리지
+    않는다 — 조종석이 이 규칙을 자기 식으로 다시 적으면 그 순간 진실이 둘이 된다.
+    """
+
+    passes: bool
+    index: str
+    ma_period: int
+    direction: str
+    close: float | None
+    ma: float | None
+    reason: str
+
+
+def evaluate_market_trend(
+    *,
+    index: str,
+    ma_period: int,
+    direction: str,
+    data_source: Any,
+    today: date,
+) -> MarketTrendVerdict:
+    """지수 close vs 직전 ``ma_period``영업일 이동평균 — 시장 와이드 게이트 판정.
+
+    데이터 부족은 **차단**이 안전 기본값이다(의심스러운 신호로 진입 금지).
+    그때도 ``reason``으로 "부족해서 막았다"를 남긴다 — 조용한 차단 금지.
+    """
+    code = _INDEX_LABEL_TO_KIS_CODE[index]
+    lookback_days = ma_period * 2 + 14
+    idx = data_source.get_index_ohlcv(code, today - timedelta(days=lookback_days), today)
+    if len(idx) < ma_period + 1:
+        return MarketTrendVerdict(
+            passes=False,
+            index=index,
+            ma_period=ma_period,
+            direction=direction,
+            close=None,
+            ma=None,
+            reason=(
+                f"{index} 지수 일봉이 {ma_period + 1}일치에 못 미칩니다 "
+                f"({len(idx)}일) — 판단 불가라 진입을 막습니다."
+            ),
+        )
+    idx = idx.sort_values("date")
+    close = float(idx.iloc[-1]["close"])
+    ma = float(idx.iloc[-(ma_period + 1) : -1]["close"].mean())
+    passes = close > ma if direction == "above" else close < ma
+    side = "위" if close > ma else "아래"
+    want = "위" if direction == "above" else "아래"
+    reason = (
+        f"{index}가 {ma_period}일선 {side} "
+        f"(종가 {close:,.2f} / {ma_period}일선 {ma:,.2f}) — "
+        f"게이트 조건은 '{want}'라 {'열림' if passes else '닫힘'}"
+    )
+    return MarketTrendVerdict(
+        passes=passes,
+        index=index,
+        ma_period=ma_period,
+        direction=direction,
+        close=close,
+        ma=ma,
+        reason=reason,
+    )
+
+
 class MarketTrendFilterNode(FilterNode):
     """*시장 와이드* 추세 조건이 충족되면 입력을 그대로 통과, 아니면 전부 차단.
 
@@ -140,28 +210,17 @@ class MarketTrendFilterNode(FilterNode):
         if len(df) == 0:
             return df.iloc[0:0].copy()
 
-        index_code = _INDEX_LABEL_TO_KIS_CODE[self.params.index]
-        today = context.now()
-        # ma_period영업일 보장: 주말·공휴일 여유로 calendar 기준 2배 + buffer
-        lookback_days = self.params.ma_period * 2 + 14
-        start = today - timedelta(days=lookback_days)
-        idx = context.data_source.get_index_ohlcv(index_code, start, today)
-
-        if len(idx) < self.params.ma_period + 1:
-            # 데이터 부족 — 안전 기본값: 차단 (의심스러운 신호로 진입 금지)
-            return df.iloc[0:0].copy()
-
-        idx = idx.sort_values("date")
-        current_close = float(idx.iloc[-1]["close"])
-        prior = idx.iloc[-(self.params.ma_period + 1) : -1]
-        ma = float(prior["close"].mean())
-
-        if self.params.direction == "above":
-            passes = current_close > ma
-        else:
-            passes = current_close < ma
-
-        return df.copy() if passes else df.iloc[0:0].copy()
+        # 판정은 ``evaluate_market_trend`` 한 곳에만 있다 — 조종석의 시황 게이트
+        # 표시가 같은 함수를 부르므로 화면과 계좌가 다른 판정을 볼 수 없다.
+        # (ma_period영업일 보장을 위한 calendar 여유도 그 함수가 갖는다.)
+        verdict = evaluate_market_trend(
+            index=self.params.index,
+            ma_period=self.params.ma_period,
+            direction=self.params.direction,
+            data_source=context.data_source,
+            today=context.now(),
+        )
+        return df.copy() if verdict.passes else df.iloc[0:0].copy()
 
 
 class _InvestorNetBuyFilterParams(ParamsBase):

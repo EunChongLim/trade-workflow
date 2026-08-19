@@ -379,4 +379,18 @@ def execution_tick(
         outcome.skipped,
     )
     notify_execution(settings, outcome)
+    # 조종석 — 발굴 틱과 대칭. 집행한 날(result="ran")은 방금 잔고를 봤으므로
+    # 스냅샷을 그 값으로 갈아 끼운다(사용자가 아침에 앱을 열면 그날 값이 보인다).
+    from ..cockpit.hooks import after_tick
+    from .report import format_execution_report, should_notify_execution
+
+    after_tick(
+        settings,
+        outcome,
+        message=format_execution_report(outcome),
+        notable=should_notify_execution(outcome),
+        trade_client=trade_client,
+        data_source=data_source,
+        now=moment,
+    )
     return outcome.result

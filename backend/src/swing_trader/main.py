@@ -11,6 +11,7 @@ from .accounts.service import AccountService
 from .api.accounts import router as accounts_router
 from .api.autotrade import router as autotrade_router
 from .api.chat import router as chat_router
+from .api.cockpit import router as cockpit_router
 from .api.errors import register_exception_handlers
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
@@ -286,6 +287,7 @@ app.include_router(autotrade_router)
 app.include_router(workspaces_router)
 app.include_router(run_history_router)
 app.include_router(chat_router)
+app.include_router(cockpit_router)
 
 
 # HEAD도 함께 등록한다 — FastAPI의 ``APIRoute``는 Starlette과 달리 GET에 HEAD를

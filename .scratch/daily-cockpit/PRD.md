@@ -99,70 +99,131 @@
 
 ---
 
-## 6. 계약 — `GET /cockpit/today` (S1·S2 병렬 작업 기준)
+## 6. 계약 — 조종석 API (S1·S2 병렬 작업 기준)
 
-**설계 원칙: 섹션마다 자기 `status`를 갖는다.** 조회 실패와 "없음"이 구조적으로 갈린다
+> 2026-08-19 S2 백엔드 구현으로 **개정**. 바뀐 곳은 각 항목에 `[개정]`으로 표시했고
+> 이유를 같이 적었다. 뼈대(섹션마다 자기 `status`)는 그대로다.
+
+**설계 원칙 ①: 섹션마다 자기 `status`를 갖는다.** 조회 실패와 "없음"이 구조적으로 갈린다
 (전수 테스트 F-5/F-12/F-13이 전부 이 구분이 없어서 생긴 결함이었다).
+
+**설계 원칙 ② [개정]: 첫 화면은 계좌를 자동으로 조회하지 않는다.**
+상황판이 첫 화면이 되므로 순진하게 만들면 **앱을 열 때마다 KIS 잔고 조회가 나간다** —
+이 저장소가 한 번 걷어낸 동작이고, 기록된 선호는 "무거운 작업은 명시적 실행 + 결과 캐시"다.
+그래서 라우트가 둘이다.
+
+| 라우트 | 하는 일 | KIS |
+|---|---|---|
+| `GET /cockpit/today` | 저장된 **스냅샷** + 로컬 원장/설정 | **0건** |
+| `POST /cockpit/refresh` | 계좌를 지금 한 번 읽어 스냅샷 갱신 후 같은 응답 | 잔고·시세·지수 (주문 0) |
+
+스냅샷은 무인 잡이 **실제로 실행한 날**(`result="ran"`, 발굴 15:40 / 발주 09:05)에도
+자동 갱신된다 — 그때는 어차피 잔고를 조회하기 때문이다. 무동작 틱(활성 스펙 없음·
+기동 catch-up 등)은 계좌를 보지 않으므로 아무것도 찍지 않는다.
+
+**설계 원칙 ③ [개정]: 상태는 셋이다.**
+
+| 뜻 | 표현 |
+|---|---|
+| 안다 — 없다 | `status:"ok"` + `items: []` |
+| 모른다 — 조회했는데 실패 | `status:"error"` + `error` (사람이 읽을 사유) |
+| 모른다 — **아직 조회한 적 없음** | `status:"unknown"` + `message` |
+
+세 번째가 이번에 늘어난 자리다. "앱을 방금 켰고 아직 계좌를 안 봤다"를 `ok`+0원으로
+그리면 **빈 계좌처럼 보이고**, `error`로 그리면 **고장난 것처럼 보인다** — 둘 다 거짓말이다.
 
 ```jsonc
 {
-  "as_of": "2026-08-19T16:05:00+09:00",
+  "as_of": "2026-08-19T16:05:00+09:00",   // 스냅샷(계좌·시황) 기준 시각. null = 조회한 적 없음
+  "status": "ok",                         // [개정] ok | never_refreshed
+  "message": null,                        // [개정] never_refreshed일 때 안내 문구
 
-  "account": {                      // status: "ok" | "error"
+  // ── 아래 3개는 **스냅샷**이다 (as_of = 최상위 as_of) ──────────────────
+  "account": {                      // status: ok | error | unknown
     "status": "ok",
+    "as_of": "2026-08-19T16:05:00+09:00",  // [개정] 섹션별 기준 시각
     "cash": 9500000,                // 예수금
-    "total_value": 10120000,        // 평가금액 합
-    "pnl_today": 45000,             // null 가능 (전일 기준가 없으면)
-    "pnl_today_pct": 0.0045,
-    "error": null                   // status="error"일 때 사람이 읽을 사유
+    "total_value": 10120000,        // 총평가금액
+    "pnl_today": null,              // [개정] **항상 null** — 전일 기준 자산이 어디에도 없다
+    "pnl_today_pct": null,          //        0으로 채우면 "변동 없음"이라는 거짓말이 된다
+    "error": null,                  // status="error"일 때 사람이 읽을 사유
+    "message": null                 // status="unknown"일 때 안내 문구
   },
 
-  "positions": {                    // status: "ok" | "error"
+  "positions": {                    // status: ok | error | unknown
     "status": "ok",
+    "as_of": "2026-08-19T16:05:00+09:00",
     "items": [                      // 빈 배열 = 보유 없음 (실패와 다름)
-      { "ticker": "005930", "name": "삼성전자", "qty": 3,
-        "avg_price": 71000, "current_price": 72500,
-        "pnl": 4500, "pnl_pct": 0.021,
+      { "ticker": "005930", "name": "삼성전자",   // [개정] name 추가 (없으면 null)
+        "qty": 3,
+        "avg_price": 71000, "current_price": 72500,  // 시세 못 구하면 null (0 아님)
+        "pnl": 4500, "pnl_pct": 0.021,               // 시세 없으면 null
         "exit_levels": { "stop_loss": 67450, "take_profit": 74550 } }
     ],
-    "error": null
+    "error": null, "message": null
   },
 
-  "orders_today": {                 // status: "ok" | "error"
+  "market_gate": {                  // status: ok | error | unknown
     "status": "ok",
+    "as_of": "2026-08-19T16:05:00+09:00",
+    "open": true,                   // null = 판정 불가(게이트 노드 없음/활성 스펙 없음)
+    "reason": "KOSPI가 20일선 위 (종가 … / 20일선 …) — 게이트 조건은 '위'라 열림",
+    "error": null, "message": null
+  },
+
+  // ── 아래 3개는 **지금 값**이다 (로컬 파일만 읽는다, as_of = 요청 시각) ──
+  "orders_today": {                 // status: ok | error
+    "status": "ok",
+    "as_of": "2026-08-19T18:20:00+09:00",
     "items": [
-      { "at": "09:05", "side": "매수", "ticker": "005930", "qty": 3,
-        "price": 71000, "state": "체결",     // 접수 | 체결 | 미체결 | 실패
-        "reason": "발굴: 전황 6층 v1" }
+      { "at": "09:05",              // 집행 시각(없으면 의도 기록 시각, 둘 다 없으면 null)
+        "side": "매수",             // 매수 | 매도
+        "ticker": "005930", "qty": 3,
+        "price": 71000,             // [개정] **계획 기준가**다 — 로컬 원장은 체결가를 모른다
+        "state": "접수",            // [개정] 계획 | 전송 중 | 접수 | 실패 | 건너뜀 | 만료
+        "reason": null,             // [개정] 진입은 **항상 null**(원장에 없다).
+                                    //        청산만 stop_loss / take_profit / account_block
+        "intent_date": "2026-08-18",   // [개정] 발굴일(D)
+        "executed_date": "2026-08-19" } // [개정] 집행일(D+1). 미집행이면 null
     ],
-    "error": null
+    "error": null, "message": null
   },
 
-  "autotrade": {                    // status: "ok" | "error"
+  "autotrade": {                    // status: ok | error
     "status": "ok",
+    "as_of": "2026-08-19T18:20:00+09:00",
     "state": "running",             // running | stopped | waiting | disconnected
-    "active_spec": "user/jeonhwang-v1",   // null = 미설정
-    "next_job": { "name": "발굴", "at": "2026-08-19T15:40:00+09:00" },
-    "error": null
+                                    // [개정] disconnected = **스케줄러 미기동**(무인 잡이 안 뜬 상태).
+                                    //        판정 순서: disconnected > stopped > running > waiting
+    "active_spec": null,            // [개정] **항상 null** — 활성화 API가 캔버스 키를 받지 않아
+                                    //        스펙 이름이 어디에도 저장돼 있지 않다(지어내지 않는다)
+    "active_spec_node_count": 12,   // [개정] 화면이 쓸 수 있는 사실. 스펙 없으면 null
+    "next_job": { "name": "발굴", "at": "2026-08-19T15:40:00+09:00" },  // 스케줄러 미기동이면 null
+    "last_processed_trade_day": "2026-08-18",   // [개정]
+    "stopped_reason": null,         // [개정] state="stopped"의 사유
+    "error": null, "message": null
   },
 
-  "market_gate": {                  // status: "ok" | "error"
+  "alerts": {                       // status: ok | error
     "status": "ok",
-    "open": true,                   // null = 판정 불가
-    "reason": "코스피가 20일선 위",
-    "error": null
-  },
-
-  "alerts": {                       // status: "ok" | "error"
-    "status": "ok",
-    "items": [ { "level": "warn", "at": "...", "message": "..." } ],
-    "error": null
+    "as_of": "2026-08-19T18:20:00+09:00",
+    "items": [ { "level": "warn", "at": "…", "message": "…" } ],  // level: info|warn|error, 새 것부터
+    "error": null, "message": null
   }
 }
 ```
 
 **규칙**
 - `status="error"`면 그 섹션은 **숨기지 않고** 실패를 말한다 — `⚠ … 조회 실패 — 값을 알 수 없습니다 (없다는 뜻이 아닙니다).`
-- 한 섹션 실패가 다른 섹션을 막지 않는다 (부분 성공 허용)
-- **소유자 전용** (거래 평면, ADR 0012). 멤버는 403
-- **읽기 전용** — 주문·상태 변경 없음
+- `status="unknown"`이면 "아직 조회하지 않았습니다 — [지금 조회]" 로 말한다 (실패 아님)
+- 한 섹션 실패가 다른 섹션을 막지 않는다 (부분 성공 허용). 계좌가 죽어도 원장·상태·알림은 답한다
+- **소유자 전용** (거래 평면, ADR 0012). 멤버는 403 · 미인증은 401
+- `GET`은 **읽기 전용이며 KIS 호출 0**. `POST /cockpit/refresh`도 주문은 내지 않는다(조회만)
+
+**아직 못 채우는 값 (데이터가 없어서, 지어내지 않음)**
+| 필드 | 왜 | 채우려면 |
+|---|---|---|
+| `account.pnl_today(_pct)` | 전일 기준 자산이 로컬에도 KIS 응답 파싱에도 없다 | 발굴 틱이 전일 종가 equity를 기준선으로 남기거나, 잔고 응답의 자산증감 필드를 읽는다 |
+| `orders_today[].reason` (매수) | 원장의 `intent_reason`은 청산 의도만 채운다 (진입은 빈 문자열) | 발굴 잡이 진입 사유(어느 규칙이 걸렸는지)를 의도에 실어 적는다 |
+| `orders_today[].price` = 체결가 | 로컬 원장에 체결가가 없다(진실은 KIS 당일 체결 조회) | S1 "체결 확인"이 체결가를 원장에 적는다 |
+| `autotrade.active_spec` (이름) | 활성화 API가 스펙(노드·엣지)만 저장한다 | `PUT /autotrade/active-spec`이 캔버스 키를 함께 받는다 |

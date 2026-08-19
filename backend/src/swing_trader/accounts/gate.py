@@ -194,7 +194,9 @@ OWNER_ONLY_PREFIXES: tuple[tuple[str, str], ...] = (
 # 게이트는 이 이슈의 **바깥쪽 겹**일 뿐이다. 안쪽 겹은 라우터 레벨
 # ``dependencies=[Depends(require_owner)]``(api/autotrade.py) — 경로 접두사가
 # 바뀌면 여기 규칙은 빗나가지만 그쪽은 따라온다.
-OWNER_ONLY_PATH_PREFIXES: tuple[str, ...] = ("/autotrade",)
+# ``/cockpit``도 같은 평면이다 — 소유자의 모의계좌 잔고·보유·주문을 그대로
+# 비추는 창이라, 읽기 전용이라는 이유로 멤버에게 열면 거래 평면이 새어 나간다.
+OWNER_ONLY_PATH_PREFIXES: tuple[str, ...] = ("/autotrade", "/cockpit")
 
 # 상태를 바꾸는 HTTP 메서드 — CSRF 검사 대상.
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})

@@ -65,6 +65,11 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("commission_pct", "REAL"),
     # 실제로 집행된 거래일 — 의도일(trade_date)과 다르다(D vs D+1).
     ("executed_date", "TEXT"),
+    # 집행(종결) **시각** UTC ISO — 날짜만으로는 "오늘 몇 시에 나갔나"에 답할 수
+    # 없다. ``recorded_at``은 의도가 태어난 시각(전날 15:40)이라 그것을 집행
+    # 시각인 양 보여 주면 조종석의 "오늘 주문" 목록이 거짓말을 한다. 없는 값을
+    # 지어내지 않으려면 기록해 두는 수밖에 없다(옛 행은 NULL — 모른다).
+    ("executed_at", "TEXT"),
 )
 
 
@@ -256,11 +261,17 @@ class PaperLedger:
         reason: str | None = None,
     ) -> None:
         """선점한 의도를 종결 상태로 닫는다 (집행 결과·건너뜀·만료)."""
-        sets = ["submit_status = ?", "kis_order_no = ?", "executed_date = ?"]
+        sets = [
+            "submit_status = ?",
+            "kis_order_no = ?",
+            "executed_date = ?",
+            "executed_at = ?",
+        ]
         args: list[Any] = [
             status,
             kis_order_no,
             executed_date.isoformat() if executed_date else None,
+            datetime.now(timezone.utc).isoformat(),
         ]
         if qty is not None:
             sets.append("ordered_qty = ?")
@@ -317,7 +328,8 @@ class PaperLedger:
         cols = (
             "trade_date, ticker, side, ordered_qty, kis_order_no, "
             "submit_status, recorded_at, intent_reason, plan_price, "
-            "size_multiplier, max_positions, commission_pct, executed_date"
+            "size_multiplier, max_positions, commission_pct, executed_date, "
+            "executed_at"
         )
         with sqlite3.connect(self._db_path) as conn:
             rows = conn.execute(
