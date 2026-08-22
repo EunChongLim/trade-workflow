@@ -135,3 +135,31 @@ def test_a_failing_migration_does_not_break_the_app(tmp_path, monkeypatch):
     registry = UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch")
     stores = registry.for_user("testowner", is_owner=True)
     assert stores.workspaces.list("user") == []
+
+
+# ── data_source 배선 (Task 4) ───────────────────────────────────────────────
+#
+# run_backtest(AI 실행기)는 UserStores.chat_manager가 만드는 BacktestRunner에
+# data_source가 필요하다. main.py에서 레지스트리는 **import 시점**에 만들어져
+# (위 이슈 14 A항과 같은 이유로 lifespan에 못 옮긴다) 그 시점엔
+# `app.state.data_source`가 아직 없다(lifespan 안에서만 채워진다) — 그래서
+# 생성자 인자만으로는 실제 배선이 안 되고, lifespan이 나중에 채워 넣을
+# `set_data_source`가 따로 필요하다.
+
+
+def test_data_source_passed_at_construction_flows_to_user_stores(tmp_path):
+    fake = object()
+    registry = UserStoreRegistry(
+        tmp_path / "cache", scratch_root=tmp_path / "scratch", data_source=fake
+    )
+    stores = registry.for_user("alice")
+    assert stores._data_source is fake
+
+
+def test_set_data_source_updates_stores_created_afterward(tmp_path):
+    """lifespan이 app.state.data_source를 늦게 채우는 순서 문제의 실제 해소."""
+    registry = UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch")
+    fake = object()
+    registry.set_data_source(fake)
+    stores = registry.for_user("alice")
+    assert stores._data_source is fake

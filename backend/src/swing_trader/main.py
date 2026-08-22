@@ -219,6 +219,10 @@ async def lifespan(app: FastAPI):
     # (KIS는 종목당 1요청·rate-limit 준수라 콜드 스캔 캐시가 필수).
     base = KisDataSource.from_env(cache_dir)
     app.state.data_source = CachedDataSource(base, cache_dir=cache_dir)
+    # user_stores 레지스트리는 이 값이 서기 전(import 시점)에 이미 만들어져
+    # 있다 — 생성자 인자로는 배선이 안 되므로 여기서 늦게 채운다(AI 패널
+    # run_backtest용, user_data.UserStoreRegistry.set_data_source 참조).
+    app.state.user_stores.set_data_source(app.state.data_source)
     # 동시 in-flight 캡 (ADR 0004 "추가") — 영속 설정을 시작 시 공유
     # KisClient에 적용. 설정 PUT이 같은 클라이언트에 라이브 반영.
     # **전역 설정**: 공유 자원 정책 + 거래 평면만. 개인 취향(chat_model 등)은
@@ -308,6 +312,12 @@ app.state.user_stores = UserStoreRegistry(
     # AI의 `create_dev_issue`는 저장소의 개발 백로그에 쓴다 — 제품 데이터가
     # 아니라 개발 산출물이라 사용자별로 쪼개지 않는다.
     scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
+    # run_backtest(AI 실행기)용 data_source는 **여기서 넘기지 않는다** — 이
+    # 줄은 import 시점에 돌고(위 주석과 같은 이유로 lifespan 밖), 반면
+    # `app.state.data_source`는 lifespan(221행) 안에서만 채워진다. 지금 읽으면
+    # 항상 미설정 — TestClient(app)도 lifespan 없이 흔히 뜨므로 "나중엔
+    # 채워진다"고 가정할 수도 없다. 실제 배선은 lifespan이 자기 값을 채운
+    # 직후 `set_data_source`로 늦게 흘려보낸다(아래).
 )
 
 # 미들웨어 순서 — Starlette은 **나중에 추가한 것이 바깥쪽**이다.

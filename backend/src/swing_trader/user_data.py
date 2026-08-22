@@ -378,7 +378,14 @@ _UNSET = _Unset()
 class UserStores:
     """한 사용자의 분석 평면 저장소 묶음. 사용자당 정확히 1개(레지스트리가 보증)."""
 
-    def __init__(self, user_id: str, root: Path, *, scratch_root: Path) -> None:
+    def __init__(
+        self,
+        user_id: str,
+        root: Path,
+        *,
+        scratch_root: Path,
+        data_source: Any | None = None,
+    ) -> None:
         from .chat.snapshots import WorkspaceSnapshotStore
         from .run_history import RunHistory
         from .settings import SettingsStore
@@ -388,6 +395,11 @@ class UserStores:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._scratch_root = Path(scratch_root)
+        # AI 패널의 run_backtest가 쓸 실행기 재료 — 옵션인 이유는 기존 테스트
+        # 다수가 data_source 없이 UserStores를 조립하기 때문(brief 배선 노트).
+        # 없으면 chat_manager가 배선 없는 서비스를 만들고, run_backtest 호출
+        # 시점에 ChatToolService가 명확히 거부한다(크래시가 아니라).
+        self._data_source = data_source
 
         # 개인 설정 — chat_model·턴 타임아웃(자기 실행에만 영향).
         self.settings = SettingsStore(self.root / "settings.json")
@@ -439,10 +451,22 @@ class UserStores:
 
     def _build_chat_manager(self):
         from .chat.agent import ClaudeAgentAdapter
+        from .chat.backtest_runner import BacktestRunner
         from .chat.session import ChatSessionManager
         from .chat.tools import ChatToolService
 
         chat_dir = self.root / "chat"
+        # data_source가 없는 조립(구 테스트 다수)에서는 실행기 없이 서비스만
+        # 만든다 — run_backtest 호출 시 ChatToolService가 명확히 거부한다.
+        runner = (
+            BacktestRunner(
+                data_source=self._data_source,
+                run_history=self.run_history,
+                user_data_root=self.root,
+            )
+            if self._data_source is not None
+            else None
+        )
         tools = ChatToolService(
             workspaces=self.workspaces,
             snapshots=self.snapshots,
@@ -450,6 +474,7 @@ class UserStores:
             # 개발 이슈 백로그는 **저장소의 것**이라 공유한다 — 사용자별로 쪼개면
             # 저장소에 남지 않는 이슈가 생긴다(제품 데이터가 아니라 개발 산출물).
             scratch_root=self._scratch_root,
+            backtest_runner=runner,
         )
         adapter = ClaudeAgentAdapter(
             tools, settings=self.settings, state_dir=chat_dir
@@ -460,12 +485,33 @@ class UserStores:
 class UserStoreRegistry:
     """user_id → UserStores. 사용자당 1묶음을 캐시한다(수명 근거는 모듈 docstring)."""
 
-    def __init__(self, cache_dir: Path, *, scratch_root: Path) -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        *,
+        scratch_root: Path,
+        data_source: Any | None = None,
+    ) -> None:
         self._cache_dir = Path(cache_dir)
         self._scratch_root = Path(scratch_root)
+        # UserStores로 그대로 흘려보낼 재료 — 여기 없으면(레지스트리 생성이
+        # data_source 조립보다 먼저인 조합) 사용자 스토어도 None을 받는다.
+        self._data_source = data_source
         self._lock = threading.Lock()
         self._stores: dict[str, UserStores] = {}
         self._migrated_owners: set[str] = set()
+
+    def set_data_source(self, data_source: Any) -> None:
+        """레지스트리 생성 **뒤에** 확정되는 data_source를 늦게 채운다.
+
+        레지스트리 자체는 import 시점에 만들어야 하지만(위 클래스독스트링·
+        이슈 14 A항), `app.state.data_source`는 lifespan 안에서만 채워진다 —
+        생성자 인자로만 배선하면 프로덕션에서도 항상 None으로 굳는다. lifespan이
+        `app.state.data_source`를 채운 직후 이걸 불러 실제 값을 흘려보낸다.
+        아직 만들어지지 않은 사용자 스토어에만 영향 — 요청 처리는 startup
+        이벤트가 끝난 뒤에만 들어오므로 레이스는 없다.
+        """
+        self._data_source = data_source
 
     @property
     def cache_dir(self) -> Path:
@@ -503,7 +549,10 @@ class UserStoreRegistry:
             except (sqlite3.Error, OSError):
                 logger.exception("원장 사본 정리 실패 — 사본 보존")
             stores = UserStores(
-                user_id, self.root_for(user_id), scratch_root=self._scratch_root
+                user_id,
+                self.root_for(user_id),
+                scratch_root=self._scratch_root,
+                data_source=self._data_source,
             )
             self._stores[user_id] = stores
             return stores

@@ -1,4 +1,4 @@
-"""ChatToolService — 앱 내 AI 패널의 도구 6개 (ADR 0010).
+"""ChatToolService — 앱 내 AI 패널의 도구 7개 (ADR 0010).
 
 FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
 노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
@@ -13,15 +13,20 @@ FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드�
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..nodes import Pipeline, PipelineSpec
 from ..nodes.registry import list_nodes
-from ..run_history import RunHistory
+from ..run_history import RunHistory, backtest_period
 from ..workspaces import WorkspaceMeta, WorkspaceStore
 from .snapshots import WorkspaceSnapshotStore
 from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
+
+if TYPE_CHECKING:  # 순환 import 회피 — backtest_runner도 chat 패키지 안이라
+    from .backtest_runner import BacktestRunner
 
 TOOL_NAMES = (
     "read_node_catalog",
@@ -30,6 +35,7 @@ TOOL_NAMES = (
     "write_workspace",
     "read_backtest_result",
     "create_dev_issue",
+    "run_backtest",
 )
 
 
@@ -65,6 +71,8 @@ class ChatToolService:
         run_history: RunHistory,
         scratch_root: Path,
         on_action: Callable[[dict], None] | None = None,
+        backtest_runner: BacktestRunner | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self._workspaces = workspaces
         self._snapshots = snapshots
@@ -72,6 +80,12 @@ class ChatToolService:
         self._scratch_root = Path(scratch_root)
         self._on_action = on_action or (lambda _a: None)
         self._current_workspace: str | None = None
+        # 실행기 없이 조립되는 기존 테스트가 깨지지 않도록 기본 None —
+        # 다만 호출 시엔 명확히 거부한다(run_backtest 참조).
+        self._backtest_runner = backtest_runner
+        # Task 6에서 세션 취소와 잇는다 — 지금은 있으면 실행기에 그대로 넘기고
+        # 없으면 None을 넘겨 취소 불가한 실행으로 돈다(기존 동작과 동일).
+        self._cancel_event = cancel_event
 
     def set_current_workspace(self, workspace: str | None) -> None:
         """현재 대화 중인 캔버스 키 — 어댑터가 매 턴 설정 (전역 1턴 직렬화라 레이스 없음)."""
@@ -259,3 +273,37 @@ class ChatToolService:
         action = {"kind": "issue_created", "path": str(path), "title": title}
         self._on_action(action)
         return action | {"ok": True}
+
+    # ── 실행 도구 ────────────────────────────────────────────────────────────
+
+    def run_backtest(self, namespace: str, name: str) -> dict:
+        """저장된 캔버스를 지목해 백테스트를 실행하고 결과 요약을 반환한다.
+
+        **입력이 스펙 본문이 아니라 캔버스 참조인 것이 계약이다.** 인라인 spec을
+        받으면 "화면에 보이는 것"과 "돌린 것"이 갈린다 — 실행된 것은 언제나
+        사용자가 열어 볼 수 있는 캔버스여야 한다.
+        """
+        self._validate_ref(namespace, name)
+        if self._backtest_runner is None:
+            raise ValueError("이 세션에는 백테스트 실행기가 배선되지 않았다")
+        ws = self._workspaces.get(namespace, name)
+        if ws is None:
+            raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
+        workspace = f"{namespace}/{name}" if namespace != DRAFT else DRAFT
+        rec = self._backtest_runner.run(
+            ws.spec, workspace=workspace, cancel_event=self._cancel_event
+        )
+        action = {
+            "kind": "backtest_ran",
+            "workspace": workspace,
+            "run_id": rec.run_id,
+            "experiment_index": rec.experiment_index,
+            "in_sample_repeat": rec.in_sample_repeat,
+        }
+        self._on_action(action)
+        return {
+            **action,
+            "at": rec.at.isoformat(),
+            "period": list(backtest_period(rec.spec_nodes)),
+            "summaries": [_project_summary_for_llm(s) for s in rec.trade_summaries],
+        }

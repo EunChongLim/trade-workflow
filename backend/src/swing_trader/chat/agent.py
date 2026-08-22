@@ -347,6 +347,31 @@ class ClaudeAgentAdapter:
             except Exception as e:  # noqa: BLE001
                 return _error_result(e)
 
+        @tool(
+            name="run_backtest",
+            description=(
+                "저장된 캔버스의 백테스트를 **직접 실행**한다. 먼저 write_workspace로 "
+                "저장한 뒤 그 키로 실행하라 — 화면에 보이는 것과 돌린 것이 같아야 한다. "
+                "실험은 ai/ 네임스페이스에 쌓아라(사용자 캔버스를 시행착오로 덮지 않기 "
+                "위해서다). mode가 백테스트가 아닌 스펙은 거부된다 — AI는 주문을 낼 수 "
+                "없다. 반환의 in_sample_repeat가 2 이상이면 **같은 구간을 반복해 "
+                "맞추고 있다는 신호**이므로 사용자에게 그 사실을 먼저 말하라."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "namespace": {"type": "string", "description": "ai · user · claude · draft"},
+                    "name": {"type": "string", "description": "캔버스 이름"},
+                },
+                "required": ["namespace", "name"],
+            },
+        )
+        async def _run_backtest(args: dict) -> dict:
+            try:
+                return _text_result(svc.run_backtest(args["namespace"], args["name"]))
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
         return create_sdk_mcp_server(
             name=_MCP_SERVER_ALIAS,
             version="1.0.0",
@@ -357,6 +382,7 @@ class ClaudeAgentAdapter:
                 _write_workspace,
                 _read_backtest_result,
                 _create_dev_issue,
+                _run_backtest,
             ],
         )
 

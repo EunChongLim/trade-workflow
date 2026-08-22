@@ -4,6 +4,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
+from swing_trader.chat.backtest_runner import BacktestRunner
 from swing_trader.chat.snapshots import WorkspaceSnapshotStore
 from swing_trader.chat.tools import ChatToolService
 from swing_trader.data_sources import DataSource
@@ -177,3 +178,75 @@ def simple_backtest_spec() -> PipelineSpec:
             "edges": [{"source": "src", "target": "bt"}],
         }
     )
+
+
+# ── run_backtest 도구용 픽스처 (Task 4) ────────────────────────────────────
+#
+# svc(23행)와 같은 조립이되 BacktestRunner를 붙인다 — run_backtest가 실행기
+# 없이 거부만 하는 경로가 아니라 실제로 완주하는 경로까지 테스트해야 하므로.
+
+
+@pytest.fixture
+def actions() -> list[dict]:
+    """svc_with_runner의 on_action이 쌓는 행동 이벤트 관찰용 리스트."""
+    return []
+
+
+@pytest.fixture
+def svc_with_runner(tmp_path, fake_data_source, actions) -> ChatToolService:
+    run_history = RunHistory()
+    return ChatToolService(
+        workspaces=WorkspaceStore(tmp_path / "ws"),
+        snapshots=WorkspaceSnapshotStore(tmp_path / "snap"),
+        run_history=run_history,
+        scratch_root=tmp_path / "scratch",
+        on_action=actions.append,
+        backtest_runner=BacktestRunner(
+            data_source=fake_data_source,
+            run_history=run_history,
+            user_data_root=tmp_path,
+        ),
+    )
+
+
+@pytest.fixture
+def saved_ai_spec(svc_with_runner, simple_backtest_spec) -> PipelineSpec:
+    """ai/exp-1에 미리 저장된 백테스트 스펙 — run_backtest가 캔버스 참조로 찾는다."""
+    svc_with_runner.write_workspace(
+        "ai", "exp-1", simple_backtest_spec.model_dump(mode="json")
+    )
+    return simple_backtest_spec
+
+
+@pytest.fixture
+def saved_paper_spec(svc_with_runner) -> PipelineSpec:
+    """ai/paper에 저장된 mode=실테스트 스펙 — AI 실행기가 거부해야 하는 경로."""
+    spec = PipelineSpec.model_validate(
+        {
+            "nodes": [
+                {
+                    "id": "src",
+                    "type": "custom_tickers_source",
+                    "params": {"tickers": ["005930"]},
+                },
+                {
+                    "id": "bt",
+                    "type": "trade",
+                    "params": {
+                        "mode": "실테스트",
+                        "start_date": "2024-01-02",
+                        "end_date": "2024-01-10",
+                        "max_positions": 1,
+                        "hold_days": 3,
+                        # write_workspace의 Pipeline 검증이 mode=실테스트에도
+                        # 청산 규칙 최소 1개를 요구한다 (trade.py 230행) —
+                        # 저장 자체가 막히면 "거부 경로" 테스트를 못 쓴다.
+                        "stop_loss_pct": 3.0,
+                    },
+                },
+            ],
+            "edges": [{"source": "src", "target": "bt"}],
+        }
+    )
+    svc_with_runner.write_workspace("ai", "paper", spec.model_dump(mode="json"))
+    return spec
