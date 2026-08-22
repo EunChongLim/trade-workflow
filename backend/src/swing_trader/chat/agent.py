@@ -4,8 +4,8 @@ ClaudeIssueJudge(ADR 0009)와 동일한 Claude Code OAuth를 SDK 경유로 재�
 API 키 비용 0원. SDK env 옵션은 병합(process_env = {**os.environ, **options.env})
 이라 env 사본 조작으로는 OAuth 강제 불가 — 프로세스 환경에서 직접 제거한다
 (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth).
-도구 6개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
-tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 6개만 가용.
+도구 10개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
+tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 10개만 가용.
 도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
 _pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
@@ -27,12 +27,12 @@ options.env 사본에서 키를 제거해도 os.environ의 ANTHROPIC_API_KEY가 
 따라서 __init__에서 os.environ.pop("ANTHROPIC_API_KEY", None)으로 프로세스 환경
 자체에서 제거한다. 이 백엔드는 해당 키를 쓰는 코드가 없으므로 부작용 없음.
 
-## 내장 도구 차단 — '도구 6개뿐' 가드의 실체
+## 내장 도구 차단 — '도구 10개뿐' 가드의 실체
 
 SDK에서 allowed_tools는 자동 승인 목록이지 가용 도구 제한이 아니다.
 내장 Bash/Read/Write/Edit 등을 비활성화하려면 tools=[] 옵션이 필요하다.
 strict_mcp_config=True는 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것을 차단.
-결과: MCP 6개(mcp__st__*)만 가용.
+결과: MCP 10개(mcp__st__*)만 가용.
 """
 
 from __future__ import annotations
@@ -91,10 +91,10 @@ def _error_result(e: Exception) -> dict:
 class ClaudeAgentAdapter:
     """Claude Agent SDK를 감싸는 어댑터 — AgentAdapter Protocol 구현.
 
-    키 0원 = OAuth 강제. in-process MCP 서버 6개 도구.
+    키 0원 = OAuth 강제. in-process MCP 서버 10개 도구.
     타임아웃·모델은 settings 매 턴 재조회(핫 반영), 세션 파일은 캔버스 키별
     ``{state_dir}/{dir_key}/agent_session.json``.
-    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 6개만 가용.
+    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 10개만 가용.
     """
 
     def __init__(
@@ -172,6 +172,24 @@ class ClaudeAgentAdapter:
             # settings.json 손편집 오타("10m"·null 등) — 기본값으로 관용 (채팅을 죽이지 않는다)
             return float(DEFAULT_CHAT_TURN_TIMEOUT_SEC)
 
+    def timeout_message(self, timeout_sec: float) -> str:
+        """타임아웃 안내 문구 — 그때까지 실행한 백테스트 횟수를 함께 말한다.
+
+        실행 횟수 상한이 없으므로 실질적 경계는 턴 타임아웃 하나다(스펙 §4⑤).
+        "시간 초과"만 말하면 "돌린 것이 전부 날아갔다"로 읽히지만, 실제로는
+        그때까지의 런이 실험 목록(list_runs)에 남아 있다 — 그 사실을 붙인다.
+        인라인으로 문구를 조립하면 테스트하기 어려워 메서드로 뽑아냈다.
+        """
+        ran = sum(
+            1 for a in self._pending_actions if a.get("kind") == "backtest_ran"
+        )
+        tail = (
+            f" 그때까지 백테스트를 {ran}회 실행했고 결과는 실험 목록에 남아 있습니다."
+            if ran
+            else ""
+        )
+        return f"응답 시간 초과({int(timeout_sec)}초) — 다시 시도해 주세요.{tail}"
+
     def _session_path(self, workspace: str, conversation: str) -> Path:
         return (
             self._state_dir / dir_key(workspace) / "conversations"
@@ -199,7 +217,7 @@ class ClaudeAgentAdapter:
         return events
 
     def _build_mcp_server(self):
-        """도구 6개를 in-process MCP 서버로 등록."""
+        """도구 10개를 in-process MCP 서버로 등록."""
         svc = self._tools
 
         @tool(
@@ -400,6 +418,33 @@ class ClaudeAgentAdapter:
                 return _error_result(e)
 
         @tool(
+            name="read_verified_findings",
+            description=(
+                "이미 검증된 결론(ADR·CONTEXT.md)을 읽는다. doc 생략 시 목록(name+title), "
+                "doc을 주면 그 문서 전문을 반환한다. 새 전략·파라미터를 제안하기 전에 "
+                "먼저 확인하라 — 책·데이터로 이미 반증된 아이디어를 재제안하지 않기 위해서다."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "doc": {
+                        "type": "string",
+                        "description": (
+                            "문서 이름 — ADR 번호 앞자리(예: '0008') 또는 'CONTEXT'. "
+                            "생략하면 전체 목록."
+                        ),
+                    },
+                },
+                "required": [],
+            },
+        )
+        async def _read_verified_findings(args: dict) -> dict:
+            try:
+                return _text_result(svc.read_verified_findings(args.get("doc")))
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
+        @tool(
             name="compare_runs",
             description=(
                 "두 런을 나란히 놓는다 — 지표 차이와 **스펙 차이**를 함께 본다. "
@@ -434,6 +479,7 @@ class ClaudeAgentAdapter:
                 _run_backtest,
                 _list_runs,
                 _compare_runs,
+                _read_verified_findings,
             ],
         )
 
@@ -458,8 +504,8 @@ class ClaudeAgentAdapter:
     def _build_options(self, workspace: str, conversation: str) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
-        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 6개만 가용.
-          이것이 '도구 6개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
+        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 10개만 가용.
+          이것이 '도구 10개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
         - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
         - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
         - model: settings 매 턴 재조회 — chat_model 핫 반영.
@@ -471,7 +517,7 @@ class ClaudeAgentAdapter:
             system_prompt=build_system_prompt(),
             mcp_servers={_MCP_SERVER_ALIAS: self._mcp_server},
             allowed_tools=[f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES],
-            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 6개만
+            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 10개만
             strict_mcp_config=True,          # 글로벌 MCP 서버 세션 로드 차단
             permission_mode="bypassPermissions",
             cwd=str(self._state_dir),
@@ -567,8 +613,15 @@ class ClaudeAgentAdapter:
         - 소비자(caller)가 aclose()하면 finally에서 태스크 취소 → SDK 정리 보장.
         턴 전체에 settings의 chat_turn_timeout_sec 타임아웃 적용(기본 600초)
         — hang 시 세션 lock 영구 점유 방지.
+
+        cancel_event(threading.Event, 턴마다 새로 생성)를 도구에 주입한다 — asyncio
+        태스크 취소(aclose→task.cancel())는 SDK 왕복만 끊을 뿐, run_backtest가
+        동기로 돌리는 백테스트 루프(같은 chat-sdk-loop 스레드에서 이미 실행
+        중인 코드)는 끊지 못한다. BacktestRunner는 이 이벤트를 체크포인트마다
+        확인해 협조적으로 멈춘다 — 채팅 ⏹가 진짜로 "지금 도는 것"을 끊는 경로.
         """
         queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
+        cancel_event = threading.Event()
 
         async def produce() -> None:
             # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화 (clear는 예외 불가)
@@ -584,6 +637,9 @@ class ClaudeAgentAdapter:
                 self._validate_conversation(conversation)
                 # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
                 self._tools.set_current_workspace(workspace)
+                # 이번 턴의 취소 신호 — finally에서 .set()하면 진행 중인 백테스트가
+                # 다음 체크포인트에서 멈춘다 (turn 취소 = task.cancel()만으로는 부족).
+                self._tools.set_cancel_event(cancel_event)
                 timeout_sec = self._turn_timeout()
                 async with asyncio.timeout(timeout_sec):
                     had_resume = (
@@ -624,15 +680,16 @@ class ClaudeAgentAdapter:
                 queue.put_nowait(ChatEvent(type="done"))
 
             except (asyncio.TimeoutError, TimeoutError):
+                # 진행 중이던 백테스트도 협조적으로 멈추도록 신호 (타임아웃은
+                # aclose 경로를 안 타므로 여기서도 별도로 set 해야 한다).
+                cancel_event.set()
+                # 문구는 pending_actions가 비워지기(drain) 전에 만든다 — 실행
+                # 횟수를 세려면 아직 큐로 옮기지 않은 이번 턴의 행동이 필요하다.
+                message = self.timeout_message(timeout_sec)
                 # 타임아웃 전 실행된 도구 행동 보존 (write_workspace 스냅샷 정보 등)
                 for ev in self._drain_actions():
                     queue.put_nowait(ev)
-                queue.put_nowait(
-                    ChatEvent(
-                        type="error",
-                        message=f"응답 시간 초과({int(timeout_sec)}초) — 다시 시도해 주세요",
-                    )
-                )
+                queue.put_nowait(ChatEvent(type="error", message=message))
             except Exception as e:
                 queue.put_nowait(ChatEvent(type="error", message=str(e)))
             finally:
@@ -647,6 +704,7 @@ class ClaudeAgentAdapter:
                 yield ev
         finally:
             if not task.done():
+                cancel_event.set()  # 진행 중인 백테스트도 다음 체크포인트에서 멈추도록
                 task.cancel()  # 소비자 중단(aclose) 시 생산자도 정리
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task

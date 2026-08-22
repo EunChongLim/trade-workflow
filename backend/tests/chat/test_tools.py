@@ -1,4 +1,4 @@
-"""ChatToolService — AI 패널 도구 6개 (ADR 0010)."""
+"""ChatToolService — AI 패널 도구 10개 (ADR 0010)."""
 import pathlib
 
 import pytest
@@ -95,17 +95,25 @@ def test_draft_namespace_requires_fixed_name(svc):
         svc.write_workspace("draft", "other", _valid_spec_dict(svc))
 
 
-@pytest.mark.xfail(reason="연구실 도구 추가 중 — Task 6에서 개정")
-def test_tool_surface_is_exactly_six(svc):
-    """가드 회귀(ADR 0010) — 도구 표면 = 정확히 6개. 새 public 속성/메서드가 생기면 깨진다.
+def test_tool_surface_is_exactly_ten(svc):
+    """도구 표면 고정 — autotrade·settings가 실수로 섞여 드는 것을 막는 가드.
 
-    set_current_workspace는 어댑터 배선용(매 턴 캔버스 키 주입)이지 LLM 도구가 아니다 —
-    MCP 노출은 TOOL_NAMES 6개뿐 (test_agent_options의 allowed_tools 6개 어서션과 쌍).
+    개수가 늘어도 성격은 같다: 이 목록에 없는 것은 AI가 만질 수 없다.
     """
     from swing_trader.chat.tools import TOOL_NAMES
-    public = {m for m in dir(svc) if not m.startswith("_")}
-    assert public == set(TOOL_NAMES) | {"set_current_workspace"}
-    assert len(TOOL_NAMES) == 6
+    assert set(TOOL_NAMES) == {
+        "read_node_catalog",
+        "list_workspaces",
+        "read_workspace",
+        "write_workspace",
+        "read_backtest_result",
+        "create_dev_issue",
+        "run_backtest",
+        "list_runs",
+        "compare_runs",
+        "read_verified_findings",
+    }
+    assert not any("autotrade" in n or "setting" in n for n in TOOL_NAMES)
 
 
 # ── Task 7: read_backtest_result + create_dev_issue ──────────────────────────

@@ -1,4 +1,4 @@
-"""ChatToolService — 앱 내 AI 패널의 도구 9개 (ADR 0010).
+"""ChatToolService — 앱 내 AI 패널의 도구 10개 (ADR 0010).
 
 FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
 노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
@@ -7,7 +7,7 @@ FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드�
 권한 경계: 이 표면에는 autotrade·settings 접근이 **없다** — 자동매매 활성
 스펙은 spec JSON 사본(AutotradeStore)이라 워크스페이스 쓰기로는 변경 자체가
 불가능하고, 이 서비스가 그 외 변경 경로를 제공하지 않는 것이 가드다
-(test_tool_surface_is_exactly_six가 고정).
+(test_tool_surface_is_exactly_ten가 고정).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
 
 if TYPE_CHECKING:  # 순환 import 회피 — backtest_runner도 chat 패키지 안이라
     from .backtest_runner import BacktestRunner
+    from .findings import FindingsReader
 
 TOOL_NAMES = (
     "read_node_catalog",
@@ -39,6 +40,7 @@ TOOL_NAMES = (
     "run_backtest",
     "list_runs",
     "compare_runs",
+    "read_verified_findings",
 )
 
 
@@ -76,6 +78,7 @@ class ChatToolService:
         on_action: Callable[[dict], None] | None = None,
         backtest_runner: BacktestRunner | None = None,
         cancel_event: threading.Event | None = None,
+        findings: FindingsReader | None = None,
     ) -> None:
         self._workspaces = workspaces
         self._snapshots = snapshots
@@ -86,15 +89,22 @@ class ChatToolService:
         # 실행기 없이 조립되는 기존 테스트가 깨지지 않도록 기본 None —
         # 다만 호출 시엔 명확히 거부한다(run_backtest 참조).
         self._backtest_runner = backtest_runner
-        # Task 6에서 세션 취소와 잇는다 — 지금은 있으면 실행기에 그대로 넘기고
-        # 없으면 None을 넘겨 취소 불가한 실행으로 돈다(기존 동작과 동일).
+        # 어댑터가 매 턴 set_cancel_event로 갱신한다 — 있으면 실행기에 그대로
+        # 넘기고 없으면 None을 넘겨 취소 불가한 실행으로 돈다(기존 동작과 동일).
         self._cancel_event = cancel_event
+        # 검증 기록(ADR·CONTEXT) 열람 — 저장소 것이라 사용자별로 안 쪼갠다
+        # (scratch_root와 같은 이유). 배선 없으면 read_verified_findings가 거부.
+        self._findings = findings
 
     def set_current_workspace(self, workspace: str | None) -> None:
         """현재 대화 중인 캔버스 키 — 어댑터가 매 턴 설정 (전역 1턴 직렬화라 레이스 없음)."""
         if workspace is not None:
             validate_workspace(workspace)
         self._current_workspace = workspace
+
+    def set_cancel_event(self, event: threading.Event | None) -> None:
+        """진행 중 백테스트를 채팅 ⏹가 끊을 수 있게 하는 신호 (턴마다 갱신)."""
+        self._cancel_event = event
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
@@ -379,3 +389,16 @@ class ChatToolService:
             "spec_diff": diff_specs(a.spec_nodes, a.spec_edges, b.spec_nodes, b.spec_edges),
             "period_note": note,
         }
+
+    # ── 검증 기록 열람 ───────────────────────────────────────────────────────
+
+    def read_verified_findings(self, doc: str | None = None) -> dict | list:
+        """이미 검증된 결론(ADR·CONTEXT). doc 생략 시 목록.
+
+        새 전략·파라미터를 제안하기 전에 여기부터 확인하라는 것이 시스템
+        프롬프트의 규칙이다 — 책·데이터로 이미 반증된 아이디어를 그럴듯한
+        일반론으로 재제안한 것이 이 저장소의 가장 비싼 실패였다(findings.py 참조).
+        """
+        if self._findings is None:
+            raise ValueError("이 세션에는 검증 기록 열람이 배선되지 않았다")
+        return self._findings.list() if doc is None else self._findings.read(doc)

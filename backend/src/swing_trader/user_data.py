@@ -452,6 +452,7 @@ class UserStores:
     def _build_chat_manager(self):
         from .chat.agent import ClaudeAgentAdapter
         from .chat.backtest_runner import BacktestRunner
+        from .chat.findings import FindingsReader
         from .chat.session import ChatSessionManager
         from .chat.tools import ChatToolService
 
@@ -467,6 +468,14 @@ class UserStores:
             if self._data_source is not None
             else None
         )
+        # ADR·CONTEXT.md도 개발 이슈 백로그와 같은 이유로 **저장소의 것**이라
+        # 공유한다 — scratch_root(<repo>/.scratch)의 형제 경로가 <repo>/docs,
+        # <repo>/CONTEXT.md다 (main.py가 scratch_root를 parents[3]로 넘기는
+        # 것과 동일한 깊이 관계).
+        repo_root = self._scratch_root.parent
+        findings = FindingsReader(
+            docs_root=repo_root / "docs", context_file=repo_root / "CONTEXT.md"
+        )
         tools = ChatToolService(
             workspaces=self.workspaces,
             snapshots=self.snapshots,
@@ -475,6 +484,7 @@ class UserStores:
             # 저장소에 남지 않는 이슈가 생긴다(제품 데이터가 아니라 개발 산출물).
             scratch_root=self._scratch_root,
             backtest_runner=runner,
+            findings=findings,
         )
         adapter = ClaudeAgentAdapter(
             tools, settings=self.settings, state_dir=chat_dir

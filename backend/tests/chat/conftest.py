@@ -1,10 +1,12 @@
 """chat 도구 테스트 공용 픽스처 — 노드 레지스트리 + 실제 스토어 조립."""
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from swing_trader.chat.backtest_runner import BacktestRunner
+from swing_trader.chat.findings import FindingsReader
 from swing_trader.chat.snapshots import WorkspaceSnapshotStore
 from swing_trader.chat.tools import ChatToolService
 from swing_trader.data_sources import DataSource
@@ -13,6 +15,10 @@ from swing_trader.nodes.library import register_all_nodes
 from swing_trader.nodes.registry import clear_registry
 from swing_trader.run_history import RunHistory
 from swing_trader.workspaces import WorkspaceStore
+
+# 검증 기록(ADR·CONTEXT)은 저장소의 것이라 tmp_path가 아니라 실제 repo 경로를 가리킨다
+# (user_data.py의 FindingsReader 조립과 같은 이유 — scratch_root와 형제 경로).
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +211,9 @@ def svc_with_runner(tmp_path, fake_data_source, actions) -> ChatToolService:
             data_source=fake_data_source,
             run_history=run_history,
             user_data_root=tmp_path,
+        ),
+        findings=FindingsReader(
+            docs_root=_REPO_ROOT / "docs", context_file=_REPO_ROOT / "CONTEXT.md"
         ),
     )
 
