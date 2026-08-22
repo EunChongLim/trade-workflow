@@ -40,3 +40,6 @@ Thumbs.db
 .env
 .env.local
 .gstack/
+
+# superpowers SDD 스크래치 (원장·브리프·리뷰 패키지) — 기록은 git 히스토리다
+.superpowers/
