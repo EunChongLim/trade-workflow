@@ -25,8 +25,10 @@ import {
   getAutotradeStatus,
   getCacheCoverage,
   getNodes,
+  listRunHistory,
   runPipelineStream,
   type PipelineRunHandle,
+  type RunHistoryItem,
 } from "./api";
 import { deriveAutotradeBadge } from "./autotrade-health";
 import {
@@ -50,6 +52,7 @@ import { cloneSubgraph, type Subgraph } from "./canvas-utils";
 import type { CanvasNodeData } from "./CanvasNode";
 import { ChatPanel } from "./ChatPanel";
 import { CockpitView } from "./CockpitView";
+import { LabView } from "./LabView";
 import { LibraryPanel } from "./LibraryPanel";
 import { ParameterPanel } from "./ParameterPanel";
 import { PipelineCanvas, type PipelineCanvasHandle } from "./PipelineCanvas";
@@ -119,8 +122,9 @@ function runResultKey(): string {
 /** 복제·붙여넣기 오프셋 — 원본 위에 정확히 겹쳐 안 보이는 일을 막는다. */
 const DUPLICATE_OFFSET = { x: 40, y: 40 };
 
-/** 첫 화면은 조종석(오늘의 상황판), 작업장(캔버스)은 옆 탭이다 (PRD S2). */
-type MainTab = "cockpit" | "canvas";
+/** 첫 화면은 조종석(오늘의 상황판), 작업장(캔버스)은 옆 탭이다 (PRD S2).
+ *  연구실(lab)은 세 번째 탭 — 대화가 주인공, 그래프·결과는 거울 (Task 8). */
+type MainTab = "cockpit" | "canvas" | "lab";
 
 function loadStoredRunResult(): PipelineResult | null {
   try {
@@ -331,6 +335,112 @@ export default function App() {
     wsKeyRef.current = wsKey;
   });
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
+
+  // ── 연구실(lab) — 실험 목록은 RunHistoryModal과 같은 소스(GET /run-history,
+  // R1) 하나뿐이다. 새 엔드포인트를 만들지 않는다 — list_runs는 AI의 도구이지
+  // 화면 전용 API가 아니라, 두 번째 경로를 두면 사용자와 AI가 다른 목록을 본다.
+  const [labRuns, setLabRuns] = useState<RunHistoryItem[]>([]);
+  const [labRunsStatus, setLabRunsStatus] = useState<"ok" | "error" | "unknown">(
+    "unknown",
+  );
+  const [labRunsError, setLabRunsError] = useState<string | undefined>(undefined);
+  const [selectedLabRun, setSelectedLabRun] = useState<RunHistoryItem | null>(null);
+  // "이번 대화 실행 횟수" — 제한이 아니라 관측(연구실 설계 §1). 캔버스(스레드)가
+  // 바뀌면 다른 대화이므로 0부터 다시 센다.
+  const [labRunCountThisSession, setLabRunCountThisSession] = useState(0);
+
+  // effect 본문에서 setState를 동기 호출하지 않는다(set-state-in-effect 회피,
+  // SettingsModal·AutotradeModal과 같은 관례) — 목록 상태는 오직 fetch의
+  // .then/.catch 안에서만 바뀐다. 재조회 중에도 옛 목록을 계속 보여주는 편이
+  // 매번 "아직 실행한 적 없습니다"로 깜빡이는 것보다 정직하다(옛 데이터는
+  // 여전히 유효한 답이었다 — RunHistoryModal과 달리 여기서는 지우지 않는다).
+  const refreshLabRuns = useCallback(() => {
+    return listRunHistory(wsKey)
+      .then((rows) => {
+        setLabRuns(rows);
+        setLabRunsStatus("ok");
+        setLabRunsError(undefined);
+        return rows;
+      })
+      .catch((e: Error) => {
+        setLabRunsStatus("error");
+        setLabRunsError(e.message);
+        return [] as RunHistoryItem[];
+      });
+  }, [wsKey]);
+
+  // 연구실 탭에 들어갈 때(+ 캔버스 전환) 목록을 새로 읽는다 — RunHistoryModal의
+  // "열 때마다 다시 조회" 관례와 같다.
+  useEffect(() => {
+    if (tab !== "lab") return;
+    void refreshLabRuns();
+  }, [tab, refreshLabRuns]);
+
+  // 캔버스가 바뀌면 다른 연구실이다 — 이전 캔버스의 선택·횟수·목록 상태가
+  // 새 캔버스에 남아 있으면 "지금 이 캔버스 얘기"처럼 잘못 읽힌다. useEffect가
+  // 아니라 **렌더 중 조정**(React 공식 패턴 — "Adjusting state when a prop
+  // changes", useState로 이전 값을 들고 비교. ref는 렌더 중 읽기·쓰기가 금지라
+  // 안 된다 — react-hooks/refs) — set-state-in-effect 규칙과도 충돌하지 않는다.
+  const [labRunsWsKeySeen, setLabRunsWsKeySeen] = useState(wsKey);
+  if (labRunsWsKeySeen !== wsKey) {
+    setLabRunsWsKeySeen(wsKey);
+    setSelectedLabRun(null);
+    setLabRunCountThisSession(0);
+    setLabRunsStatus("unknown");
+    setLabRunsError(undefined);
+    setLabRuns([]);
+  }
+
+  const handleSelectLabRun = useCallback(
+    (runId: string) => {
+      setSelectedLabRun(labRuns.find((r) => r.run_id === runId) ?? null);
+    },
+    [labRuns],
+  );
+
+  // ChatPanel → "이 스레드에서 방금 백테스트를 돌렸다" — 거울이 그 런을
+  // 가리키도록 목록을 새로 읽고 선택한다. mine 게이트는 ChatPanel이 맡는다.
+  const handleBacktestRan = useCallback(
+    (info: { runId: string }) => {
+      setLabRunCountThisSession((c) => c + 1);
+      void refreshLabRuns().then((rows) => {
+        const found = rows.find((r) => r.run_id === info.runId);
+        if (found) setSelectedLabRun(found);
+      });
+    },
+    [refreshLabRuns],
+  );
+
+  // 연구실의 그래프는 캔버스와 같은 스펙을 보여주는 **읽기전용 거울**이지만
+  // 배열까지 공유하지는 않는다 — 폭이 다른 두 ReactFlow 인스턴스가 같은
+  // 배열에 각자 측정값을 되써 넣으면 서로의 치수를 덮어써 흔들린다. 그래서
+  // 원본이 바뀔 때만 한 방향으로 복사하고, 거울 안에서의 변화(선택 등)는
+  // 거울 안에만 머문다.
+  // 렌더 중 조정(useState로 이전 참조와 비교 — ref는 렌더 중 못 읽는다,
+  // react-hooks/refs) — set-state-in-effect 규칙 회피, 위 wsKey 리셋과 같은 이유.
+  const [labMirrorNodes, setLabMirrorNodes] = useState<Node[]>(nodes);
+  const [labMirrorEdges, setLabMirrorEdges] = useState<Edge[]>(edges);
+  const [labMirrorNodesSource, setLabMirrorNodesSource] = useState(nodes);
+  if (labMirrorNodesSource !== nodes) {
+    setLabMirrorNodesSource(nodes);
+    setLabMirrorNodes(nodes);
+  }
+  const [labMirrorEdgesSource, setLabMirrorEdgesSource] = useState(edges);
+  if (labMirrorEdgesSource !== edges) {
+    setLabMirrorEdgesSource(edges);
+    setLabMirrorEdges(edges);
+  }
+  const onLabMirrorNodesChange = useCallback(
+    (changes: NodeChange<Node>[]) =>
+      setLabMirrorNodes((nds) => applyNodeChanges(changes, nds)),
+    [],
+  );
+  const onLabMirrorEdgesChange = useCallback(
+    (changes: EdgeChange<Edge>[]) =>
+      setLabMirrorEdges((eds) => applyEdgeChanges(changes, eds)),
+    [],
+  );
+  const labMirrorNoop = useCallback(() => {}, []);
 
   // 슬롯 소유권 — loadSlot 적용(또는 사용자 실행 시작) 후에만 persist 허용.
   // StrictMode 마운트 cleanup(빈 초기 state)·전환 직후 load 미완 창에서의
@@ -1606,9 +1716,9 @@ export default function App() {
           <nav className={styles.tabs} aria-label="화면 전환">
             <button
               type="button"
-              className={`${styles.tab}${!canvasTab ? ` ${styles.tabActive}` : ""}`}
+              className={`${styles.tab}${tab === "cockpit" ? ` ${styles.tabActive}` : ""}`}
               onClick={() => selectTab("cockpit")}
-              aria-current={!canvasTab ? "page" : undefined}
+              aria-current={tab === "cockpit" ? "page" : undefined}
               title="오늘의 상황판 — 계좌·보유·주문·자동매매·시황·알림"
             >
               오늘
@@ -1621,6 +1731,15 @@ export default function App() {
               title="캔버스 — 노드 라이브러리 · 파라미터 · 결과 · AI 조수"
             >
               캔버스
+            </button>
+            <button
+              type="button"
+              className={`${styles.tab}${tab === "lab" ? ` ${styles.tabActive}` : ""}`}
+              onClick={() => selectTab("lab")}
+              aria-current={tab === "lab" ? "page" : undefined}
+              title="연구실 — AI와 대화하며 스펙을 쓰고 백테스트를 돌립니다"
+            >
+              연구실
             </button>
           </nav>
         )}
@@ -1871,9 +1990,56 @@ export default function App() {
 
       {/* 오늘의 상황판 — 헤더 아래 전 폭. 캔버스 트랙(라이브러리·사이드바)이
           숨어 있어도 열 자체는 남으므로 **모든 열을 가로질러** 배치한다. */}
-      {!canvasTab && (
+      {tab === "cockpit" && (
         <div className={styles.cockpitArea}>
           <CockpitView />
+        </div>
+      )}
+
+      {/* 연구실 — 대화가 주인공, 오른쪽은 거울(그래프 + 결과)이 따라 붙는다
+          (Task 8). 대화는 캔버스 탭과 **같은 캔버스 키 스레드**(currentWorkspaceStr)
+          를 쓴다 — 새 스레드를 만들지 않는다(R2). 실험 목록은 새 엔드포인트가
+          아니라 RunHistoryModal과 같은 GET /run-history(R1). */}
+      {tab === "lab" && (
+        <div className={styles.labArea}>
+          <LabView
+            runs={labRuns}
+            runsStatus={labRunsStatus}
+            runsError={labRunsError}
+            selectedRun={selectedLabRun}
+            runCountThisSession={labRunCountThisSession}
+            onSelectRun={handleSelectLabRun}
+            chatSlot={
+              <ChatPanel
+                currentWorkspace={currentWorkspaceStr}
+                onOpenWorkspace={handleChatOpenWorkspace}
+                onWorkspaceWritten={handleWorkspaceWritten}
+                onBacktestRan={handleBacktestRan}
+                authRefreshKey={authRefreshKey}
+                onOpenSettings={() => {
+                  setSettingsFocusAuth(true);
+                  setSettingsOpen(true);
+                }}
+              />
+            }
+            graphSlot={
+              <ReactFlowProvider>
+                <PipelineCanvas
+                  library={library}
+                  nodes={labMirrorNodes}
+                  edges={labMirrorEdges}
+                  nodeStatus={nodeStatus}
+                  nodeRows={nodeRows}
+                  onNodesChange={onLabMirrorNodesChange}
+                  onEdgesChange={onLabMirrorEdgesChange}
+                  onAddNode={labMirrorNoop}
+                  onConnect={labMirrorNoop}
+                  onSelectionChange={labMirrorNoop}
+                  readOnly
+                />
+              </ReactFlowProvider>
+            }
+          />
         </div>
       )}
 
@@ -2120,12 +2286,18 @@ export default function App() {
       </aside>
       )}
 
-      {canvasMounted && chatOpen && (
+      {/* canvasTab 한정 — 연구실 탭은 같은 스레드를 자기 chatSlot 안에서
+          띄운다(위). 둘 다 마운트하면 같은 캔버스 키 스레드에 소켓이 두 개
+          열려 서로 이벤트를 다투어 받는다. ChatPanel의 상태는 서버 히스토리에서
+          다시 읽으므로(threadKey 이펙트) 탭을 넘나들며 마운트가 바뀌어도
+          "아까 그 얘기"는 그대로 돌아온다. */}
+      {canvasMounted && chatOpen && canvasTab && (
         <div className={`${styles.chatPanel}${hideCanvas}`}>
           <ChatPanel
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}
             onWorkspaceWritten={handleWorkspaceWritten}
+            onBacktestRan={handleBacktestRan}
             authRefreshKey={authRefreshKey}
             onOpenSettings={() => {
               setSettingsFocusAuth(true);

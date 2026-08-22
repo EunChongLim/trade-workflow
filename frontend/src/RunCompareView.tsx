@@ -624,13 +624,13 @@ function renderEntry(
     case "edge-added":
       return (
         <span className={styles.specAdded}>
-          {`+ 연결 추가: ${fmt.labelOfId(e.source)} → ${fmt.labelOfId(e.target)}`}
+          {`+ 연결 추가: ${fmt.labelOfId(e.source)} → ${fmt.labelOfId(e.target)}${e.target_port ? ` (${e.target_port})` : ""}`}
         </span>
       );
     case "edge-removed":
       return (
         <span className={styles.specRemoved}>
-          {`− 연결 삭제: ${fmt.labelOfId(e.source)} → ${fmt.labelOfId(e.target)}`}
+          {`− 연결 삭제: ${fmt.labelOfId(e.source)} → ${fmt.labelOfId(e.target)}${e.target_port ? ` (${e.target_port})` : ""}`}
         </span>
       );
   }

@@ -311,8 +311,12 @@ export interface RunRecordDetail {
     params: Record<string, unknown>;
     disabled?: boolean;
   }>;
-  /** 플로우 시각화용 — target_port 등 부가 필드가 있을 수 있음. */
-  spec_edges: Array<{ source: string; target: string }>;
+  /** 플로우 시각화 + 스펙 diff(target_port로 역할 재배선을 가른다, spec-diff.ts)용. */
+  spec_edges: Array<{
+    source: string;
+    target: string;
+    target_port?: string | null;
+  }>;
 }
 
 export async function listRunHistory(

@@ -1,0 +1,141 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { RunHistoryItem, RunRecordDetail } from "./api";
+import { LabView } from "./LabView";
+
+const getRunRecord = vi.fn();
+
+vi.mock("./api", () => ({
+  getRunRecord: (...args: unknown[]) => getRunRecord(...args),
+}));
+
+function run(runId: string, overrides: Partial<RunHistoryItem> = {}): RunHistoryItem {
+  return {
+    run_id: runId,
+    at: "2026-08-20T01:00:00+00:00",
+    workspace: "user/x",
+    reference_time: null,
+    start_date: "2023-01-01",
+    end_date: "2024-12-31",
+    experiment_index: 3,
+    in_sample_repeat: 1,
+    summary: {
+      total_return: 0.1,
+      cagr: 0.05,
+      excess_cagr: 0.01,
+      max_drawdown: -0.08,
+      sharpe_ratio: 1.1,
+      win_rate: 0.5,
+      trade_count: 40,
+      metrics_version: 2,
+    },
+    ...overrides,
+  };
+}
+
+function detail(runId: string): RunRecordDetail {
+  return {
+    run_id: runId,
+    at: "2026-08-20T01:00:00+00:00",
+    workspace: "user/x",
+    reference_time: null,
+    node_row_counts: {},
+    trade_summaries: [
+      {
+        node_id: "trade",
+        metrics: { metrics_version: 2, total_return: 0.1, trade_count: 40 },
+        diagnostics: {},
+        equity_curve: [],
+        trades: [],
+      },
+    ],
+    spec_nodes: [{ id: "trade", type: "trade", params: {} }],
+    spec_edges: [],
+  };
+}
+
+describe("연구실", () => {
+  it("아직 실행한 적 없으면 '실패'가 아니라 '아직'이라고 말한다", () => {
+    render(<LabView runs={[]} runsStatus="unknown" selectedRun={null} />);
+    expect(screen.getByText(/아직 실행한 적 없습니다/)).toBeInTheDocument();
+    expect(screen.queryByText(/실패/)).not.toBeInTheDocument();
+  });
+
+  it("조회 실패는 실패라고 말한다 — 없다는 뜻이 아니라고 덧붙인다", () => {
+    render(<LabView runs={[]} runsStatus="error" runsError="디스크 오류" selectedRun={null} />);
+    expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+  });
+
+  it("실험이 0건이면 '없음'이다", () => {
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} />);
+    expect(screen.getByText(/실험이 없습니다/)).toBeInTheDocument();
+  });
+
+  it("이번 대화 실행 횟수를 보여준다", () => {
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} runCountThisSession={4} />);
+    expect(screen.getByText(/이번 대화 실행 4회/)).toBeInTheDocument();
+  });
+});
+
+describe("연구실 — 실험 목록과 거울", () => {
+  beforeEach(() => {
+    getRunRecord.mockReset();
+  });
+
+  it("실험 목록 탭에서 런을 고르면 onSelectRun을 부른다", async () => {
+    const user = userEvent.setup();
+    const onSelectRun = vi.fn();
+    render(
+      <LabView
+        runs={[run("r1")]}
+        runsStatus="ok"
+        selectedRun={null}
+        onSelectRun={onSelectRun}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "실험 목록" }));
+    await user.click(screen.getByRole("button", { name: /3번째/ }));
+    expect(onSelectRun).toHaveBeenCalledWith("r1");
+  });
+
+  it("같은 구간을 반복 실행한 런은 몇 회째인지 보여준다 (과최적화 단서)", async () => {
+    const user = userEvent.setup();
+    render(
+      <LabView
+        runs={[run("r1", { in_sample_repeat: 3 })]}
+        runsStatus="ok"
+        selectedRun={null}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "실험 목록" }));
+    expect(screen.getByText(/같은 구간 3회째/)).toBeInTheDocument();
+  });
+
+  it("런을 선택하면 상세를 읽어와 지표를 보여준다", async () => {
+    getRunRecord.mockResolvedValue(detail("r1"));
+    render(<LabView runs={[run("r1")]} runsStatus="ok" selectedRun={run("r1")} />);
+    expect(await screen.findByText("수익")).toBeInTheDocument();
+    expect(getRunRecord).toHaveBeenCalledWith("r1");
+  });
+
+  it("런 상세 조회가 실패하면 '없음'이 아니라 '실패'라고 말한다", async () => {
+    getRunRecord.mockRejectedValue(new Error("HTTP 502"));
+    render(<LabView runs={[run("r1")]} runsStatus="ok" selectedRun={run("r1")} />);
+    expect(await screen.findByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+    expect(screen.getByText(/HTTP 502/)).toBeInTheDocument();
+  });
+
+  it("다른 런으로 선택이 바뀌면 새 런의 상세를 다시 읽는다", async () => {
+    getRunRecord.mockResolvedValue(detail("r2"));
+    const { rerender } = render(
+      <LabView runs={[run("r1"), run("r2")]} runsStatus="ok" selectedRun={run("r1")} />,
+    );
+    await waitFor(() => expect(getRunRecord).toHaveBeenCalledWith("r1"));
+    rerender(
+      <LabView runs={[run("r1"), run("r2")]} runsStatus="ok" selectedRun={run("r2")} />,
+    );
+    await waitFor(() => expect(getRunRecord).toHaveBeenCalledWith("r2"));
+  });
+});

@@ -35,6 +35,15 @@ interface Props {
   onOpenWorkspace: (namespace: string, name: string) => void;
   /** AI 쓰기 → App 배지·새로고침 */
   onWorkspaceWritten: (namespace: string, name: string) => void;
+  /** AI가 **이 스레드**에서 백테스트를 돌렸다 → 연구실 거울(선택 런·실행
+   *  횟수)이 따라간다. 다른 스레드 이벤트에 흔들리지 않도록 `mine`일 때만
+   *  부른다 — workspace_written(전역 배지)과 다른 이유. */
+  onBacktestRan?: (info: {
+    workspace: string | null;
+    runId: string;
+    experimentIndex: number;
+    inSampleRepeat: number;
+  }) => void;
   /** [연결 복구] → 설정 모달의 Claude 연결 섹션으로 이동 (이슈 12 C) */
   onOpenSettings: () => void;
   /** 값이 바뀌면 Claude 연결 상태를 다시 읽는다 — 설정 모달에서 재연결·검증을
@@ -51,6 +60,7 @@ export function ChatPanel({
   currentWorkspace,
   onOpenWorkspace,
   onWorkspaceWritten,
+  onBacktestRan,
   onOpenSettings,
   authRefreshKey = 0,
 }: Props) {
@@ -118,6 +128,10 @@ export function ChatPanel({
   useEffect(() => {
     onWorkspaceWrittenRef.current = onWorkspaceWritten;
   });
+  const onBacktestRanRef = useRef(onBacktestRan);
+  useEffect(() => {
+    onBacktestRanRef.current = onBacktestRan;
+  });
 
   // setAuthStatus는 안정 참조 — deps 빈 useCallback이라 마운트 1회 소켓 핸들러가
   // 잡아도 안전하다(참조가 바뀌지 않아 effect가 재실행되지 않는다).
@@ -149,6 +163,14 @@ export function ChatPanel({
           if (mine) setMessages((prev) => attachAction(prev, action));
           if (action.kind === "workspace_written" && action.namespace && action.name) {
             onWorkspaceWrittenRef.current(action.namespace, action.name);
+          }
+          if (mine && action.kind === "backtest_ran" && action.run_id) {
+            onBacktestRanRef.current?.({
+              workspace: action.workspace ?? null,
+              runId: action.run_id,
+              experimentIndex: action.experiment_index ?? 0,
+              inSampleRepeat: action.in_sample_repeat ?? 1,
+            });
           }
         } else if (event.type === "done" || event.type === "cancelled" || event.type === "error") {
           // 턴 종료 후 늦게 도착하는 cancelled(완료-취소 동시 라운드 엣지)는

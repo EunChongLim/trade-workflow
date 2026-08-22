@@ -19,6 +19,11 @@ export interface SpecNodeSnapshot {
 export interface SpecEdgeSnapshot {
   source: string;
   target: string;
+  /** 역할 포트(발굴/청산 등) — Trade 노드처럼 같은 두 노드 사이에 역할이
+   *  다른 연결이 있을 수 있다. 백엔드 `spec_fingerprint`·`run_compare.py`가
+   *  이미 이 필드로 "같은 연결인가"를 가른다 — 여기서 빠지면 역할 재배선이
+   *  화면 diff에는 안 잡히는 간극이 생긴다 (이전 이슈의 지적, 정정됨). */
+  target_port?: string | null;
 }
 
 export interface SpecSnapshot {
@@ -44,8 +49,18 @@ export type SpecDiffEntry =
       before: boolean;
       after: boolean;
     }
-  | { kind: "edge-added"; source: string; target: string }
-  | { kind: "edge-removed"; source: string; target: string };
+  | {
+      kind: "edge-added";
+      source: string;
+      target: string;
+      target_port?: string | null;
+    }
+  | {
+      kind: "edge-removed";
+      source: string;
+      target: string;
+      target_port?: string | null;
+    };
 
 export interface SpecDiff {
   /** 차이 0건 — "기간 또는 데이터만 다르다"고 말할 수 있는 상태. */
@@ -166,30 +181,42 @@ export function diffPipelineSpecs(a: SpecSnapshot, b: SpecSnapshot): SpecDiff {
   // 짝짓기로 id가 다른 노드는 A쪽 id로 정규화해야 "같은 연결"이 어긋나지 않는다.
   const bIdToA = new Map<string, string>();
   for (const [an, bn] of pairs) bIdToA.set(bn.id, an.id);
+  // 역할 포트 정규화 — 백엔드 `_edge_key`(run_compare.py)와 같은 규칙:
+  // 없음/null/빈 문자열을 전부 ""로 모은다. 이 필드를 빼면 발굴↔청산처럼
+  // 포트만 바뀐 재배선(전략이 달라지는 변화)이 "같은 연결"로 묻힌다.
+  const portOf = (e: SpecEdgeSnapshot) => e.target_port ?? "";
   // 키 구분자는 **id에 절대 나올 수 없어야** 한다. `a->b`+`c`와 `a`+`b->c`가
   // 같은 문자열이 되면 서로 다른 두 엣지가 하나로 묻힌다 — 워크스페이스 JSON·
   // 수기 편집 스펙의 id는 임의 문자열이라 이론상 가능하다. JSON.stringify는
   // 텍스트 안전(NUL 같은 제어문자 없음)하면서 충돌이 불가능하다.
-  const key = (e: SpecEdgeSnapshot) => JSON.stringify([e.source, e.target]);
+  const key = (e: SpecEdgeSnapshot) =>
+    JSON.stringify([e.source, e.target, portOf(e)]);
   const aEdges = new Map(a.edges.map((e) => [key(e), e]));
   const bEdges = new Map(
     b.edges.map((e) => {
       const norm = {
         source: bIdToA.get(e.source) ?? e.source,
         target: bIdToA.get(e.target) ?? e.target,
+        target_port: e.target_port,
       };
       return [key(norm), norm];
     }),
   );
   const edgeAdded: SpecDiffEntry[] = [...bEdges]
     .filter(([k]) => !aEdges.has(k))
-    .map(([, e]) => ({ kind: "edge-added", source: e.source, target: e.target }));
+    .map(([, e]) => ({
+      kind: "edge-added",
+      source: e.source,
+      target: e.target,
+      target_port: e.target_port,
+    }));
   const edgeRemoved: SpecDiffEntry[] = [...aEdges]
     .filter(([k]) => !bEdges.has(k))
     .map(([, e]) => ({
       kind: "edge-removed",
       source: e.source,
       target: e.target,
+      target_port: e.target_port,
     }));
 
   const entries = [

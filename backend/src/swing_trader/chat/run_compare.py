@@ -1,11 +1,11 @@
 """두 런의 스펙 차이 — ``spec_fingerprint``(run_history.py)와 같은 필드를 본다.
 
 비교 항목: 노드 ``id·type·params·disabled``, 엣지 ``source·target·target_port``.
-프론트 ``spec-diff.ts``는 아직 엣지를 ``source·target``만 보고 ``target_port``는
-보지 않는다 — 역할 포트만 바뀐 재배선(발굴↔청산 재배선처럼 전략이 달라지는
-변화)이 AI 쪽 diff에는 잡히고 화면 diff에는 안 잡히는 간극이 지금 존재한다.
-프론트가 따라잡을 때까지는 이 간극을 감수한다 — 더 넓게 보는 쪽이 안전하다
-(``spec_fingerprint``의 근거와 동일: 포트만 다른데 같은 실험으로 셀 수 없다).
+프론트 ``spec-diff.ts``도 이제 엣지를 ``source·target·target_port``로 본다 —
+역할 포트만 바뀐 재배선(발굴↔청산 재배선처럼 전략이 달라지는 변화)이 AI 쪽
+diff와 화면 diff에서 같게 잡힌다(연구실 태스크 8, R3). 두 구현이 갈라지면
+사용자와 AI가 "무엇이 달랐나"를 다르게 보는 재현성 사고가 나므로, 필드 하나를
+더하거나 뺄 때는 항상 이 두 파일을 같이 고친다.
 """
 
 from __future__ import annotations

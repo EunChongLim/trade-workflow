@@ -177,6 +177,54 @@ describe("diffPipelineSpecs", () => {
     });
   });
 
+  it("역할 포트만 바뀐 재배선은 같은 연결로 묻히지 않는다 (target_port)", () => {
+    // 발굴↔청산 재배선처럼 source·target은 그대로인데 역할 포트만 바뀌는
+    // 경우 — 전략이 달라지는 변화인데 source/target만 보면 무차이로 읽힌다.
+    const nodes: SpecNodeSnapshot[] = [
+      { id: "liq", type: "liquidation_rule" },
+      { id: "trade", type: "trade" },
+    ];
+    const a: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "liq", target: "trade", target_port: "발굴" }],
+    };
+    const b: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "liq", target: "trade", target_port: "청산" }],
+    };
+
+    const diff = diffPipelineSpecs(a, b);
+    expect(diff.identical).toBe(false);
+    expect(diff.entries).toContainEqual({
+      kind: "edge-removed",
+      source: "liq",
+      target: "trade",
+      target_port: "발굴",
+    });
+    expect(diff.entries).toContainEqual({
+      kind: "edge-added",
+      source: "liq",
+      target: "trade",
+      target_port: "청산",
+    });
+  });
+
+  it("포트 없음과 빈 문자열은 같은 연결로 본다 (백엔드 _edge_key와 같은 정규화)", () => {
+    const nodes: SpecNodeSnapshot[] = [
+      { id: "liq", type: "liquidation_rule" },
+      { id: "trade", type: "trade" },
+    ];
+    const a: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "liq", target: "trade" }],
+    };
+    const b: SpecSnapshot = {
+      nodes,
+      edges: [{ source: "liq", target: "trade", target_port: "" }],
+    };
+    expect(diffPipelineSpecs(a, b).identical).toBe(true);
+  });
+
   it("구분자를 품은 id도 엣지가 묻히지 않는다 (키 충돌 회귀)", () => {
     // `a->b`+`c` 와 `a`+`b->c` — 문자열 연결 키였다면 둘 다 "a->b->c"라
     // 서로 다른 두 엣지가 하나로 묻힌다.

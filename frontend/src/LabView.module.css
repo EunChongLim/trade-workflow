@@ -1,0 +1,129 @@
+/* 연구실 — 왼쪽 대화(주인공) · 오른쪽 거울(그래프 + 결과), 동등 폭 2열.
+   App.module.css의 `.cockpitArea`처럼 헤더 아래 전 열을 가로지르는 자리에
+   얹힌다 — 여기서는 그 안쪽 2열 배치만 맡는다. */
+.lab {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.chatColumn {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mirrorColumn {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mirrorHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.counter {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.graph {
+  flex: 1 1 40%;
+  min-height: 200px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.paneTabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.paneTab {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.paneTab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.paneTabActive {
+  background: var(--brand-navy);
+  border-color: var(--brand-navy);
+  color: var(--accent-fg);
+}
+
+.pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+}
+
+.empty {
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 16px 0;
+}
+
+.runList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.runItem {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-body);
+  cursor: pointer;
+}
+
+.runItem:hover {
+  background: var(--bg-hover);
+}
+
+.runItemActive {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
