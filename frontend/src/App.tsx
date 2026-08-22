@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ReactFlowProvider,
   addEdge,
@@ -234,6 +236,37 @@ export default function App() {
   // 처음부터 숨긴 채 마운트하면 크기 0에서 fitView가 돌아 엉뚱한 뷰포트가
   // 남으므로, **처음 캔버스 탭에 들어갈 때** 마운트한다.
   const [canvasMounted, setCanvasMounted] = useState(canvasTab);
+  // ChatPanel은 **정확히 한 번**만 마운트된다 — 캔버스↔연구실을 오가며 다시
+  // 만들면 소켓이 끊겨 진행 중인 턴이 죽는다(리뷰 Critical, /ws/chat은
+  // per-connection이지 브로드캐스트가 아니다). 캔버스·연구실 둘 중 하나를
+  // **처음** 들어가는 순간 두 자리(도킹·연구실)를 모두 마련해 두고, 그 뒤로는
+  // createPortal로 대상만 옮긴다 — 아직 안 가본 탭으로 처음 넘어가는 순간에도
+  // 자리가 이미 있어야 하므로(늦게 만들면 그 한 틱 동안 자리가 없어 마운트이
+  // 끊긴다), 두 자리를 항상 같이 만든다.
+  //
+  // **container를 바꾸는 createPortal은 그 자체로 재마운트를 일으킨다** —
+  // React는 Portal 파이버를 `containerInfo`로 비교해서 바뀌면 다른 포탈로
+  // 보고 언마운트+재마운트한다(실측: 최초 시도에서 마운트 횟수가 늘었다,
+  // App.lab-tab.test.tsx의 마운트-횟수 테스트가 이걸 잡아냈다). 그래서
+  // container는 **절대 안 바뀌는 detached 노드 하나**로 고정하고, 그 노드를
+  // tab이 바뀔 때마다 알맞은 자리로 **순수 DOM 이동**(appendChild)만 시킨다 —
+  // React 조정 밖의 일이라 언마운트로 보이지 않는다.
+  const [chatInfraMounted, setChatInfraMounted] = useState(canvasTab);
+  // 연구실의 그래프 거울(PipelineCanvas)은 캔버스 탭과 같은 이유로 **처음
+  // 연구실 탭에 들어갈 때만** 마운트한다 — 숨은 채(폭 0) 마운트하면 ReactFlow의
+  // fitView가 엉뚱한 뷰포트로 굳는다(PipelineCanvas.tsx의 fitView 주석과 동일
+  // 문제). 채팅 자리(위)와 달리 이건 탭을 실제로 봐야만 안전하다.
+  const [labGraphMounted, setLabGraphMounted] = useState(false);
+  const [chatHost] = useState(() => {
+    const el = document.createElement("div");
+    el.style.display = "flex";
+    el.style.flexDirection = "column";
+    el.style.height = "100%";
+    el.style.minHeight = "0";
+    return el;
+  });
+  const dockChatPlaceholderRef = useRef<HTMLDivElement | null>(null);
+  const labChatPlaceholderRef = useRef<HTMLDivElement | null>(null);
   const [library, setLibrary] = useState<NodeMeta[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   // 드래프트 복원은 노드·엣지를 **같은 읽기에서 한 번에** 시드한다.
@@ -351,9 +384,12 @@ export default function App() {
 
   // effect 본문에서 setState를 동기 호출하지 않는다(set-state-in-effect 회피,
   // SettingsModal·AutotradeModal과 같은 관례) — 목록 상태는 오직 fetch의
-  // .then/.catch 안에서만 바뀐다. 재조회 중에도 옛 목록을 계속 보여주는 편이
-  // 매번 "아직 실행한 적 없습니다"로 깜빡이는 것보다 정직하다(옛 데이터는
-  // 여전히 유효한 답이었다 — RunHistoryModal과 달리 여기서는 지우지 않는다).
+  // .then/.catch 안에서만 바뀐다. 재조회가 **진행 중인 동안**에는 이전 상태를
+  // 그대로 둔다(매번 "아직 불러오지 않았습니다"로 되돌리며 깜빡이지 않는다) —
+  // 다만 조회가 **실패로 끝나면** rows는 비운다. LabView는 runsStatus==="error"
+  // 일 때 목록을 아예 렌더하지 않으므로(LoadFailure만 말한다) 옛 rows를 들고
+  // 있어 봐야 아무 데도 안 쓰이는 죽은 상태이고, 남겨 두면 "실패 배너 옆에
+  // 옛 결과가 보인다"는 오해를 부른다 — 실패와 없음을 섞지 않는다(리뷰 Minor 2).
   const refreshLabRuns = useCallback(() => {
     return listRunHistory(wsKey)
       .then((rows) => {
@@ -363,6 +399,7 @@ export default function App() {
         return rows;
       })
       .catch((e: Error) => {
+        setLabRuns([]);
         setLabRunsStatus("error");
         setLabRunsError(e.message);
         return [] as RunHistoryItem[];
@@ -1635,13 +1672,30 @@ export default function App() {
   // wsKey와 달리 드래프트를 undefined로 표현 (ChatPanel은 "캔버스 없음" 의미).
   const currentWorkspaceStr = currentWorkspace ? wsKey : undefined;
 
-  /** 탭 전환 — 캔버스는 처음 들어갈 때 마운트하고, 그 뒤로는 숨기기만 한다. */
+  /** 탭 전환 — 캔버스는 처음 들어갈 때 마운트하고, 그 뒤로는 숨기기만 한다.
+   *  채팅 두 자리(도킹·연구실)는 캔버스·연구실 중 **먼저** 들어가는 탭에서
+   *  함께 마련한다 — 아직 안 가본 쪽 탭으로 넘어갈 때도 자리가 이미 있어야
+   *  ChatPanel이 안 끊긴다. */
   const selectTab = (next: MainTab) => {
     setTab(next);
     if (next === "canvas") setCanvasMounted(true);
+    if (next === "canvas" || next === "lab") setChatInfraMounted(true);
+    if (next === "lab") setLabGraphMounted(true);
   };
   /** 캔버스 영역(라이브러리·캔버스·사이드바·AI 패널)에 붙는 숨김 클래스. */
   const hideCanvas = canvasTab ? "" : ` ${styles.hiddenArea}`;
+  /** 도킹 채팅 자리는 캔버스 탭 + chatOpen일 때만 보인다 — chatOpen을 끄면
+   *  ChatPanel 자체가 언마운트되므로(아래) 빈 칸만 남지 않게 자리도 숨긴다. */
+  const chatDockVisible = canvasTab && chatOpen;
+
+  // 채팅 DOM 노드를 tab이 바뀔 때마다 알맞은 자리로 옮긴다 — container가
+  // 고정이라 React는 이 이동을 모르고(reconciliation 밖), ChatPanel은 계속
+  // 같은 파이버로 남는다. 커밋 직후(paint 전) 옮겨야 자리 이동이 안 보인다.
+  useLayoutEffect(() => {
+    const target =
+      tab === "lab" ? labChatPlaceholderRef.current : dockChatPlaceholderRef.current;
+    target?.appendChild(chatHost);
+  }, [tab, chatHost, chatInfraMounted]);
 
   return (
     <div
@@ -1999,9 +2053,16 @@ export default function App() {
       {/* 연구실 — 대화가 주인공, 오른쪽은 거울(그래프 + 결과)이 따라 붙는다
           (Task 8). 대화는 캔버스 탭과 **같은 캔버스 키 스레드**(currentWorkspaceStr)
           를 쓴다 — 새 스레드를 만들지 않는다(R2). 실험 목록은 새 엔드포인트가
-          아니라 RunHistoryModal과 같은 GET /run-history(R1). */}
-      {tab === "lab" && (
-        <div className={styles.labArea}>
+          아니라 RunHistoryModal과 같은 GET /run-history(R1).
+          채팅 자리(chatSlot)는 캔버스·연구실 둘 중 먼저 들어간 탭에서 함께
+          마련한 자리라 `chatInfraMounted` 기준으로 마운트한다 — `tab === "lab"`만
+          보면 아직 안 가본 연구실로 처음 넘어가는 순간 자리가 없어 ChatPanel이
+          끊긴다(리뷰 Critical). 그래프 거울은 fitView 때문에 실제로 보일 때만
+          안전해 `labGraphMounted`로 따로 늦춘다. */}
+      {owner && chatInfraMounted && (
+        <div
+          className={`${styles.labArea}${tab === "lab" ? "" : ` ${styles.hiddenArea}`}`}
+        >
           <LabView
             runs={labRuns}
             runsStatus={labRunsStatus}
@@ -2010,34 +2071,26 @@ export default function App() {
             runCountThisSession={labRunCountThisSession}
             onSelectRun={handleSelectLabRun}
             chatSlot={
-              <ChatPanel
-                currentWorkspace={currentWorkspaceStr}
-                onOpenWorkspace={handleChatOpenWorkspace}
-                onWorkspaceWritten={handleWorkspaceWritten}
-                onBacktestRan={handleBacktestRan}
-                authRefreshKey={authRefreshKey}
-                onOpenSettings={() => {
-                  setSettingsFocusAuth(true);
-                  setSettingsOpen(true);
-                }}
-              />
+              <div ref={labChatPlaceholderRef} className={styles.chatHostFill} />
             }
             graphSlot={
-              <ReactFlowProvider>
-                <PipelineCanvas
-                  library={library}
-                  nodes={labMirrorNodes}
-                  edges={labMirrorEdges}
-                  nodeStatus={nodeStatus}
-                  nodeRows={nodeRows}
-                  onNodesChange={onLabMirrorNodesChange}
-                  onEdgesChange={onLabMirrorEdgesChange}
-                  onAddNode={labMirrorNoop}
-                  onConnect={labMirrorNoop}
-                  onSelectionChange={labMirrorNoop}
-                  readOnly
-                />
-              </ReactFlowProvider>
+              labGraphMounted ? (
+                <ReactFlowProvider>
+                  <PipelineCanvas
+                    library={library}
+                    nodes={labMirrorNodes}
+                    edges={labMirrorEdges}
+                    nodeStatus={nodeStatus}
+                    nodeRows={nodeRows}
+                    onNodesChange={onLabMirrorNodesChange}
+                    onEdgesChange={onLabMirrorEdgesChange}
+                    onAddNode={labMirrorNoop}
+                    onConnect={labMirrorNoop}
+                    onSelectionChange={labMirrorNoop}
+                    readOnly
+                  />
+                </ReactFlowProvider>
+              ) : null
             }
           />
         </div>
@@ -2286,13 +2339,23 @@ export default function App() {
       </aside>
       )}
 
-      {/* canvasTab 한정 — 연구실 탭은 같은 스레드를 자기 chatSlot 안에서
-          띄운다(위). 둘 다 마운트하면 같은 캔버스 키 스레드에 소켓이 두 개
-          열려 서로 이벤트를 다투어 받는다. ChatPanel의 상태는 서버 히스토리에서
-          다시 읽으므로(threadKey 이펙트) 탭을 넘나들며 마운트가 바뀌어도
-          "아까 그 얘기"는 그대로 돌아온다. */}
-      {canvasMounted && chatOpen && canvasTab && (
-        <div className={`${styles.chatPanel}${hideCanvas}`}>
+      {/* 도킹 채팅 자리 — 빈 그릇만 둔다. ChatPanel의 실제 DOM(chatHost)은
+          useLayoutEffect가 tab에 따라 이 자리나 연구실 자리로 옮긴다. */}
+      {chatInfraMounted && (
+        <div
+          ref={dockChatPlaceholderRef}
+          className={`${styles.chatPanel}${chatDockVisible ? "" : ` ${styles.hiddenArea}`}`}
+        />
+      )}
+
+      {/* ChatPanel은 단 하나, container가 절대 안 바뀌는 chatHost에만 렌더된다
+          (리뷰 Critical) — container를 tab별로 바꾸면 React가 다른 Portal로
+          보고 언마운트+재마운트한다(실측, App.lab-tab.test.tsx 마운트-횟수
+          테스트). 그 노드 자체를 알맞은 자리로 옮기는 일은 위 useLayoutEffect가
+          맡는다. 연구실에서는 chatOpen 토글과 무관하게 항상 보인다 — 왼쪽 열이
+          곧 대화이므로 접는 개념이 없다. */}
+      {(tab === "lab" || chatOpen) &&
+        createPortal(
           <ChatPanel
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}
@@ -2303,9 +2366,9 @@ export default function App() {
               setSettingsFocusAuth(true);
               setSettingsOpen(true);
             }}
-          />
-        </div>
-      )}
+          />,
+          chatHost,
+        )}
     </div>
   );
 }

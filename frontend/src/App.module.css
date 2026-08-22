@@ -202,6 +202,16 @@
   overflow: hidden;
 }
 
+/* 연구실 chatSlot의 portal 대상 — ChatPanel의 `.panel`이 height:100%를 쓰므로
+   부모 체인이 전부 definite height를 가져야 한다(LabView.module.css의
+   .chatColumn은 display:flex라 이 자리도 flex 항목이어야 채워진다). */
+.chatHostFill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .headerProgress {
   flex: 1 1 auto;
   min-width: 0;

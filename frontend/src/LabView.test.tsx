@@ -57,9 +57,12 @@ function detail(runId: string): RunRecordDetail {
 }
 
 describe("연구실", () => {
-  it("아직 실행한 적 없으면 '실패'가 아니라 '아직'이라고 말한다", () => {
+  it("아직 조회한 적 없으면 '실패'가 아니라 '아직 불러오지 않았다'고 말한다", () => {
+    // unknown = "아직 조회한 적 없음"이지 "아직 실행한 적 없음"이 아니다 —
+    // 조회 중인데 "실행한 적 없다"고 말하면 세상에 대한 거짓 주장이 된다
+    // (리뷰 Minor 1, 3분법 정의 위반).
     render(<LabView runs={[]} runsStatus="unknown" selectedRun={null} />);
-    expect(screen.getByText(/아직 실행한 적 없습니다/)).toBeInTheDocument();
+    expect(screen.getByText(/아직 불러오지 않았습니다/)).toBeInTheDocument();
     expect(screen.queryByText(/실패/)).not.toBeInTheDocument();
   });
 
