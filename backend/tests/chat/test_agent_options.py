@@ -59,6 +59,25 @@ def test_build_options_allowed_tools_exactly_ten_mcp(adapter):
     assert len(opts.allowed_tools) == 10
 
 
+def test_registered_mcp_tools_match_tool_names(adapter):
+    """create_sdk_mcp_server(tools=[...])에 실제 등록된 도구 이름 == TOOL_NAMES.
+
+    allowed_tools는 TOOL_NAMES에서 동적으로 만들어지므로, TOOL_NAMES에 이름만
+    추가하고 tools=[...] 등록(_build_mcp_server의 create_sdk_mcp_server 호출)에
+    새 @tool 함수를 넣는 걸 깜빡해도 위 test_build_options_allowed_tools_*는
+    통과한다 — allowed_tools 쪽은 그냥 TOOL_NAMES를 그대로 베낀 것이지, 실제
+    MCP 서버가 그 도구를 갖고 있는지 확인하지 않는다(Task 6에서 실제로 이 틈이
+    있었다). MCP 서버가 tools/list에 무엇을 응답하는지 직접 물어야 잡힌다.
+    """
+    from mcp.types import ListToolsRequest
+
+    instance = adapter._mcp_server["instance"]
+    handler = instance.request_handlers[ListToolsRequest]
+    result = asyncio.run(handler(ListToolsRequest(method="tools/list")))
+    registered = {t.name for t in result.root.tools}
+    assert registered == set(TOOL_NAMES)
+
+
 # ── C1: OAuth 강제 — 프로세스 환경에서 키 제거 ────────────────────────────
 
 def test_anthropic_api_key_removed_from_environ(tmp_path, svc, monkeypatch):

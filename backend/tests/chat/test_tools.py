@@ -114,6 +114,12 @@ def test_tool_surface_is_exactly_ten(svc):
         "read_verified_findings",
     }
     assert not any("autotrade" in n or "setting" in n for n in TOOL_NAMES)
+    # dir() 절반이 진짜 가드다 — TOOL_NAMES만 보면 누가 read_settings(self) 같은
+    # public 메서드를 추가하고 TOOL_NAMES에 올리는 걸 깜빡해도 이 assert는 그냥
+    # 통과한다. dir(svc)와 맞대야 "TOOL_NAMES에 없는 public 메서드가 생겼다"는
+    # 사고(ADR 0010이 막으려는 바로 그 실수)를 잡는다.
+    public = {m for m in dir(svc) if not m.startswith("_")}
+    assert public == set(TOOL_NAMES) | {"set_current_workspace", "set_cancel_event"}
 
 
 # ── Task 7: read_backtest_result + create_dev_issue ──────────────────────────
