@@ -13,17 +13,25 @@ const VALID_EVENT_TYPES = new Set([
 ]);
 
 export interface ChatAction {
-  kind: "workspace_written" | "issue_created" | "backtest_result_read";
+  kind:
+    | "workspace_written"
+    | "issue_created"
+    | "backtest_result_read"
+    | "backtest_ran";
   namespace?: string;
   name?: string;
   created?: boolean;
   snapshot_saved?: boolean;
   path?: string;
   title?: string;
-  /** backtest_result_read */
+  /** backtest_result_read / backtest_ran */
   workspace?: string | null;
   at?: string;
   run_id?: string;
+  /** backtest_ran — AI가 이 캔버스에서 몇 번째로 돌린 실험인가 */
+  experiment_index?: number;
+  /** backtest_ran — 같은 스펙+구간 반복 횟수. 2 이상이면 과최적화 경고 */
+  in_sample_repeat?: number;
 }
 
 export interface ChatEvent {

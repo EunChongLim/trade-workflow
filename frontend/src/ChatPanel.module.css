@@ -214,6 +214,20 @@
   background: var(--accent-hover);
 }
 
+/* 과최적화 경고 배지 — backtest_ran 카드, 같은 구간 2회째부터 (authCard와
+   동형의 경고 토큰 재사용, 새 색 발명하지 않음). */
+.warnBadge {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning-fg);
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
+  border-radius: 5px;
+  padding: 3px 7px;
+  line-height: 1.4;
+}
+
 /* busy 표시 */
 .busy {
   font-size: 12px;

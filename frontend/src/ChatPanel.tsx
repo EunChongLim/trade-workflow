@@ -724,14 +724,15 @@ function MessageBubble({
 
 // ── 행동 카드 ────────────────────────────────────────────────────────────────
 
-function ActionCard({
+export function ActionCard({
   action,
   onOpenWorkspace,
   onRestore,
 }: {
   action: ChatAction;
-  onOpenWorkspace: (namespace: string, name: string) => void;
-  onRestore: (namespace: string, name: string) => void;
+  /** workspace_written 카드에서만 쓰인다 — 다른 kind는 넘기지 않아도 된다. */
+  onOpenWorkspace?: (namespace: string, name: string) => void;
+  onRestore?: (namespace: string, name: string) => void;
 }) {
   if (action.kind === "workspace_written") {
     const ns = action.namespace ?? "";
@@ -747,7 +748,7 @@ function ActionCard({
           <button
             type="button"
             className={styles.actionButton}
-            onClick={() => onOpenWorkspace(ns, name)}
+            onClick={() => onOpenWorkspace?.(ns, name)}
           >
             열기
           </button>
@@ -755,7 +756,7 @@ function ActionCard({
             <button
               type="button"
               className={styles.actionButton}
-              onClick={() => onRestore(ns, name)}
+              onClick={() => onRestore?.(ns, name)}
               title="직전 스냅샷 상태로 복원 (AI 수정·사용자 저장 덮어쓰기가 백업을 공유)"
             >
               되돌리기
@@ -783,6 +784,25 @@ function ActionCard({
         <span className={styles.actionLabel}>
           📊 {action.workspace ?? "(외부 실행)"}의 {at} 실행 결과 읽음
         </span>
+      </div>
+    );
+  }
+
+  if (action.kind === "backtest_ran") {
+    const repeat = action.in_sample_repeat ?? 1;
+    return (
+      <div className={styles.actionCard}>
+        <span className={styles.actionLabel}>
+          🧪 <code>{action.workspace ?? ""}</code>에서 {action.experiment_index}
+          번째 실험 백테스트 실행
+        </span>
+        {repeat >= 2 && (
+          // 같은 구간을 반복해 맞추는 것이 AI 자율 실행의 가장 큰 위험이다.
+          // 막지 않고 보이게 한다 (연구실 설계 §4).
+          <strong className={styles.warnBadge}>
+            같은 구간 {repeat}회째 — 과최적화 경고
+          </strong>
+        )}
       </div>
     );
   }
