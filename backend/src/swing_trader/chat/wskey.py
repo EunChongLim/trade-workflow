@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 
-ALLOWED_NAMESPACES = frozenset({"user", "claude"})  # api/workspaces.py와 동일 규약
+from ..workspaces import ALLOWED_NAMESPACES  # 단일 원천 (workspaces/store.py)
+
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")  # tools.py가 import해 단일 원천으로 공유
 
 DRAFT = "draft"

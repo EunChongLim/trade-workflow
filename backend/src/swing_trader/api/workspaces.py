@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from ..dependencies import get_snapshots, get_workspaces, user_stores_of
 from ..nodes import PipelineSpec
 from ..workspaces import (
+    ALLOWED_NAMESPACES,
     RESERVED_NAMES,
     Workspace,
     WorkspaceBroker,
@@ -29,8 +30,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# ADR 0007 결정 2번 — namespace 화이트리스트. 그 외 prefix는 422.
-ALLOWED_NAMESPACES = frozenset({"user", "claude"})
+# ADR 0007 결정 2번 — namespace 화이트리스트. 그 외 prefix는 422. (단일 원천: workspaces/store.py)
 # 이름 규약 — `[a-zA-Z0-9_-]+` (slash/dot/공백 금지 — path-traversal·디스크 안전).
 NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 

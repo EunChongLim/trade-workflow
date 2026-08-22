@@ -34,6 +34,17 @@ def is_reserved_name(name: str) -> bool:
     return name.upper() in RESERVED_NAMES
 
 
+# 네임스페이스 화이트리스트 — **단일 원천**. 채팅 도구(chat/wskey.py)와
+# REST(api/workspaces.py)가 같은 객체를 import한다. 예전엔 두 곳에 따로
+# 선언돼 있어 한쪽만 고치면 "AI는 저장되는데 화면은 404"가 났다.
+#   user   = 사용자의 캔버스
+#   claude = 외부 Claude Code 세션이 밀어 넣는 제안 (ADR 0007, 읽기 전용 협업)
+#   ai     = 앱 내 AI의 실험실 (2026-08-22 연구실 설계) — AI가 자기 시행착오를
+#            쌓는 기본 자리. 사용자 캔버스를 오염시키지 않기 위한 것이지 벽은
+#            아니다 (AI는 user/*·draft도 계속 쓸 수 있다).
+ALLOWED_NAMESPACES = frozenset({"user", "claude", "ai"})
+
+
 class Workspace(BaseModel):
     namespace: str
     name: str

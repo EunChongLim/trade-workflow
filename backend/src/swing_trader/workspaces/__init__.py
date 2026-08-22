@@ -6,6 +6,7 @@
 
 from .broker import WorkspaceBroker, WorkspaceEvent
 from .store import (
+    ALLOWED_NAMESPACES,
     RESERVED_NAMES,
     Workspace,
     WorkspaceMeta,
@@ -14,6 +15,7 @@ from .store import (
 )
 
 __all__ = [
+    "ALLOWED_NAMESPACES",
     "RESERVED_NAMES",
     "Workspace",
     "WorkspaceBroker",
