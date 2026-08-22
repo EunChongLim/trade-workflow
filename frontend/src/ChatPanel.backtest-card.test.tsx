@@ -39,6 +39,21 @@ describe("백테스트 실행 카드", () => {
     expect(screen.getByText(/같은 구간 3회째/)).toBeInTheDocument();
   });
 
+  it("경계값 — 같은 구간 2회째부터 경고가 뜬다", () => {
+    render(
+      <ActionCard
+        action={{
+          kind: "backtest_ran",
+          workspace: "ai/exp-1",
+          run_id: "r2",
+          experiment_index: 2,
+          in_sample_repeat: 2,
+        }}
+      />,
+    );
+    expect(screen.getByText(/같은 구간 2회째/)).toBeInTheDocument();
+  });
+
   it("첫 실행에는 경고를 띄우지 않는다", () => {
     render(
       <ActionCard
