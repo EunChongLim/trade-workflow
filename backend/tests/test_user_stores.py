@@ -147,6 +147,19 @@ def test_a_failing_migration_does_not_break_the_app(tmp_path, monkeypatch):
 # `set_data_source`가 따로 필요하다.
 
 
+def _wired_backtest_runner(stores):
+    """``stores._data_source``가 아니라 ``run_backtest``가 실제로 쓰는 값을 본다.
+
+    사설 필드(``_data_source``)만 확인하면 ``UserStores._build_chat_manager``의
+    ``if self._data_source is not None`` 배선이 깨져도(예: 조건을 실수로 뒤집어
+    항상 ``None``을 넘기게 돼도) 테스트는 그대로 초록이다 — 그 회귀가 프로덕션에서
+    내는 증상이 바로 "run_backtest"가 "이 세션에는 백테스트 실행기가 배선되지
+    않았다"로 조용히 죽는 것이었다. 그래서 ``chat_manager`` 밑까지 실제로 내려가
+    ``ChatToolService``가 쥔 실행기를 직접 본다.
+    """
+    return stores.chat_manager._adapter._tools._backtest_runner
+
+
 def test_data_source_passed_at_construction_flows_to_user_stores(tmp_path):
     fake = object()
     registry = UserStoreRegistry(
@@ -154,6 +167,7 @@ def test_data_source_passed_at_construction_flows_to_user_stores(tmp_path):
     )
     stores = registry.for_user("alice")
     assert stores._data_source is fake
+    assert _wired_backtest_runner(stores) is not None
 
 
 def test_set_data_source_updates_stores_created_afterward(tmp_path):
@@ -163,3 +177,4 @@ def test_set_data_source_updates_stores_created_afterward(tmp_path):
     registry.set_data_source(fake)
     stores = registry.for_user("alice")
     assert stores._data_source is fake
+    assert _wired_backtest_runner(stores) is not None

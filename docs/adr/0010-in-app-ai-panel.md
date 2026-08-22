@@ -253,16 +253,16 @@ StreamSets UI/기능 비교 분석(갭 분석 + 8영역 설계 중재 워크플�
 - **실행 권한 = 자율 실행, 상한 없음.** 원래 2차 검토 대상으로 예고했던 "사용자 승인 버튼"과,
   설계 중 추가로 제안했던 "턴당 실행 3회 상한"을 **사용자가 둘 다 기각했다** — "유기적 흐름을
   끊는다"는 이유. 대신 §②의 도구 표면·감사 카드·`in_sample_repeat` 과최적화 경고로 받는다
-  (아래 "AI 실행 방어 5겹" 참조). 상세는 [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md) §1.
-- **AI 실행 방어 5겹.** `BacktestRunner`(`chat/backtest_runner.py`)가 사용자 실행과 **같은
+  (아래 "AI 실행 방어 4겹" 참조). 상세는 [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md) §1.
+- **AI 실행 방어 4겹.** `BacktestRunner`(`chat/backtest_runner.py`)가 사용자 실행과 **같은
   코드**(`Pipeline.run_with_progress` + `RunHistory.record`)를 태우되, ①`ai_run_violation_message`가
   spec을 먼저 판정 — 비-백테스트 모드는 **주체와 무관하게** 거부한다. 이 함수는
   `owner_only_violation_message`(§④, 소유자에겐 항상 `None`)를 재사용할 수 **없다** — 그대로
   태우면 AI가 대리하는 소유자 세션에서 모의계좌 주문이 통과하기 때문이다. 판정을 통과해도
   실행 `ExecutionContext`에 ②`trade_client=None` ③`ledger=None` ④`actor_is_owner=False`(trade
   노드 안의 마지막 방어선 — `nodes/library/trade.py`의 `is False` 체크, `None`은 소유자
-  자동화로 통과시키므로 반드시 `False`여야 막힌다)를 준다. ⑤`defer_orders` 기본값도 거든다.
-  ①이 뚫려도 나머지 넷이 각각 독립으로 막는다.
+  자동화로 통과시키므로 반드시 `False`여야 막힌다)를 준다.
+  ①이 뚫려도 나머지 셋이 각각 독립으로 막는다.
 - **`ai` 네임스페이스 신설 — 벽이 아니라 기본 자리.** `ALLOWED_NAMESPACES`가
   `{user, claude}` → `{user, claude, ai}`로 늘었다. `ai/*`는 AI가 스스로 시행착오를 쌓는
   기본 자리이지만, AI의 `user/*`·`draft` 직접 수정 권한(§③)은 **회수하지 않는다** — 설계

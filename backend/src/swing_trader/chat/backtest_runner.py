@@ -5,9 +5,9 @@
 ``Pipeline.run_with_progress`` + ``RunHistory.record``를 그대로 재사용하고,
 다른 것은 **컨텍스트에서 주문 경로를 잘라내는 것** 하나뿐이다.
 
-방어 5겹 — ①스펙 판정 ②trade_client 없음 ③ledger 없음 ④actor_is_owner=False
-(trade 노드 안의 마지막 방어선이 ``is False``에 걸린다) ⑤defer_orders 기본값.
-①이 뚫려도 나머지가 각각 독립으로 막는다.
+방어 4겹 — ①스펙 판정 ②trade_client 없음 ③ledger 없음 ④actor_is_owner=False
+(trade 노드 안의 마지막 방어선이 ``is False``에 걸린다). ①이 뚫려도 나머지가
+각각 독립으로 막는다 (설계 §4 — 주문 경로 가드는 4겹).
 """
 
 from __future__ import annotations
