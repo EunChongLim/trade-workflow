@@ -219,6 +219,40 @@ def saved_ai_spec(svc_with_runner, simple_backtest_spec) -> PipelineSpec:
 
 
 @pytest.fixture
+def saved_ai_spec_other_period(svc_with_runner) -> PipelineSpec:
+    """ai/exp-2에 저장된 스펙 — saved_ai_spec과 구간(start/end)만 다르다.
+
+    compare_runs의 period_note(구간 다른 비교 경고)가 진짜 다른 구간에서만
+    뜨는지 보려면, 나머지는 전부 같고 구간만 다른 대조군이 필요하다.
+    """
+    spec = PipelineSpec.model_validate(
+        {
+            "nodes": [
+                {
+                    "id": "src",
+                    "type": "custom_tickers_source",
+                    "params": {"tickers": ["005930"]},
+                },
+                {
+                    "id": "bt",
+                    "type": "trade",
+                    "params": {
+                        "mode": "백테스트",
+                        "start_date": "2024-01-03",
+                        "end_date": "2024-01-09",
+                        "max_positions": 1,
+                        "hold_days": 3,
+                    },
+                },
+            ],
+            "edges": [{"source": "src", "target": "bt"}],
+        }
+    )
+    svc_with_runner.write_workspace("ai", "exp-2", spec.model_dump(mode="json"))
+    return spec
+
+
+@pytest.fixture
 def saved_paper_spec(svc_with_runner) -> PipelineSpec:
     """ai/paper에 저장된 mode=실테스트 스펙 — AI 실행기가 거부해야 하는 경로."""
     spec = PipelineSpec.model_validate(

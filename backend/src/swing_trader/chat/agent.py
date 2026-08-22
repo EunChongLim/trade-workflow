@@ -372,6 +372,55 @@ class ClaudeAgentAdapter:
             except Exception as e:  # noqa: BLE001
                 return _error_result(e)
 
+        @tool(
+            name="list_runs",
+            description=(
+                "이 캔버스에서 지금까지 돌린 실험 목록(새 것부터). 비교할 런을 고르는 데 "
+                "쓴다. 거래 내역은 실리지 않는다 — 상세는 read_backtest_result, 두 안의 "
+                "차이는 compare_runs로 본다."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "workspace": {
+                        "type": "string",
+                        "description": "캔버스 키 (예: ai/exp-1). 생략=현재 캔버스",
+                    },
+                    "limit": {"type": "integer", "description": "최대 개수 (기본 20)"},
+                },
+                "required": [],
+            },
+        )
+        async def _list_runs(args: dict) -> dict:
+            try:
+                return _text_result(
+                    svc.list_runs(args.get("workspace"), args.get("limit", 20))
+                )
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
+        @tool(
+            name="compare_runs",
+            description=(
+                "두 런을 나란히 놓는다 — 지표 차이와 **스펙 차이**를 함께 본다. "
+                "period_note가 채워져 있으면 백테스트 구간이 서로 다른 비교이므로 "
+                "성과 차이를 전략 차이로 단정하지 말라."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "run_id_a": {"type": "string", "description": "비교 대상 A의 run_id"},
+                    "run_id_b": {"type": "string", "description": "비교 대상 B의 run_id"},
+                },
+                "required": ["run_id_a", "run_id_b"],
+            },
+        )
+        async def _compare_runs(args: dict) -> dict:
+            try:
+                return _text_result(svc.compare_runs(args["run_id_a"], args["run_id_b"]))
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
         return create_sdk_mcp_server(
             name=_MCP_SERVER_ALIAS,
             version="1.0.0",
@@ -383,6 +432,8 @@ class ClaudeAgentAdapter:
                 _read_backtest_result,
                 _create_dev_issue,
                 _run_backtest,
+                _list_runs,
+                _compare_runs,
             ],
         )
 

@@ -1,4 +1,4 @@
-"""ChatToolService — 앱 내 AI 패널의 도구 7개 (ADR 0010).
+"""ChatToolService — 앱 내 AI 패널의 도구 9개 (ADR 0010).
 
 FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
 노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
@@ -22,6 +22,7 @@ from ..nodes import Pipeline, PipelineSpec
 from ..nodes.registry import list_nodes
 from ..run_history import RunHistory, backtest_period
 from ..workspaces import WorkspaceMeta, WorkspaceStore
+from .run_compare import diff_specs
 from .snapshots import WorkspaceSnapshotStore
 from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
 
@@ -36,6 +37,8 @@ TOOL_NAMES = (
     "read_backtest_result",
     "create_dev_issue",
     "run_backtest",
+    "list_runs",
+    "compare_runs",
 )
 
 
@@ -306,4 +309,73 @@ class ChatToolService:
             "at": rec.at.isoformat(),
             "period": list(backtest_period(rec.spec_nodes)),
             "summaries": [_project_summary_for_llm(s) for s in rec.trade_summaries],
+        }
+
+    # ── 실험 왕복 도구 2종 ───────────────────────────────────────────────────
+
+    def list_runs(self, workspace: str | None = None, limit: int = 20) -> list[dict]:
+        """실험 목록 — 새 것부터. **거래 행은 싣지 않는다**(목록이 컨텍스트를
+        먹으면 정작 비교할 여력이 없다). 상세는 read_backtest_result·compare_runs로.
+
+        ``RunHistory.list_for``/``latest``는 이미 최신순으로 내려준다 — 여기서
+        다시 뒤집으면 도로 오래된 순이 되므로 ``limit``만큼 앞에서 자를 뿐 순서는
+        건드리지 않는다.
+        """
+        target = workspace or self._current_workspace
+        if target is not None:
+            validate_workspace(target)
+            records = list(self._run_history.list_for(target))[:limit]
+        else:
+            records = [
+                r for r in (self._run_history.latest(i) for i in range(limit))
+                if r is not None
+            ]
+        return [
+            {
+                "run_id": rec.run_id,
+                "at": rec.at.isoformat(),
+                "workspace": rec.workspace,
+                "experiment_index": rec.experiment_index,
+                "in_sample_repeat": rec.in_sample_repeat,
+                "period": list(backtest_period(rec.spec_nodes)),
+                "metrics": [
+                    {"node_id": s.get("node_id"), "metrics": s.get("metrics") or {}}
+                    for s in rec.trade_summaries
+                ],
+            }
+            for rec in records
+        ]
+
+    def compare_runs(self, run_id_a: str, run_id_b: str) -> dict:
+        """두 런을 나란히 — 지표 + 스펙 diff + 구간 경고."""
+        a = self._run_history.find(run_id_a)
+        b = self._run_history.find(run_id_b)
+        if a is None or b is None:
+            missing = run_id_a if a is None else run_id_b
+            raise ValueError(f"런 {missing}을 찾을 수 없다")
+        pa, pb = backtest_period(a.spec_nodes), backtest_period(b.spec_nodes)
+        note = None
+        if pa != pb:
+            # 구간이 다른 비교에서 성과 차이를 전략 차이로 읽으면 안 된다.
+            note = (
+                f"두 런의 백테스트 구간이 다르다 (A: {pa[0]}~{pa[1]}, B: {pb[0]}~{pb[1]}) "
+                "— 성과 차이를 전략 차이로 단정하지 말라."
+            )
+        return {
+            "a": {
+                "run_id": a.run_id, "workspace": a.workspace, "period": list(pa),
+                "metrics": [
+                    {"node_id": s.get("node_id"), "metrics": s.get("metrics") or {}}
+                    for s in a.trade_summaries
+                ],
+            },
+            "b": {
+                "run_id": b.run_id, "workspace": b.workspace, "period": list(pb),
+                "metrics": [
+                    {"node_id": s.get("node_id"), "metrics": s.get("metrics") or {}}
+                    for s in b.trade_summaries
+                ],
+            },
+            "spec_diff": diff_specs(a.spec_nodes, a.spec_edges, b.spec_nodes, b.spec_edges),
+            "period_note": note,
         }
