@@ -27,14 +27,31 @@ AI는 아래 6개 도구로만 세상을 만진다:
 | `read_backtest_result` | 최근 백테스트 메트릭·진단·거래내역 요약 |
 | `create_dev_issue` | 새 노드·기능 요구사항 백로그 기안 |
 
-이 "6개만" 가드의 실체는 두 가지다:
+**(개정 2026-08-22)** 아래 4종이 더해져 총 10개다 — 근거·전체 설계: [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md).
+
+| 도구 | 역할 |
+|---|---|
+| `run_backtest(namespace, name)` | 저장된 캔버스를 지목해 인프로세스 백테스트 실행. 입력은 스펙 본문이 아니라 캔버스 참조 — "화면에 보이는 것"과 "돌린 것"이 갈리지 않도록 |
+| `list_runs(workspace=None, limit=20)` | 실험 목록(새 것부터). 거래 행은 싣지 않음 — 목록이 컨텍스트를 먹으면 비교할 여력이 없다 |
+| `compare_runs(run_id_a, run_id_b)` | 두 런을 지표 + 스펙 diff(`spec_fingerprint`와 동일 규약) + 구간 불일치 경고로 나란히 |
+| `read_verified_findings(doc=None)` | `docs/adr/*.md` + `CONTEXT.md` 화이트리스트 열람 — 이미 반증된 아이디어를 그럴듯한 일반론으로 재제안하지 못하게 |
+
+이 "10개만" 가드의 실체는 두 가지다:
 
 - **내장 도구 전면 차단**: `tools=[]`로 SDK 내장 Bash/Read/Write/Edit 비활성. `strict_mcp_config=True`로 머신 글로벌 MCP 설정도 차단. `allowed_tools` 파라미터만으로는 *허용 목록*일 뿐 내장 도구를 끄지 않는다 — 이 오해를 경계한다.
-- **도구 표면 고정 테스트**: `TOOL_NAMES` 상수 + 표면 테스트(`chat/tools.py`) — autotrade·settings 관련 도구가 실수로 추가되지 않도록 가드.
+- **도구 표면 고정 테스트**: `TOOL_NAMES` 상수 + 표면 테스트(`chat/tools.py`) — autotrade·settings 관련 도구가 실수로 추가되지 않도록 가드. 개수가 6→10으로 바뀌었을 뿐 테스트의 성격(고정 개수·화이트리스트)은 유지된다.
 
 라이브 검증: 실제 에이전트 세션에서 Bash 호출 시도 → 거절 확인.
 
-`run_backtest`(백테스트 실행)는 1차 제외 — 실행은 사용자 몫(주인공 원칙). 대신 `RunHistory`(`swing_trader/run_history.py`)가 최근 5회 결과를 보관(행 50개 절단·curve 컬럼 strip)하고 `read_backtest_result`가 pull한다.
+`run_backtest`(백테스트 실행)는 1차에서 제외했다 — 실행은 사용자 몫(주인공 원칙).
+**(개정 2026-08-22)** 2차에서 도입했다. 승인 버튼이 아니라 **자율 실행 + 상한 없음**이며,
+주인공 원칙은 "매번 승인"이 아니라 **격리(`ai/*`)·감사(실행 카드)·과최적화 경고**로 지킨다.
+AI는 백테스트만 실행한다 — `ai_run_violation_message`가 비-백테스트 모드를 주체와
+무관하게 거부하고, 실행 컨텍스트에 `trade_client`·`ledger`가 아예 없으며
+`actor_is_owner=False`라 trade 노드의 마지막 방어선에도 걸린다.
+근거: [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md)
+
+기존 `RunHistory`(`swing_trader/run_history.py`) pull 경로(`read_backtest_result`)는 그대로 남는다 — `run_backtest`가 실행을, `read_backtest_result`가 해석을 맡는 역할 분리다.
 
 ### ③ ADR 0007 개정: 앱 내 AI 한정 직접 수정
 
@@ -81,6 +98,11 @@ AI는 백테스트를 직접 실행하지 않는다. 백테스트 실행 버튼�
 - **`allowed_tools`만으로 내장 도구 제한**: `allowed_tools`는 자동 승인 목록 — 내장 도구를 *차단*하지 않는다. `tools=[]` + `strict_mcp_config=True` 필수.
 - **SDK env 옵션으로 API 키 차단**: 병합 의미론 탓에 `ANTHROPIC_API_KEY`가 프로세스 환경에 있으면 덮어씌워지지 않음 — `os.environ.pop` 방식 필수.
 - **`run_backtest` 도구 1차 포함**: 실행은 사용자 주인공 원칙 위반. 2차에 "사용자 승인 버튼" 방식으로 검토.
+  **(개정 2026-08-22)** 2차에서 사용자가 승인 버튼 자체를 기각했다 — "유기적 흐름을 끊는다"는
+  이유. 함께 제안했던 "턴당 실행 3회 상한"도 같은 이유로 기각됐다. 대신 채택된 것은 위 ②의
+  10종 도구(`run_backtest` 포함, 상한 없음) + 격리(`ai/*`) + 감사(실행 카드·"이번 대화 실행
+  N회" 카운터) + `in_sample_repeat` 과최적화 경고다. 실질적 경계는 승인이 아니라 채팅 턴
+  타임아웃(`chat_turn_timeout_sec`, 기본 600초) 하나로 수렴했다 — 함의 절 참조.
 - **SSE 전송**: 기존 코드베이스 WS 패턴과 불일치, 취소 신호 별도 채널 필요 — WS 채택.
 
 ## 함의
@@ -220,3 +242,44 @@ StreamSets UI/기능 비교 분석(갭 분석 + 8영역 설계 중재 워크플�
 - **`create_dev_issue`만 공유로 남긴다.** 백로그(`.scratch/ai-panel-backlog/issues/`)는 제품
   데이터가 아니라 **저장소의 개발 산출물**이다. 사용자별로 쪼개면 저장소에 남지 않는 이슈가
   생긴다.
+
+## 개정 — 연구실: `run_backtest` 도입 + `ai/*` 신설 (2026-08-22)
+
+사용자 요청("대화로 워크플로우도 직접 만들고 백테스트하고 결과 공유하며 토론") 을 받아
+개정한다. 설계: [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md).
+**바로 위 "다중 사용자" 개정이 불변으로 못박은 "백테스트 실행=사용자"는 이 개정으로
+철회(supersede)된다** — 나머지(가드 ②④·⑤ 새 노드=백로그 기안)는 그대로 유효하다.
+
+- **실행 권한 = 자율 실행, 상한 없음.** 원래 2차 검토 대상으로 예고했던 "사용자 승인 버튼"과,
+  설계 중 추가로 제안했던 "턴당 실행 3회 상한"을 **사용자가 둘 다 기각했다** — "유기적 흐름을
+  끊는다"는 이유. 대신 §②의 도구 표면·감사 카드·`in_sample_repeat` 과최적화 경고로 받는다
+  (아래 "AI 실행 방어 5겹" 참조). 상세는 [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md) §1.
+- **AI 실행 방어 5겹.** `BacktestRunner`(`chat/backtest_runner.py`)가 사용자 실행과 **같은
+  코드**(`Pipeline.run_with_progress` + `RunHistory.record`)를 태우되, ①`ai_run_violation_message`가
+  spec을 먼저 판정 — 비-백테스트 모드는 **주체와 무관하게** 거부한다. 이 함수는
+  `owner_only_violation_message`(§④, 소유자에겐 항상 `None`)를 재사용할 수 **없다** — 그대로
+  태우면 AI가 대리하는 소유자 세션에서 모의계좌 주문이 통과하기 때문이다. 판정을 통과해도
+  실행 `ExecutionContext`에 ②`trade_client=None` ③`ledger=None` ④`actor_is_owner=False`(trade
+  노드 안의 마지막 방어선 — `nodes/library/trade.py`의 `is False` 체크, `None`은 소유자
+  자동화로 통과시키므로 반드시 `False`여야 막힌다)를 준다. ⑤`defer_orders` 기본값도 거든다.
+  ①이 뚫려도 나머지 넷이 각각 독립으로 막는다.
+- **`ai` 네임스페이스 신설 — 벽이 아니라 기본 자리.** `ALLOWED_NAMESPACES`가
+  `{user, claude}` → `{user, claude, ai}`로 늘었다. `ai/*`는 AI가 스스로 시행착오를 쌓는
+  기본 자리이지만, AI의 `user/*`·`draft` 직접 수정 권한(§③)은 **회수하지 않는다** — 설계
+  검토 중 "회수" 제안이 나왔으나 사용자가 뒤집었다: 스냅샷·[되돌리기]로 이미 보호되는데
+  격리까지 더하면 흐름만 끊긴다는 판단. 상수는 이제 `workspaces/store.py`의
+  `ALLOWED_NAMESPACES` **단일 원천**이고 `chat/wskey.py`·`api/workspaces.py`가 함께
+  import한다 — ADR 0007 쪽에도 같은 사실을 적는다.
+- **신설 도구 4종** — `run_backtest`·`list_runs`·`compare_runs`·`read_verified_findings`.
+  표면이 6→10개로 늘었을 뿐 가드의 성격(고정 개수 테스트·autotrade/settings 부재)은
+  그대로다. 상세는 위 §②.
+- **실질적 상한은 턴 타임아웃 하나로 수렴한다.** 실행 횟수 상한이 없으므로, 한 턴 안에서
+  AI가 백테스트를 몇 번이든 돌릴 수 있다. 실제 경계는 `chat_turn_timeout_sec`(기본 600초) —
+  초과 시 턴이 취소되지만 **그때까지 실행된 결과는 `RunHistory`에 남는다**. 타임아웃 안내
+  문구(`agent.py`의 `timeout_message`)가 "그때까지 N회 실행했고 결과는 실험 목록에 있습니다"를
+  명시해, 턴이 끊겨도 결과가 사라지지 않았음을 사용자가 알 수 있게 한다.
+- **새 탭 "연구실"이 생겼다.** 조종석·캔버스에 이은 세 번째 탭 — 왼쪽 대화, 오른쪽은
+  대화를 따라다니는 읽기 전용 그래프 + 결과(지표/진단/실험 목록). `ChatPanel`은 앱 안에
+  **정확히 한 번만 마운트**되고 캔버스 탭 도크와 연구실 탭 사이를 React portal로 오간다 —
+  언마운트하면 `/ws/chat` 소켓이 끊겨 진행 중인 턴이 죽기 때문이다. 대화 스레드는 캔버스
+  탭과 같은 캔버스 키 스레드를 공유한다(2026-06-12 캔버스 스코프화 규약 그대로).

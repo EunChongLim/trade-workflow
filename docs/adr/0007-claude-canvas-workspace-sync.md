@@ -59,3 +59,23 @@
 **결정 2번(prefix 화이트리스트)은 폐기가 아니라 하강한다.** `namespace ∈ {user, claude, draft}`와 "1인용이라 코드 차원 격리는 두지 않는다"는 이제 **한 사용자 안에서** 유효하다. 저장 경로가 `.cache/workspaces/{ns}/{name}.json` → `.cache/users/<user_id>/workspaces/{ns}/{name}.json`로 한 계층 내려갔을 뿐, 네임스페이스의 의미(`claude/*` = Claude가 푸시한 진실)와 UI 단방향 정책은 그대로다. 결정 5번의 `/ws/workspaces` broker도 사용자별 인스턴스가 되어 "남의 upsert가 보이는" 문제가 함께 닫혔다.
 
 **1인 사용자가 치르는 비용.** 정확히 두 번이다 — **부트스트랩 1회**(최초 소유자 계정 생성)와 **로그인 1회**(세션 기본 30일, 서버 재기동을 견딤). 그 대가로 기존 데이터는 소유자 디렉토리로 자동 이관되고(유실 0건, 멱등), 시장 데이터 캐시는 공유로 남아 KIS 호출이 늘지 않는다. 즉 혼자 쓰던 사람의 일상 동작은 달라지지 않는다. ⚠️ 단, 이관 대상은 **처음 부트스트랩한 계정**이다 — 소유자가 먼저 부트스트랩해야 한다.
+
+## 개정 — 2026-08-22: `ai` 네임스페이스 신설 (연구실)
+
+결정 2번(prefix 화이트리스트)에 `ai`를 더한다 — 근거: [연구실 설계](../superpowers/specs/2026-08-22-ai-lab-design.md), [ADR 0010 개정](0010-in-app-ai-panel.md#개정--연구실-run_backtest-도입--ai-신설-2026-08-22).
+
+- **`namespace ∈ {user, claude, ai}`.** `ai`는 앱 내 AI의 실험실 — AI가 자기 시행착오를 쌓는
+  **기본 자리**이지 벽이 아니다. 도입 이유는 사용자 캔버스를 오염시키지 않는 것이지, AI가
+  `user/*`나 `draft`를 못 쓰게 막는 것이 아니다: AI는 이 확장 이후에도 `user/*` 직접 수정
+  (위 2026-06-11 개정)과 `draft` 읽기·쓰기(2026-07-11 개정, ADR 0010 참조)를 그대로
+  유지한다. `claude/*`의 단방향 read-only 의미(결정 4번)와 `ai/*`는 무관하다 — `ai/*`는
+  앱 내 AI 자신이 주인인 네임스페이스라 애초에 "누구 의도인지 불명"해질 여지가 없다.
+- **⚠️ 정정.** 바로 위 2026-08-18 절이 결정 2번을 `namespace ∈ {user, claude, draft}`로
+  적었으나 이는 부정확하다 — `draft`는 두 세그먼트 네임스페이스(`{ns}/{name}`)의 멤버가
+  아니라 그와 나란한 **예약 단일 키**(`chat/wskey.py`의 `DRAFT = "draft"`, `("draft","draft")`
+  단일 슬롯으로 미러)다. `ALLOWED_NAMESPACES`가 실제로 판정하는 집합은 항상
+  `{user, claude}`(당시) → `{user, claude, ai}`(지금) 이며 `draft`는 여기 속하지 않는다.
+- **상수가 단일 원천이 됐다.** `ALLOWED_NAMESPACES`는 이제 `backend/src/swing_trader/workspaces/store.py`
+  하나에서 정의되고, `chat/wskey.py`와 `api/workspaces.py`가 둘 다 그 객체를 import한다.
+  예전엔 두 곳에 따로 선언돼 있어 한쪽만 고치면 "AI는 저장되는데 화면은 404"가 나는 종류의
+  드리프트가 가능했다 — 이번 개정으로 그 클래스의 버그가 구조적으로 닫혔다.
