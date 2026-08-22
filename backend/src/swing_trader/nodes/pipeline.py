@@ -219,6 +219,27 @@ def format_owner_only_violations(violations: list[OwnerOnlyNode]) -> str:
     )
 
 
+def ai_run_violation_message(spec: PipelineSpec) -> str | None:
+    """앱 내 AI가 이 스펙을 실행해도 되는가 — 백테스트가 아니면 사유 (연구실 설계 §4).
+
+    ``owner_only_violation_message``를 재사용할 수 **없다**: 그쪽은 소유자에게
+    언제나 ``None``을 돌려준다. AI는 소유자 세션에서 도는 대리인이므로 그
+    가드를 그대로 태우면 모의계좌 주문이 통과한다. 판정 대상(원본 dict 순회)은
+    같지만 결론이 다르다 — 비-백테스트 모드는 **주체와 무관하게** 거부.
+
+    우회(disabled)를 봐주지 않는 것도 같은 이유다: 우회는 실행기가 해석하는
+    값이라, 여기서 믿어 주면 "우회로 표시했다가 곧바로 해제"가 통과 경로가 된다.
+    """
+    violations = owner_only_trade_nodes(spec)
+    if not violations:
+        return None
+    listed = ", ".join(f"{v.node_id}(mode={v.mode})" for v in violations)
+    return (
+        f"AI는 백테스트만 실행할 수 있습니다 — 주문을 내는 노드가 있습니다: {listed}. "
+        "실테스트·실운영은 사용자가 직접 실행하거나 자동매매로 활성화해야 합니다."
+    )
+
+
 def bypassed_node_ids(spec: PipelineSpec) -> list[str]:
     """우회 상태인 노드 id — 자동매매 활성 스펙 가드 등 경계에서 사용."""
     return [n.id for n in spec.nodes if n.disabled]
