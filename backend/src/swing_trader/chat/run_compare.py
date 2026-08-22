@@ -1,8 +1,11 @@
-"""두 런의 스펙 차이 — 프론트 ``spec-diff.ts``와 **같은 자리**를 본다.
+"""두 런의 스펙 차이 — ``spec_fingerprint``(run_history.py)와 같은 필드를 본다.
 
-비교 항목을 ``spec_fingerprint``(run_history.py)와 일치시키는 것이 계약이다:
-노드 ``id·type·params·disabled``, 엣지 ``source·target·target_port``. 화면의
-diff와 AI의 diff가 다르면 사용자와 AI가 다른 것을 보고 토론하게 된다.
+비교 항목: 노드 ``id·type·params·disabled``, 엣지 ``source·target·target_port``.
+프론트 ``spec-diff.ts``는 아직 엣지를 ``source·target``만 보고 ``target_port``는
+보지 않는다 — 역할 포트만 바뀐 재배선(발굴↔청산 재배선처럼 전략이 달라지는
+변화)이 AI 쪽 diff에는 잡히고 화면 diff에는 안 잡히는 간극이 지금 존재한다.
+프론트가 따라잡을 때까지는 이 간극을 감수한다 — 더 넓게 보는 쪽이 안전하다
+(``spec_fingerprint``의 근거와 동일: 포트만 다른데 같은 실험으로 셀 수 없다).
 """
 
 from __future__ import annotations
