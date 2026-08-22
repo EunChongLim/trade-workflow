@@ -2352,9 +2352,17 @@ export default function App() {
           (리뷰 Critical) — container를 tab별로 바꾸면 React가 다른 Portal로
           보고 언마운트+재마운트한다(실측, App.lab-tab.test.tsx 마운트-횟수
           테스트). 그 노드 자체를 알맞은 자리로 옮기는 일은 위 useLayoutEffect가
-          맡는다. 연구실에서는 chatOpen 토글과 무관하게 항상 보인다 — 왼쪽 열이
-          곧 대화이므로 접는 개념이 없다. */}
-      {(tab === "lab" || chatOpen) &&
+          맡는다.
+          **마운트 여부는 오직 `chatInfraMounted`만 본다** — tab이나 chatOpen을
+          섞으면 다시 죽는다(리뷰 fix 2). `tab === "lab"`을 넣으면 캔버스에서
+          chatOpen을 끈 채 연구실로 갔다가 다시 나가는 순간(tab도 lab이 아니고
+          chatOpen도 false) 언마운트된다 — 탭 하나 건너뛴 자리에서 재발한 같은
+          사고. `chatOpen`도 마운트를 좌우하면 오늘 탭에서도(기본값 true라)
+          chatInfraMounted 이전에 소켓이 열려 버린다(Minor). "보이는가"와
+          "떠 있는가"는 다른 질문 — 보이는가는 `chatDockVisible`(canvasTab &&
+          chatOpen)과 `.labArea`의 hiddenArea가, 떠 있는가는 chatInfraMounted만
+          답한다. */}
+      {chatInfraMounted &&
         createPortal(
           <ChatPanel
             currentWorkspace={currentWorkspaceStr}

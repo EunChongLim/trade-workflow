@@ -15,7 +15,7 @@
  */
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthContext } from "./auth-context";
 import type { AuthUser } from "./auth";
@@ -131,6 +131,12 @@ function renderAsOwner() {
 }
 
 describe("캔버스→연구실 탭 전환과 진행 중인 AI 턴", () => {
+  beforeEach(() => {
+    closeSpy.mockClear();
+    sendSpy.mockClear();
+    connectChatSpy.mockClear();
+  });
+
   it("턴이 진행 중인 채로 연구실로 옮겨도 소켓을 닫거나 다시 열지 않는다", async () => {
     const user = userEvent.setup();
     renderAsOwner();
@@ -158,5 +164,53 @@ describe("캔버스→연구실 탭 전환과 진행 중인 AI 턴", () => {
     expect(
       screen.getByPlaceholderText(/메시지를 입력하세요/),
     ).toBeInTheDocument();
+  });
+
+  it("chatOpen이 꺼진 채 연구실에서 시작한 턴이 캔버스로 옮겨도 살아남는다 (fix round 2)", async () => {
+    // 리뷰가 지목한 재발 경로: 캔버스에서 🤖 AI로 패널을 접고(chatOpen=false)
+    // → 연구실(여기는 tab==="lab"이라 접힘과 무관하게 항상 보인다) → 백테스트
+    // 요청(턴 시작) → 캔버스로 복귀. 이 시점엔 tab도 "lab"이 아니고 chatOpen도
+    // false라, 마운트 조건이 `(tab==="lab" || chatOpen)`이면 여기서 죽는다.
+    const user = userEvent.setup();
+    renderAsOwner();
+    await screen.findByRole("heading", { name: "오늘의 상황판" });
+
+    await user.click(screen.getByRole("button", { name: "캔버스" }));
+    await screen.findByPlaceholderText(/메시지를 입력하세요/);
+    // 패널을 접는다(chatOpen=false) — jsdom은 실제 CSS를 계산하지 않으므로
+    // 여기서 "안 보인다"를 값으로 확인하지는 않는다(App.lab-tab.test.tsx의
+    // hiddenArea 클래스 확인 관례와 동일한 제약). 이 클릭의 목적은 오직
+    // chatOpen을 false로 만드는 것.
+    await user.click(screen.getByRole("button", { name: "AI 조수" }));
+
+    await user.click(screen.getByRole("button", { name: "연구실" }));
+    const input = await screen.findByPlaceholderText(/메시지를 입력하세요/);
+    await waitFor(() => expect(connectChatSpy).toHaveBeenCalledTimes(1));
+
+    await user.type(input, "이 워크플로우 백테스트 돌려줘");
+    await user.click(screen.getByRole("button", { name: "전송" }));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+
+    // chatOpen은 여전히 false다 — 연구실을 떠나는 이 조작이 사고 지점.
+    // (canvas-stub은 연구실의 그래프 거울도 같은 testid를 쓰므로 여기서는
+    // 캔버스 탭 전용 UI인 "노드 라이브러리"로 확인한다.)
+    await user.click(screen.getByRole("button", { name: "캔버스" }));
+    await screen.findByRole("heading", { name: "노드 라이브러리" });
+
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(connectChatSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("오늘 탭에 머무는 동안은 /ws/chat 소켓을 열지 않는다 (리뷰 Minor)", async () => {
+    // chatOpen 기본값은 true라, 마운트가 chatOpen만 봤다면(또는 chatOpen까지
+    // 섞어 봤다면) 캔버스·연구실을 한 번도 안 가 본 오늘 탭에서도 소켓이
+    // 열린다 — 원하지도 않은 채팅 인프라가 앱 구동과 동시에 뜨는 것.
+    // 마운트는 오직 chatInfraMounted(캔버스·연구실을 실제로 방문)만 봐야
+    // 이 소켓이 늦게 열린다.
+    renderAsOwner();
+    await screen.findByRole("heading", { name: "오늘의 상황판" });
+    // 조회·렌더가 안정될 시간을 준다 — 여기서도 안 불렸어야 진짜다.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connectChatSpy).not.toHaveBeenCalled();
   });
 });
