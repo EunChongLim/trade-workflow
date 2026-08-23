@@ -34,7 +34,7 @@ class _FakeRunner:
     def __init__(self) -> None:
         self.received_cancel_events: list[threading.Event | None] = []
 
-    def run(self, spec, *, workspace, cancel_event=None):
+    def run(self, spec, *, workspace, cancel_event=None, progress=None):
         self.received_cancel_events.append(cancel_event)
         return RunRecord(
             at=datetime.now(timezone.utc),

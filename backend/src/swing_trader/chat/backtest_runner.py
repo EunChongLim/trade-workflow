@@ -13,11 +13,26 @@
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from ..nodes import ExecutionContext, Pipeline, PipelineSpec, ai_run_violation_message
 from ..run_history import RunHistory, RunRecord
+
+# node_progress(고빈도 종목·영업일 루프 tick)는 이 간격보다 자주 진행 콜백으로
+# 내보내지 않는다 — 4년 백테스트가 수백~수천 tick을 만들어도 소켓은 조용하다.
+# 노드 lifecycle(started/finished/error)은 스로틀 대상이 아니다 — 드물고,
+# UI가 "지금 어느 노드인지"를 놓치면 안 되기 때문.
+_PROGRESS_THROTTLE_SEC = 2.0
+
+_PHASE_LABELS = {
+    "started": "시작",
+    "finished": "완료",
+    "error": "오류",
+    "node_progress": "진행 중",
+}
 
 
 class BacktestRunner:
@@ -44,8 +59,16 @@ class BacktestRunner:
         *,
         workspace: str,
         cancel_event: threading.Event | None = None,
+        progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> RunRecord:
-        """실행 후 런 기록을 반환. 백테스트가 아니면 실행 전에 ``ValueError``."""
+        """실행 후 런 기록을 반환. 백테스트가 아니면 실행 전에 ``ValueError``.
+
+        ``progress``(선택)는 파이프라인 진행을 실시간으로 받는다 — 어댑터가
+        이걸 emit에 직결해 두면(chat/agent.py ``_run_turn``), SDK 루프
+        스레드가 이 ``run()`` 안에서 블로킹 중이어도 진행이 메인 루프로
+        thread-safe 배달된다(SDK가 메시지를 안 내보내는 동안에도). 노드
+        started/finished/error는 항상 전달하고, 고빈도 node_progress만
+        ``_PROGRESS_THROTTLE_SEC``로 눌러 보낸다."""
         denied = ai_run_violation_message(spec)
         if denied is not None:
             raise ValueError(denied)
@@ -68,6 +91,12 @@ class BacktestRunner:
         )
         daily_counts: dict[str, list[dict[str, Any]]] = {}
 
+        # 진행 콜백의 스로틀 상태 — run() 시작을 기점으로 elapsed_sec을 재고,
+        # node_progress의 마지막 전달 시각을 기억한다(started/finished/error는
+        # 항상 통과라 별도 상태 불필요).
+        started_at = time.monotonic()
+        last_progress_emit: float | None = None
+
         def collect(event: dict[str, Any]) -> None:
             # 거래 0건 런은 결과 행이 없어 행-lift가 유실된다 — API 경로와
             # 같은 폴백을 여기서도 모은다 (api/pipeline.py의 emit_and_collect).
@@ -75,6 +104,33 @@ class BacktestRunner:
                 daily_counts.setdefault(str(event.get("node_id")), []).extend(
                     event["daily_node_counts"]
                 )
+            if progress is None:
+                return
+            nonlocal last_progress_emit
+            etype = event.get("type")
+            if etype == "node_progress":
+                now = time.monotonic()
+                if (
+                    last_progress_emit is not None
+                    and now - last_progress_emit < _PROGRESS_THROTTLE_SEC
+                ):
+                    return  # 스로틀 — 이 tick은 건너뛴다 (소켓 폭주 방지)
+                last_progress_emit = now
+            elif etype not in ("started", "finished", "error"):
+                return  # skipped/cancelled 등은 진행 보이스 대상 밖 — 필요해지면 확장
+            progress({
+                "tool": "run_backtest",
+                "workspace": workspace,
+                "node_id": event.get("node_id"),
+                # phase = 화면에 바로 찍을 한글 라벨. phase_code = 프론트가
+                # 분기(아이콘·색)에 쓸 안정 키 — 한글 문자열 비교로 로직을
+                # 짜게 하지 않으려고 원본 파이프라인 이벤트 타입을 나란히 싣는다.
+                "phase": _PHASE_LABELS.get(etype, etype),
+                "phase_code": etype,
+                "done": event.get("done"),
+                "total": event.get("total"),
+                "elapsed_sec": round(time.monotonic() - started_at, 1),
+            })
 
         result = Pipeline(spec).run_with_progress(
             context=context,

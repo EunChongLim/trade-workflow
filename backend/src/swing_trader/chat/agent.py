@@ -540,8 +540,25 @@ class ClaudeAgentAdapter:
         메인 루프로 thread-safe하게 배달한다. 예외 시 이미 출력이 있었다면
         예외 객체에 ``_st_produced`` 표식 — 호출자(produce)의 죽은 resume
         재시도 게이트가 이중 실행을 차단한다.
+
+        진행 이벤트(tool_progress)는 여기서 ``self._tools``에 emit 직결
+        콜백을 심는다 — on_action처럼 ``_pending_actions``에 쌓았다가 다음
+        SDK 메시지 때 flush하는 방식으로는 안 된다. run_backtest가 도구
+        호출 안에서 **동기로 블로킹**하는 동안은 SDK가 메시지를 하나도
+        내보내지 않으므로(client.receive_response()가 멈춘다) 그 방식으로는
+        진행이 턴이 끝날 때까지 UI에 안 보인다 — 이 버그의 근본 원인.
+        콜백은 같은 SDK 루프 스레드에서 동기로 불려도(백테스트가 블로킹
+        중이라도) emit이 이미 call_soon_threadsafe로 메인 루프에 넘기므로
+        안전하다(api/pipeline.py의 emit과 동형).
         """
         produced = False
+
+        def _on_progress(progress: dict[str, Any]) -> None:
+            nonlocal produced
+            produced = True  # 백테스트가 시작됐다는 신호 — 죽은 resume 재시도 게이트용
+            emit(ChatEvent(type="tool_progress", progress=progress))
+
+        self._tools.set_progress_callback(_on_progress)
         try:
             options = self._build_options(workspace, conversation)
             async with ClaudeSDKClient(options=options) as client:
@@ -576,6 +593,10 @@ class ClaudeAgentAdapter:
             if produced:
                 e._st_produced = True  # 재시도 게이트 표식 (자체 속성)
             raise
+        finally:
+            # 이번 턴의 emit 클로저를 다음 턴(새 큐)이 실수로 이어받지 않도록
+            # 정리 — set_cancel_event와 달리 이건 턴 로컬 값이라 no-op로 되돌린다.
+            self._tools.set_progress_callback(None)
         return produced
 
     async def _run_turn_on_sdk_loop(

@@ -76,6 +76,7 @@ class ChatToolService:
         run_history: RunHistory,
         scratch_root: Path,
         on_action: Callable[[dict], None] | None = None,
+        on_progress: Callable[[dict], None] | None = None,
         backtest_runner: BacktestRunner | None = None,
         cancel_event: threading.Event | None = None,
         findings: FindingsReader | None = None,
@@ -85,6 +86,10 @@ class ChatToolService:
         self._run_history = run_history
         self._scratch_root = Path(scratch_root)
         self._on_action = on_action or (lambda _a: None)
+        # run_backtest 진행 보이스 — on_action과 달리 매 턴 어댑터가
+        # set_progress_callback으로 emit 직결 함수로 갈아끼운다(§run_backtest 참조).
+        # 기본은 no-op라 실행기 없이 조립되는 기존 테스트가 깨지지 않는다.
+        self._on_progress = on_progress or (lambda _p: None)
         self._current_workspace: str | None = None
         # 실행기 없이 조립되는 기존 테스트가 깨지지 않도록 기본 None —
         # 다만 호출 시엔 명확히 거부한다(run_backtest 참조).
@@ -105,6 +110,14 @@ class ChatToolService:
     def set_cancel_event(self, event: threading.Event | None) -> None:
         """진행 중 백테스트를 채팅 ⏹가 끊을 수 있게 하는 신호 (턴마다 갱신)."""
         self._cancel_event = event
+
+    def set_progress_callback(self, callback: Callable[[dict], None] | None) -> None:
+        """run_backtest 진행 이벤트를 받을 콜백 (턴마다 어댑터가 갱신).
+
+        set_cancel_event와 같은 패턴 — 어댑터가 턴 시작 시 emit에 직결된
+        함수로 갈아끼우고, 턴이 끝나면 None(=no-op)으로 되돌려 다음 턴의
+        새 emit 클로저를 참조하지 않게 한다(오래된 큐를 향한 배달 방지)."""
+        self._on_progress = callback or (lambda _p: None)
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
@@ -304,7 +317,10 @@ class ChatToolService:
             raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
         workspace = f"{namespace}/{name}" if namespace != DRAFT else DRAFT
         rec = self._backtest_runner.run(
-            ws.spec, workspace=workspace, cancel_event=self._cancel_event
+            ws.spec,
+            workspace=workspace,
+            cancel_event=self._cancel_event,
+            progress=self._on_progress,
         )
         action = {
             "kind": "backtest_ran",

@@ -119,7 +119,11 @@ def test_tool_surface_is_exactly_ten(svc):
     # 통과한다. dir(svc)와 맞대야 "TOOL_NAMES에 없는 public 메서드가 생겼다"는
     # 사고(ADR 0010이 막으려는 바로 그 실수)를 잡는다.
     public = {m for m in dir(svc) if not m.startswith("_")}
-    assert public == set(TOOL_NAMES) | {"set_current_workspace", "set_cancel_event"}
+    assert public == set(TOOL_NAMES) | {
+        "set_current_workspace",
+        "set_cancel_event",
+        "set_progress_callback",
+    }
 
 
 # ── Task 7: read_backtest_result + create_dev_issue ──────────────────────────
