@@ -201,31 +201,46 @@ def start_background_run(
             registry.report_progress(run.job_id, payload)
 
         try:
-            rec = runner.run(
-                spec,
-                workspace=workspace,
-                cancel_event=run.cancel_event,
-                progress=_progress,
-            )
-        except PipelineCancelledError:
-            registry.finish(run.job_id, status="cancelled")
-        except Exception as e:  # noqa: BLE001 — 백그라운드 스레드의 최후 방어선.
-            # 여기서 못 잡으면 데몬 스레드가 예외를 그냥 삼키고 사라져 사용자는
-            # "결과가 영영 안 온다"만 보게 된다 — 실패도 상태로 남겨야 한다.
-            logger.warning("배경 백테스트 실패(workspace=%s): %s", workspace, e)
-            registry.finish(run.job_id, status="error", error=str(e))
-        else:
-            registry.finish(
-                run.job_id,
-                status="done",
-                # run_id는 여기(run_history 기록)에서만 진짜다 — job_id와
-                # 혼동하지 않도록 result 안에 한 번 더 감싼다.
-                result={
-                    "run_id": rec.run_id,
-                    "experiment_index": rec.experiment_index,
-                    "in_sample_repeat": rec.in_sample_repeat,
-                },
-            )
+            try:
+                rec = runner.run(
+                    spec,
+                    workspace=workspace,
+                    cancel_event=run.cancel_event,
+                    progress=_progress,
+                )
+            except PipelineCancelledError:
+                registry.finish(run.job_id, status="cancelled")
+            except Exception as e:  # noqa: BLE001 — 백그라운드 스레드의 최후 방어선.
+                # 여기서 못 잡으면 데몬 스레드가 예외를 그냥 삼키고 사라져 사용자는
+                # "결과가 영영 안 온다"만 보게 된다 — 실패도 상태로 남겨야 한다.
+                logger.warning("배경 백테스트 실패(workspace=%s): %s", workspace, e)
+                registry.finish(run.job_id, status="error", error=str(e))
+            else:
+                registry.finish(
+                    run.job_id,
+                    status="done",
+                    # run_id는 여기(run_history 기록)에서만 진짜다 — job_id와
+                    # 혼동하지 않도록 result 안에 한 번 더 감싼다.
+                    result={
+                        "run_id": rec.run_id,
+                        "experiment_index": rec.experiment_index,
+                        "in_sample_repeat": rec.in_sample_repeat,
+                    },
+                )
+        finally:
+            # `except Exception`은 SystemExit·GeneratorExit 같은 BaseException을
+            # 못 잡는다 — 그러면 위 세 분기 중 어느 것도 못 돌고 finish()가 전혀
+            # 안 불려, 슬롯이 "running"으로 영원히 박제된다(스레드는 죽었는데
+            # registry.start()는 이후 모든 실행을 계속 거부한다 — 리뷰 Important 1).
+            # done_event가 아직 안 섰다는 건 위에서 finish()가 못 불렸다는 뜻이니,
+            # 여기서 마지막으로 한 번 강제 종료를 기록한다 — 모든 탈출 경로가
+            # 반드시 terminal write 하나를 갖게 하는 보장(방어의 마지막 겹).
+            if not run.done_event.is_set():
+                registry.finish(
+                    run.job_id,
+                    status="error",
+                    error="배경 스레드가 비정상 종료됐다",
+                )
 
     threading.Thread(target=_worker, name="backtest-bg", daemon=True).start()
     # job_id — 이 배경 작업 자체의 식별자. run_history의 진짜 run_id가 아니다

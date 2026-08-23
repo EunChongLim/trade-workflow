@@ -16,6 +16,12 @@
  *  없거나 `status=null`은 "한 번도 안 돔", 그 사이에 아무것도 못 물어본
  *  적(unknown)을 "안 돈다"로 뭉개지 않는다 — LabView가 폴링 실패를
  *  `LoadFailure`로 넘긴다.
+ *
+ *  단, `status="error"`인데 마지막으로 알던 스냅샷이 running이면 그 진행
+ *  막대(와 [취소] 버튼)를 계속 그린다 — 위에 LoadFailure를 얹어 실패를
+ *  숨기지 않을 뿐이다(리뷰 Important 2). 54분짜리 런의 유일한 정지 수단이
+ *  일시적 폴링 실패 한 번에 사라지면 안 된다. LabView는 실패해도 마지막
+ *  스냅샷을 지우지 않고 들고 있는다 — 그걸 여기서 살려 쓴다.
  */
 import { useState } from "react";
 
@@ -32,6 +38,40 @@ interface Props {
   onCancel: () => Promise<void>;
 }
 
+/** running 스냅샷 하나를 진행 막대(+[취소])로 그린다 — "ok" 경로와 "폴링은
+ *  실패했지만 마지막으로 알던 상태가 running" 경로가 정확히 같은 막대를
+ *  그려야 하므로(리뷰 Important 2) 한 곳에 둔다. */
+function RunningBar({
+  snapshot,
+  cancelling,
+  onCancel,
+}: {
+  snapshot: ActiveRunSnapshot;
+  cancelling: boolean;
+  onCancel: () => void;
+}) {
+  const p = snapshot.progress;
+  return (
+    <div className={styles.bar} role="status" aria-label="백테스트 진행">
+      <span className={styles.text}>
+        🔄 <code>{snapshot.workspace ?? ""}</code> 백테스트 실행 중
+        {p &&
+          ` — ${p.phase}${
+            p.done != null && p.total != null ? ` (${p.done}/${p.total})` : ""
+          } · ${p.elapsed_sec}초`}
+      </span>
+      <button
+        type="button"
+        className={styles.cancelButton}
+        onClick={onCancel}
+        disabled={cancelling}
+      >
+        {cancelling ? "취소 중…" : "취소"}
+      </button>
+    </div>
+  );
+}
+
 export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
   const [cancelling, setCancelling] = useState(false);
 
@@ -39,39 +79,32 @@ export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
   // 구분할 필요가 없다(이 막대 자체가 "볼 것이 있을 때만" 나온다).
   if (status === "unknown") return null;
 
+  function handleCancel(): void {
+    setCancelling(true);
+    onCancel().finally(() => setCancelling(false));
+  }
+
   if (status === "error") {
+    // 마지막으로 알던 스냅샷이 running이면 [취소]를 계속 보여준다 — 폴링
+    // 실패 한 번에 54분짜리 런의 유일한 정지 수단이 사라지면 안 된다.
+    // 실패 자체는 숨기지 않고 그 위에 얹는다("조회 실패"와 "아무것도 안
+    // 돈다"는 여전히 다른 말이어야 한다).
+    if (snapshot?.status === "running") {
+      return (
+        <>
+          <LoadFailure what="실행 상태" message={error ?? ""} />
+          <RunningBar snapshot={snapshot} cancelling={cancelling} onCancel={handleCancel} />
+        </>
+      );
+    }
     return <LoadFailure what="실행 상태" message={error ?? ""} />;
   }
 
   // status === "ok"인데 스냅샷이 없거나 한 번도 안 돌았다 — 조용히 빈다.
   if (!snapshot || snapshot.status === null) return null;
 
-  function handleCancel(): void {
-    setCancelling(true);
-    onCancel().finally(() => setCancelling(false));
-  }
-
   if (snapshot.status === "running") {
-    const p = snapshot.progress;
-    return (
-      <div className={styles.bar} role="status" aria-label="백테스트 진행">
-        <span className={styles.text}>
-          🔄 <code>{snapshot.workspace ?? ""}</code> 백테스트 실행 중
-          {p &&
-            ` — ${p.phase}${
-              p.done != null && p.total != null ? ` (${p.done}/${p.total})` : ""
-            } · ${p.elapsed_sec}초`}
-        </span>
-        <button
-          type="button"
-          className={styles.cancelButton}
-          onClick={handleCancel}
-          disabled={cancelling}
-        >
-          {cancelling ? "취소 중…" : "취소"}
-        </button>
-      </div>
-    );
+    return <RunningBar snapshot={snapshot} cancelling={cancelling} onCancel={handleCancel} />;
   }
 
   if (snapshot.status === "done") {

@@ -86,29 +86,58 @@ def test_action_event_is_emitted_on_start(svc_with_runner, saved_ai_spec, action
     assert "backtest_started" in kinds
 
 
-# ── 안전 가드: 비-백테스트 스펙은 배경 스레드 안에서도 여전히 거부된다 ──────
+# ── 안전 가드: 비-백테스트 스펙은 스레드가 뜨기도 전에 동기로 거부된다 ──────
+# (리뷰 sweep 7 — 예전엔 이 판정이 BacktestRunner.run() 안, 즉 배경 스레드
+# 안에서만 일어나 AI는 status:"started"를 받고서야 read_run_status로 거부를
+# 알 수 있었다. 시스템 프롬프트가 그 도구를 반복 폴링하지 말라고 명시로
+# 시키니, AI가 같은 턴 안에서 거부를 놓칠 수 있었다는 뜻이다.)
 
 
-def test_paper_mode_workspace_is_refused_through_background_path(
+def test_paper_mode_workspace_is_refused_synchronously_before_any_thread(
     svc_with_runner, saved_paper_spec
 ):
-    """run_backtest 자체는 캔버스 참조만 확인하고 즉시 started를 반환한다 —
+    """거부는 스레드를 만들기도 전에, 호출 스택 그대로 ValueError로 온다.
 
-    실제 판정(``ai_run_violation_message``)은 ``BacktestRunner.run()`` 안에서
-    스레드 실행 중에 일어난다(그 함수는 이 작업에서 손대지 않았다). 그 판정이
-    실패하면 배경 스레드가 ValueError를 잡아 종료 상태를 "error"로 남긴다 —
-    콜 스택만 스레드로 옮겨졌을 뿐 4겹 방어(스펙 판정→trade_client 없음→
-    ledger 없음→actor_is_owner=False)는 그대로다.
+    ``ai_run_violation_message``를 스레드 안(BacktestRunner.run())으로
+    "옮긴" 게 아니라 tools.run_backtest 진입 시점에도 한 번 더 걸어
+    이중화한 것이라, 스레드 안 판정(4겹 방어의 첫 겹)은 그대로 남아 있다 —
+    아래에서 registry 슬롯이 아예 열리지 않았음(=스레드가 뜨지 않았음)으로
+    확인한다.
     """
-    out = svc_with_runner.run_backtest("ai", "paper")
-    assert out["status"] == "started"  # 시작 자체는 거부되지 않는다 — 참조는 유효하니까
+    with pytest.raises(ValueError, match="백테스트만"):
+        svc_with_runner.run_backtest("ai", "paper")
 
-    finished = svc_with_runner._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
+    # 슬롯이 아예 안 열렸다 — 거부가 스레드 진입 전에 끝났다는 증거.
+    assert svc_with_runner.read_run_status() == {"message": "실행 중인 백테스트가 없습니다"}
+
+
+def test_paper_mode_workspace_is_still_refused_inside_the_background_thread(
+    tmp_path, fake_data_source, saved_paper_spec
+):
+    """동기 관문을 우회해도(=svc.run_backtest를 거치지 않고) 스레드 안 판정이
+
+    독립적으로 여전히 막는다 — 방어 4겹의 첫 겹은 이관이 아니라 이중화라는
+    것을 직접 확인한다(``BacktestRunner.run()``을 그대로 배경 스레드로
+    태워서, tools.py의 동기 체크를 거치지 않고도 거부되는지 본다).
+    """
+    from swing_trader.chat.backtest_runner import BacktestRunner
+    from swing_trader.chat.background_runs import ActiveRunRegistry, start_background_run
+    from swing_trader.run_history import RunHistory
+
+    runner = BacktestRunner(
+        data_source=fake_data_source, run_history=RunHistory(), user_data_root=tmp_path
+    )
+    registry = ActiveRunRegistry()
+    out = start_background_run(
+        runner, registry, saved_paper_spec, workspace="ai/paper"
+    )
+    assert out["status"] == "started"  # tools.py 관문을 안 거쳤으니 시작 자체는 막히지 않는다
+
+    finished = registry.wait_until_finished(out["job_id"], timeout=_WAIT)
     assert finished
-
-    status = svc_with_runner.read_run_status()
-    assert status["status"] == "error"
-    assert "백테스트만" in status["error"]
+    snap = registry.snapshot()
+    assert snap["status"] == "error"
+    assert "백테스트만" in snap["error"]
 
 
 # ── 사용자 1인당 1건 — 두 번째 시작은 거부된다 ──────────────────────────────

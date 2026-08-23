@@ -104,6 +104,23 @@ export function LabView({
   useEffect(() => {
     onRunCompletedRef.current = onRunCompleted;
   });
+  // 마지막으로 "완료를 이미 알린" job_id — 폴링 이펙트 자신(아래)이
+  // showActiveRun/runCountThisSession이 바뀔 때마다 통째로 다시 돌아 지역
+  // sawRunning이 매번 false로 리셋되므로, 빠른 런(첫 폴링이 이미 done인
+  // 경우)은 sawRunning만으로는 "새로 끝남"을 못 잡는다(리뷰 sweep 4) —
+  // 이 ref는 컴포넌트 스코프라 이펙트가 다시 돌아도 살아남는다. undefined는
+  // "이 컴포넌트가 아직 한 번도 관찰한 적 없음"이라 재진입 시 이미 끝나
+  // 있던 상태를 "방금 끝남"으로 잘못 알리지 않는다(기존 계약 유지).
+  const lastTerminalJobIdRef = useRef<string | null | undefined>(undefined);
+  // handleCancelActiveRun(아래)이 쓰는 가드 — 폴링 이펙트의 지역 `cancelled`와
+  // 같은 목적이지만, 그건 이펙트 클로저 안에만 있어 이펙트 밖의 콜백에서
+  // 쓸 수 없다. 탭을 벗어나면(showActiveRun이 꺼지면) true가 된다(리뷰
+  // sweep 5) — [취소] 클릭 직후 탭을 떠나도 뒤늦게 도착하는
+  // getActiveRun() 응답이 이미 버려둔 상태 위에 다시 쓰지 않는다.
+  const leftTabRef = useRef(!showActiveRun);
+  useEffect(() => {
+    leftTabRef.current = !showActiveRun;
+  }, [showActiveRun]);
 
   // showActiveRun이 꺼지면(연구실을 벗어남) 들고 있던 상태를 버린다 — 다음에
   // 켜지면 새로 물어본다. 렌더 중 조정(useState로 이전 값과 비교 — set-state-
@@ -148,12 +165,26 @@ export function LabView({
           if (snap.status === "running") {
             sawRunning = true;
             timer = setTimeout(poll, ACTIVE_RUN_POLL_MS);
-          } else if (sawRunning) {
-            sawRunning = false;
+            return;
+          }
+          // 종료(done/error/cancelled) 또는 애초에 안 돎(status=null) —
+          // 재조회를 예약하지 않는다("아무것도 안 돌 때 폴링을 멈춘다").
+          // "새로 끝남"인지는 두 신호 중 하나로 판단한다: 이번 이펙트
+          // 인스턴스 안에서 running을 실제로 목격했거나(sawRunning),
+          // job_id가 지금까지 관찰해 온 것과 달라졌을 때(리뷰 sweep 4 —
+          // backtest_started 직후 첫 폴링이 이미 done인 빠른 런은 running을
+          // 한 번도 못 보므로 sawRunning만으론 못 잡는다). 이 컴포넌트가
+          // 아직 한 번도 관찰한 적 없으면(undefined) 재진입 때 이미 끝나
+          // 있던 상태를 "방금 끝남"으로 잘못 부르지 않는다(기존 계약).
+          const firstObservationEver = lastTerminalJobIdRef.current === undefined;
+          const isNewCompletion =
+            sawRunning ||
+            (!firstObservationEver && snap.job_id !== lastTerminalJobIdRef.current);
+          lastTerminalJobIdRef.current = snap.job_id;
+          sawRunning = false;
+          if (isNewCompletion) {
             onRunCompletedRef.current?.(snap);
           }
-          // 그 외(원래부터 done/error/cancelled/null)엔 재조회를 예약하지
-          // 않는다 — "아무것도 안 돌 때 폴링을 멈춘다"는 설계 제약.
         })
         .catch((e: Error) => {
           if (cancelled) return;
@@ -177,6 +208,11 @@ export function LabView({
     setCancelNotice(null);
     return cancelActiveRun()
       .then((cancelled) => {
+        // 폴링 이펙트의 지역 `cancelled`와 같은 목적의 가드 — [취소]를 누른
+        // 직후 탭을 떠나면(showActiveRun이 꺼지면) 뒤늦게 도착하는
+        // getActiveRun() 응답이 이미 "탭을 벗어남"으로 되돌려 둔 상태 위에
+        // 다시 쓰면 안 된다(리뷰 sweep 5).
+        if (leftTabRef.current) return undefined;
         if (!cancelled) {
           setCancelNotice(
             "취소할 백테스트가 없습니다 — 이미 끝났을 수 있어요.",
@@ -185,6 +221,7 @@ export function LabView({
         return getActiveRun();
       })
       .then((snap) => {
+        if (leftTabRef.current || !snap) return;
         setActiveRun(snap);
         setActiveRunStatus("ok");
         setActiveRunError(undefined);

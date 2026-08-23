@@ -10,7 +10,7 @@
  *    재진입 시 이미 끝나 있던 상태까지 "방금 끝남"으로 다시 부르지 않는다.
  *  - 조회 실패는 LoadFailure로 보여준다(상태 3분법).
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -220,5 +220,109 @@ describe("연구실 — 취소 버튼", () => {
 
     await user.click(await screen.findByRole("button", { name: /취소/ }));
     expect(cancelActiveRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("연구실 — 폴링 실패해도 도는 런의 [취소]는 살아있다 (리뷰 Important 2)", () => {
+  it("running을 목격한 뒤 폴링이 실패하면, 에러를 보이면서도 진행 막대·[취소]는 그대로 남는다", async () => {
+    // 재현: 54분짜리 런이 도는 중에 폴링 한 번이 일시적으로 실패한다.
+    // 예전엔 status="error"가 되는 순간 LoadFailure가 진행 막대를
+    // 통째로 갈아치워 [취소]가 사라졌다 — 탭을 나갔다 들어오는 것 말고는
+    // 복구 수단이 없었다. 고친 뒤엔 마지막으로 알던 running 스냅샷을
+    // 계속 그리면서 에러를 그 위에 얹는다.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getActiveRun
+        .mockResolvedValueOnce(running())
+        .mockRejectedValueOnce(new Error("HTTP 502"));
+
+      render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+      await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(1));
+      expect(await screen.findByRole("button", { name: /취소/ })).toBeInTheDocument();
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(2));
+
+      // 실패를 숨기지 않는다 — "조회 실패"와 "아무것도 안 돈다"는 여전히 다른 말.
+      expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+      expect(screen.getByText(/HTTP 502/)).toBeInTheDocument();
+      // 그런데도 [취소]는 여전히 누를 수 있다 — 이게 이 런의 유일한 정지 수단이다.
+      expect(screen.getByRole("button", { name: /취소/ })).toBeInTheDocument();
+      expect(screen.getByText(/ai\/exp-1/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("연구실 — 빠른 런은 onRunCompleted를 놓치지 않는다 (리뷰 sweep 4)", () => {
+  it("backtest_started 후 첫 폴링이 이미 done이어도(running을 못 봐도) 완료를 알린다", async () => {
+    // 재현: 이전엔 아무것도 안 돌던 상태(job_id=null)에서 시작해, 새 런이
+    // 시작되고(runCountThisSession 증가) 워낙 빨리 끝나 첫 폴링이 이미
+    // done을 반환하면 — 예전 코드는 이번 이펙트에서 sawRunning을 한 번도
+    // true로 못 만들어 onRunCompleted를 영영 못 불렀다.
+    const finished = done({ job_id: "job-fast" });
+    getActiveRun.mockResolvedValueOnce(EMPTY).mockResolvedValueOnce(finished);
+    const onRunCompleted = vi.fn();
+
+    const { rerender } = render(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={0}
+        onRunCompleted={onRunCompleted}
+      />,
+    );
+    await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(1));
+    expect(onRunCompleted).not.toHaveBeenCalled();
+
+    rerender(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={1}
+        onRunCompleted={onRunCompleted}
+      />,
+    );
+    await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(onRunCompleted).toHaveBeenCalledTimes(1));
+    expect(onRunCompleted).toHaveBeenCalledWith(finished);
+  });
+});
+
+describe("연구실 — [취소] 후 탭을 떠나면 뒤늦은 응답이 상태를 되살리지 않는다 (리뷰 sweep 5)", () => {
+  it("취소 응답을 기다리는 동안 탭을 나가면, 응답이 와도 취소 버튼이 다시 뜨지 않는다", async () => {
+    const user = userEvent.setup();
+    let resolveCancel: (v: boolean) => void = () => {};
+    const pendingCancel = new Promise<boolean>((resolve) => {
+      resolveCancel = resolve;
+    });
+    cancelActiveRun.mockReturnValue(pendingCancel);
+    getActiveRun.mockResolvedValue(running());
+
+    const { rerender } = render(
+      <LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />,
+    );
+    await user.click(await screen.findByRole("button", { name: /취소/ }));
+    expect(cancelActiveRun).toHaveBeenCalledTimes(1);
+
+    // 탭을 떠난다 — showActiveRun이 꺼지고 상태가 즉시 "아직 안 물어봄"으로 되돌아간다.
+    rerender(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun={false} />);
+    expect(screen.queryByRole("button", { name: /취소/ })).not.toBeInTheDocument();
+
+    // 뒤늦게 취소 응답이 도착한다 — 가드가 없다면 여기서 getActiveRun()을 다시
+    // 불러 running 스냅샷을 되살리고 [취소]가 다시 떴을 것이다.
+    const callsBeforeLateResponse = getActiveRun.mock.calls.length;
+    await act(async () => {
+      resolveCancel(true);
+      await pendingCancel;
+    });
+
+    expect(screen.queryByRole("button", { name: /취소/ })).not.toBeInTheDocument();
+    expect(getActiveRun).toHaveBeenCalledTimes(callsBeforeLateResponse);
   });
 });

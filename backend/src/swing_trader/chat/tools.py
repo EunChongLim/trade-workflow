@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..nodes import Pipeline, PipelineSpec
+from ..nodes import Pipeline, PipelineSpec, ai_run_violation_message
 from ..nodes.registry import list_nodes
 from ..run_history import RunHistory, backtest_period
 from ..workspaces import WorkspaceMeta, WorkspaceStore
@@ -341,6 +341,16 @@ class ChatToolService:
         ws = self._workspaces.get(namespace, name)
         if ws is None:
             raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
+        # 스레드를 띄우기 전에 한 번 더 판정한다(리뷰 sweep 7) — 이 판정은
+        # BacktestRunner.run() 안(배경 스레드)에도 그대로 남아 있다(방어
+        # 4겹의 첫 겹 — 옮기는 게 아니라 이중화한다). 스레드 안에서만 걸리면
+        # AI는 status:"started"를 받고 read_run_status로만 거부를 알 수
+        # 있는데, 시스템 프롬프트가 그 도구를 반복 폴링하지 말라고 명시로
+        # 시키므로 같은 턴 안에서 거부를 놓칠 수 있다 — 여기서 먼저 막으면
+        # 같은 턴에서 바로 사용자에게 설명할 수 있다.
+        denied = ai_run_violation_message(ws.spec)
+        if denied is not None:
+            raise ValueError(denied)
         workspace = f"{namespace}/{name}" if namespace != DRAFT else DRAFT
         started = start_background_run(
             self._backtest_runner, self._active_runs, ws.spec, workspace=workspace

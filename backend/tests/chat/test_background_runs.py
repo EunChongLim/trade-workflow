@@ -194,3 +194,30 @@ def test_start_background_run_records_cancelled_status():
     assert registry.wait_until_finished(out["job_id"], timeout=5.0)
     snap = registry.snapshot()
     assert snap["status"] == "cancelled"
+
+
+def test_worker_dying_by_base_exception_still_leaves_terminal_status():
+    """`except Exception`은 SystemExit·GeneratorExit 같은 BaseException을 못
+    잡는다 — 리뷰 Important 1. 그걸 finally 없이 두면 finish()가 전혀 안
+    불려 슬롯이 "running"에 영원히 박제되고, registry.start()는 이후 모든
+    실행을 (죽은 스레드 하나 때문에) 계속 거부한다. finally의 강제 종료
+    기록이 이걸 막는지, 그리고 그 뒤로 새 실행이 실제로 열리는지 확인한다.
+    """
+
+    class _BaseExceptionRunner:
+        def run(self, spec, *, workspace, cancel_event=None, progress=None):
+            raise SystemExit("데몬 스레드가 강제 종료됐다")
+
+    registry = ActiveRunRegistry()
+    out = start_background_run(
+        _BaseExceptionRunner(), registry, spec=object(), workspace="ai/exp-1"
+    )
+    assert registry.wait_until_finished(out["job_id"], timeout=5.0)
+    snap = registry.snapshot()
+    assert snap["status"] == "error"
+    assert "비정상 종료" in snap["error"]
+
+    # 슬롯이 정말로 비었다 — 다음 실행이 거부되지 않는다(재현하려던 버그는
+    # "영원히 거부"였다).
+    run2 = registry.start("ai/exp-2")
+    assert run2.workspace == "ai/exp-2"

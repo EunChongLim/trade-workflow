@@ -137,6 +137,43 @@ describe("ActiveRunPanel — 완료 시 과최적화 경고 (C1 리뷰 Critical)
   });
 });
 
+describe("ActiveRunPanel — 폴링 실패해도 running이면 [취소]가 살아있다 (리뷰 Important 2)", () => {
+  it("status=error인데 마지막 스냅샷이 running이면 진행 막대·[취소]와 에러를 함께 보여준다", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn(() => Promise.resolve());
+    render(
+      <ActiveRunPanel
+        status="error"
+        error="HTTP 502"
+        snapshot={{
+          ...EMPTY,
+          job_id: "job-1",
+          workspace: "ai/exp-1",
+          status: "running",
+          started_at: 100,
+        }}
+        onCancel={onCancel}
+      />,
+    );
+    // 실패를 숨기지 않는다.
+    expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+    expect(screen.getByText(/HTTP 502/)).toBeInTheDocument();
+    // 그런데도 진행 막대와 [취소]는 그대로 있다 — 54분짜리 런의 유일한 정지 수단.
+    expect(screen.getByText(/ai\/exp-1/)).toBeInTheDocument();
+    const cancelButton = screen.getByRole("button", { name: /취소/ });
+    await user.click(cancelButton);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("status=error인데 스냅샷이 없거나 running이 아니면 실패만 보여준다(기존 계약 유지)", () => {
+    render(
+      <ActiveRunPanel status="error" error="HTTP 502" snapshot={null} onCancel={() => Promise.resolve()} />,
+    );
+    expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /취소/ })).not.toBeInTheDocument();
+  });
+});
+
 describe("ActiveRunPanel — 오류·취소 종료", () => {
   it("error 상태는 실패를 보여준다", () => {
     render(
