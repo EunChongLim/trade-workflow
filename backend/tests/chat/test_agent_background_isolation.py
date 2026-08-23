@@ -47,7 +47,7 @@ class _FakeRunner:
 
 
 def _mk_fake_client(svc: ChatToolService):
-    """test_tool_progress.py의 패턴과 동형 — query() 안에서 run_backtest를 직접 호출한다.
+    """test_background_run_progress.py의 패턴과 동형 — query() 안에서 run_backtest를 직접 호출한다.
 
     run_backtest는 이제 즉시 반환하므로(배경 스레드로 넘어감), receive_response가
     바로 끝나도 턴은 자연 종료(done)된다 — 예전처럼 도구 호출 안에서 멈춰 있지

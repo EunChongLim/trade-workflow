@@ -159,6 +159,49 @@ describe("연구실 — 실행 중에만 폴링을 이어간다", () => {
   });
 });
 
+describe("연구실 — 이미 탭에 있는 채로 시작된 런 (리뷰 Important 회신)", () => {
+  it("탭 전환 없이 backtest_started 후속 폴링이 진행 상태를 보여준다", async () => {
+    // 재현 시나리오: 이미 연구실 탭을 보고 있고 아무것도 안 돈다(status:null).
+    // 그 상태에서 채팅으로 backtest_started가 도착하면 App은 runCountThisSession을
+    // 올릴 뿐 — 예전 코드는 effect deps가 showActiveRun뿐이라 이 카운터 변화에
+    // 반응하지 않았고, 폴링은 첫 조회(null) 이후로 죽어 있어 진행바도 [취소]도
+    // 다시 뜨지 않았다(탭을 나갔다 들어와야만 재조회됐다). 이 테스트는 탭 전환을
+    // 전혀 하지 않고 runCountThisSession만 올려 재현한다 — 고치기 전엔 실패한다.
+    getActiveRun.mockResolvedValueOnce(EMPTY).mockResolvedValueOnce(running());
+
+    const { rerender } = render(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={0}
+      />,
+    );
+    await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(1));
+    // 아직 아무것도 안 돈다 — [취소] 버튼이 없다.
+    expect(screen.queryByRole("button", { name: /취소/ })).not.toBeInTheDocument();
+
+    // backtest_started 도착 — App이 runCountThisSession을 올려 다시 내려준다
+    // (탭은 그대로 "연구실"이다, showActiveRun은 안 바뀐다).
+    rerender(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={1}
+      />,
+    );
+
+    await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole("button", { name: /취소/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/ai\/exp-1/)).toBeInTheDocument();
+  });
+});
+
 describe("연구실 — 실행 상태 조회 실패", () => {
   it("조회 실패는 '없음'이 아니라 실패라고 말한다", async () => {
     getActiveRun.mockRejectedValue(new Error("HTTP 502"));

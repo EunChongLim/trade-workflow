@@ -127,3 +127,13 @@
   background: var(--accent-tint);
   color: var(--accent-text);
 }
+
+/* 취소 결과 안내 — 취소할 게 없었을 때(이미 끝남 등)만 뜨는 한 줄
+   (ActiveRunPanel 바로 아래, LabView가 소유한 취소 액션의 부작용). */
+.cancelNotice {
+  margin: 0;
+  padding: 4px 14px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-soft);
+}

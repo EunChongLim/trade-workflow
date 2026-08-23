@@ -94,6 +94,12 @@ export function LabView({
   const [activeRunError, setActiveRunError] = useState<string | undefined>(
     undefined,
   );
+  // 취소 결과를 화면에 드러낸다(리뷰 Minor) — cancelActiveRun()의 반환은
+  // true(취소함)/false(취소할 게 없음=이미 끝났거나 애초에 안 돎)뿐이라,
+  // 아무 말도 안 하면 "취소했다"와 "이미 끝나서 취소할 게 없었다"가 화면에서
+  // 똑같아 보인다. 재조회가 결국 진짜 상태를 보여주므로 해롭진 않지만,
+  // 그 사이 사용자가 헷갈리지 않도록 한 줄 남긴다.
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const onRunCompletedRef = useRef(onRunCompleted);
   useEffect(() => {
     onRunCompletedRef.current = onRunCompleted;
@@ -110,9 +116,18 @@ export function LabView({
       setActiveRunStatus("unknown");
       setActiveRun(null);
       setActiveRunError(undefined);
+      setCancelNotice(null);
     }
   }
 
+  // runCountThisSession을 deps에 넣는 이유(리뷰 Important 회신): 이 effect의
+  // deps가 showActiveRun뿐이면, **이미 연구실 탭에 있는 상태에서 시작된 런**은
+  // 폴링이 재개되지 않는다 — 첫 조회가 status:null을 받은 뒤로는 재예약이
+  // 없어 타이머가 죽어 있고, backtest_started(App의 handleBacktestStarted)는
+  // 이 카운터만 올릴 뿐 폴링을 직접 깨우지 않기 때문이다. 채팅이 연구실 탭
+  // 안에 붙어 있어 "AI에게 시켜 놓고 지켜본다"가 오히려 주 흐름이라, 이
+  // 카운터가 오르는 매 순간을 폴링 재시작 신호로 겸용한다(App이 이미
+  // backtest_started마다 올려 주던 값 — 전용 nudge를 새로 만들 필요가 없다).
   useEffect(() => {
     if (!showActiveRun) return;
     let cancelled = false;
@@ -154,18 +169,28 @@ export function LabView({
       cancelled = true;
       if (timer !== null) clearTimeout(timer);
     };
-  }, [showActiveRun]);
+    // runCountThisSession — 이미 탭에 있는 채로 새 backtest_started가 와도
+    // (카운터가 오르면) effect를 다시 돌려 즉시 재조회한다(위 주석).
+  }, [showActiveRun, runCountThisSession]);
 
   const handleCancelActiveRun = useCallback((): Promise<void> => {
+    setCancelNotice(null);
     return cancelActiveRun()
-      .then(() => getActiveRun())
+      .then((cancelled) => {
+        if (!cancelled) {
+          setCancelNotice(
+            "취소할 백테스트가 없습니다 — 이미 끝났을 수 있어요.",
+          );
+        }
+        return getActiveRun();
+      })
       .then((snap) => {
         setActiveRun(snap);
         setActiveRunStatus("ok");
         setActiveRunError(undefined);
       })
       .catch(() => {
-        // 취소 실패(404=이미 끝남 등)는 조용히 무시 — 다음 폴링이 실제
+        // 재조회 실패(취소 자체가 아니라)는 조용히 무시 — 다음 폴링이 실제
         // 상태를 보여준다.
       });
   }, []);
@@ -233,6 +258,7 @@ export function LabView({
           snapshot={activeRun}
           onCancel={handleCancelActiveRun}
         />
+        {cancelNotice && <p className={styles.cancelNotice}>{cancelNotice}</p>}
         <div className={styles.graph}>{graphSlot}</div>
         <nav className={styles.paneTabs} aria-label="결과 보기 전환">
           <button
