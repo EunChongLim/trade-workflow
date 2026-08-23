@@ -105,6 +105,10 @@ class BacktestRunner:
                     event["daily_node_counts"]
                 )
             if progress is None:
+                # 리스너가 없다(fix round 1 Minor) — ChatToolService가 리스너
+                # 없을 땐 no-op가 아니라 진짜 None을 넘긴다(§tools.py). 여기서
+                # 조용히 빠져야 스로틀 장부(now/last_progress_emit 갱신)와
+                # payload dict 구성까지 리스너 없이 매번 도는 죽은 일이 안 된다.
                 return
             nonlocal last_progress_emit
             etype = event.get("type")
@@ -114,7 +118,13 @@ class BacktestRunner:
                     last_progress_emit is not None
                     and now - last_progress_emit < _PROGRESS_THROTTLE_SEC
                 ):
-                    return  # 스로틀 — 이 tick은 건너뛴다 (소켓 폭주 방지)
+                    # 스로틀 — 이 tick은 건너뛴다(소켓 폭주 방지). **의도적으로**
+                    # 마지막 node_progress가 눌려 사라질 수 있다(예: done=999/1000
+                    # 직전 tick이 2초 창에 걸려 버려짐) — finished가 항상
+                    # 뒤따라 전체 phase 전환(“완료”)을 알리므로 UI가 “멈춘
+                    # 것처럼” 보일 일은 없다. 마지막 tick까지 보존하려고
+                    # 스로틀에 예외를 두지 않는다(fix round 1 리뷰에서 확인·유지).
+                    return
                 last_progress_emit = now
             elif etype not in ("started", "finished", "error"):
                 return  # skipped/cancelled 등은 진행 보이스 대상 밖 — 필요해지면 확장

@@ -88,8 +88,11 @@ class ChatToolService:
         self._on_action = on_action or (lambda _a: None)
         # run_backtest 진행 보이스 — on_action과 달리 매 턴 어댑터가
         # set_progress_callback으로 emit 직결 함수로 갈아끼운다(§run_backtest 참조).
-        # 기본은 no-op라 실행기 없이 조립되는 기존 테스트가 깨지지 않는다.
-        self._on_progress = on_progress or (lambda _p: None)
+        # on_action과 달리 no-op로 채우지 않고 리스너 없으면 그대로 None으로
+        # 둔다 — run_backtest가 이걸 BacktestRunner.run(progress=...)에 그대로
+        # 넘기므로, no-op를 채우면 "리스너가 없다"는 사실이 실행기에서 안
+        # 보여 스로틀 장부 기록 등 죽은 일을 계속 하게 된다(fix round 1 Minor).
+        self._on_progress = on_progress
         self._current_workspace: str | None = None
         # 실행기 없이 조립되는 기존 테스트가 깨지지 않도록 기본 None —
         # 다만 호출 시엔 명확히 거부한다(run_backtest 참조).
@@ -115,9 +118,11 @@ class ChatToolService:
         """run_backtest 진행 이벤트를 받을 콜백 (턴마다 어댑터가 갱신).
 
         set_cancel_event와 같은 패턴 — 어댑터가 턴 시작 시 emit에 직결된
-        함수로 갈아끼우고, 턴이 끝나면 None(=no-op)으로 되돌려 다음 턴의
-        새 emit 클로저를 참조하지 않게 한다(오래된 큐를 향한 배달 방지)."""
-        self._on_progress = callback or (lambda _p: None)
+        함수로 갈아끼우고, 턴이 끝나면 None으로 되돌려 다음 턴의 새 emit
+        클로저를 참조하지 않게 한다(오래된 큐를 향한 배달 방지). None을 그대로
+        보존한다(no-op로 채우지 않음) — BacktestRunner.run이 "리스너 없음"을
+        보고 진행 이벤트 생성·스로틀 장부 기록 자체를 건너뛸 수 있어야 한다."""
+        self._on_progress = callback
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:

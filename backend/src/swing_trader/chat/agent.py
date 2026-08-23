@@ -615,7 +615,17 @@ class ClaudeAgentAdapter:
         main_loop = asyncio.get_running_loop()
 
         def emit(ev: ChatEvent) -> None:
-            main_loop.call_soon_threadsafe(queue.put_nowait, ev)
+            try:
+                main_loop.call_soon_threadsafe(queue.put_nowait, ev)
+            except Exception:
+                # 진행 보고(또는 그 어떤 이벤트든)가 실패했다고 지금 도는
+                # 작업 자체를 죽이면 안 된다 — 특히 tool_progress는 블로킹
+                # 중인 백테스트 안쪽(collect())에서 곧장 여기로 온다. 메인
+                # 루프가 이미 닫혔으면(연결 종료 경합 등) call_soon_threadsafe가
+                # RuntimeError를 던지는데, 그게 그대로 올라가면 10분짜리
+                # 백테스트가 "진행 알림 하나 못 보내서" 통째로 죽는다. 이
+                # 이벤트는 유실되지만(받을 소비자가 이미 없다) 작업은 계속된다.
+                pass
 
         fut = asyncio.run_coroutine_threadsafe(
             self._run_turn(text, workspace, conversation, emit),

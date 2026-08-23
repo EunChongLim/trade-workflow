@@ -178,6 +178,21 @@ describe("parseChatEvent", () => {
       .toEqual({ type: "action", action });
   });
 
+  // Fix round 1 Critical — tool_progress가 VALID_EVENT_TYPES에 없으면 여기서
+  // error로 강등되고, ChatPanel은 error를 턴 종료로 처리한다(스피너 소멸 +
+  // ⚠️ 스티키 누적). 백엔드가 도구 블로킹 중에도 진행을 실시간으로 흘려보내게
+  // 고친 것(chat/backtest_runner.py 스로틀)의 프론트 절반 — 이 한 줄이 빠지면
+  // 4년 백테스트가 첫 진행 이벤트에서 즉시 죽은 것처럼 보인다(고치기 전보다 나쁨).
+  it("tool_progress 이벤트 통과 — error로 강등되지 않는다", () => {
+    const progress = {
+      tool: "run_backtest", workspace: "ai/exp-1", node_id: "bt",
+      phase: "진행 중", phase_code: "node_progress", done: 1, total: 7,
+      elapsed_sec: 0.4,
+    };
+    expect(parseChatEvent(JSON.stringify({ type: "tool_progress", progress })))
+      .toEqual({ type: "tool_progress", progress });
+  });
+
   it("type 필드 없으면 error로 강등", () => {
     expect(parseChatEvent(JSON.stringify({ text: "no type" })).type).toBe("error");
   });

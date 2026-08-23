@@ -7,6 +7,11 @@ const API_BASE = "/api";
 const VALID_EVENT_TYPES = new Set([
   "assistant_text",
   "action",
+  // tool_progress — 블로킹 중인 도구(run_backtest)의 진행 이벤트(백엔드
+  // ADR 0010 tool_progress). 아직 전용 UI가 없으니 여기서는 "모르는
+  // 타입"으로 강등되지 않게만 한다 — ChatPanel의 if-chain에 분기가 없어
+  // 그냥 무시된다(다음 작업이 진행 UI를 붙인다).
+  "tool_progress",
   "done",
   "error",
   "cancelled",
@@ -35,7 +40,7 @@ export interface ChatAction {
 }
 
 export interface ChatEvent {
-  type: "assistant_text" | "action" | "done" | "error" | "cancelled";
+  type: "assistant_text" | "action" | "tool_progress" | "done" | "error" | "cancelled";
   text?: string;
   action?: ChatAction;
   message?: string;
