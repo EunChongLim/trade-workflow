@@ -79,6 +79,17 @@ def get_run_history(request: Request):
     return get_user_stores(request).run_history
 
 
+def get_active_runs(request: Request):
+    """현재 사용자의 ActiveRunRegistry (Task C1).
+
+    run_backtest가 배경 스레드로 넘긴 백테스트의 진행·종료 상태 — GET
+    ``/runs/active``가 읽고, POST ``/runs/active/cancel``이 취소 신호를 보낸다.
+    채팅 ⏹는 배경 스레드에 닿지 못하므로(턴 밖이라 asyncio 취소가 안 먹는다)
+    이 레지스트리를 거치는 REST가 취소의 유일한 경로다.
+    """
+    return get_user_stores(request).active_runs
+
+
 def get_broker(request: Request) -> WorkspaceBroker:
     """현재 사용자의 워크스페이스 pub/sub broker ([ADR 0007] 결정 5번).
 

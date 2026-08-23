@@ -386,6 +386,7 @@ class UserStores:
         scratch_root: Path,
         data_source: Any | None = None,
     ) -> None:
+        from .chat.background_runs import ActiveRunRegistry
         from .chat.snapshots import WorkspaceSnapshotStore
         from .run_history import RunHistory
         from .settings import SettingsStore
@@ -413,6 +414,11 @@ class UserStores:
         self.snapshots = WorkspaceSnapshotStore(
             self.root / "workspace_snapshots", keep=SNAPSHOT_KEEP
         )
+        # 백그라운드 백테스트 상태 — run_history와 나란히 사용자당 1개(Task C1).
+        # chat_manager처럼 지연 생성하지 않는다: HTTP 라우트(GET /runs/active)가
+        # AI 패널을 한 번도 안 켠 사용자에게도 "돈 적 없다"를 답해야 하는데,
+        # chat_manager 지연 생성에 얹으면 그 접근 전엔 속성 자체가 없다.
+        self.active_runs = ActiveRunRegistry()
         self._chat_manager: Any = _UNSET
 
     # ── 파일 출력 경계 (이슈 14 D항) ──
@@ -484,6 +490,7 @@ class UserStores:
             # 저장소에 남지 않는 이슈가 생긴다(제품 데이터가 아니라 개발 산출물).
             scratch_root=self._scratch_root,
             backtest_runner=runner,
+            active_runs=self.active_runs,
             findings=findings,
         )
         adapter = ClaudeAgentAdapter(

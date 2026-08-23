@@ -1,93 +1,127 @@
-"""run_backtest의 진행 보이스(tool_progress) — 블로킹 중에도 실시간 도착 + 스로틀.
+"""run_backtest의 진행 보이스 — 배경 실행 중에도 read_run_status로 보인다 (Task C1).
 
-이 이슈의 근본 원인은 "콜백은 배선됐지만 블로킹 중엔 안 불린다"였다 — 그래서
-콜백을 직접 호출해 통과시키는 테스트는 아무것도 증명하지 못한다(스펙 지시).
-아래 테스트는 실제로 ``ChatToolService.run_backtest``를 완주시켜 콜백이
-파이프라인 진행 중 순차로 도착하는지, 그리고 고빈도 node_progress가 실제로
-눌려 보내지는지를 본다.
+이전 설계(턴 안에서 블로킹)에서는 진행이 ``set_progress_callback``으로 어댑터의
+emit에 직결돼야 "블로킹 중에도 UI에 보인다"였다. 지금은 run_backtest 자체가
+블로킹하지 않으므로 그 배선은 사라졌다(agent.py) — 대신 진행은
+``ActiveRunRegistry``에 쌓이고, 실행이 **아직 끝나지 않은 채로**
+``read_run_status``가 그 스냅샷을 돌려주는지를 증명해야 이 계약이 선다.
 
-``simple_backtest_spec``은 custom_tickers_source(src) → trade(bt, 메타 노드)
-2개 노드다. src는 메타-전용 상류라 top-level에서 "skipped"만 내고 우리
-collect()는 skipped를 진행 보이스 대상 밖으로 거르므로(§backtest_runner.py),
-아래에서 관찰되는 진행 이벤트는 전부 node_id="bt"다 — 실측(직접 실행)으로
-확인한 실제 이벤트 순서: started → node_progress(done=1,total=7) → finished.
+sleep으로 타이밍을 맞추면 우연히 통과하는 테스트가 된다 — 그래서 fake
+실행기가 progress 콜백을 부른 뒤 release_event로 **진짜로 멈춰** 있게 하고,
+그 사이 메인 스레드가 read_run_status를 불러 "아직 running인데 progress가
+이미 와 있다"를 직접 관찰한다.
 """
 
 from __future__ import annotations
+
+import threading
 
 from swing_trader.chat.backtest_runner import BacktestRunner
 from swing_trader.nodes import Pipeline
 from swing_trader.run_history import RunHistory
 
+_WAIT = 5.0
 
-def test_progress_events_arrive_during_run_in_pipeline_order(svc_with_runner, saved_ai_spec):
-    """콜백이 파이프라인 진행 순서대로 순차 도착 — 턴 끝난 뒤 한 뭉치로 오는 게 아니다.
 
-    set_progress_callback은 agent.py가 매 턴 emit에 직결하는 것과 같은 방식 —
-    여기서는 그 배선을 그대로 재현해 실제 run_backtest 완주 경로로 검증한다.
-    """
-    events: list[dict] = []
-    svc_with_runner.set_progress_callback(events.append)
+class _BlockingProgressRunner:
+    """진행 1건을 보고한 뒤 release_event가 set될 때까지 진짜로 멈춘다."""
 
+    def __init__(self, release_event: threading.Event) -> None:
+        self._release_event = release_event
+        self.progress_calls: list[dict] = []
+
+    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        if progress is not None:
+            payload = {
+                "tool": "run_backtest", "workspace": workspace, "node_id": "bt",
+                "phase": "진행 중", "phase_code": "node_progress",
+                "done": 1, "total": 1000, "elapsed_sec": 0.1,
+            }
+            self.progress_calls.append(payload)
+            progress(payload)
+        self._release_event.wait(timeout=_WAIT)
+        from datetime import datetime, timezone
+
+        from swing_trader.run_history import RunRecord
+
+        return RunRecord(
+            at=datetime.now(timezone.utc), run_id="fake-run", workspace=workspace,
+            reference_time=None, node_row_counts={},
+        )
+
+
+def test_last_progress_snapshot_survives_completion(svc_with_runner, saved_ai_spec):
+    """진짜 BacktestRunner(fake_data_source)로 완주시킨 뒤, read_run_status의
+    progress가 실제 파이프라인 이벤트 shape를 담고 있는지 확인한다 — 완료
+    후에도 마지막 진행 스냅샷이 사라지지 않아야 한다("실행이 아직 도는 중"
+    창은 실행이 너무 빨라 여기서 잡기 어렵다 — 그건 아래
+    test_progress_arrives_while_backtest_is_still_blocked가 fake 실행기로
+    직접 잡는다)."""
     out = svc_with_runner.run_backtest("ai", "exp-1")
+    assert svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
 
-    assert out["run_id"]  # 백테스트는 정상 완주했다
-    assert events, "진행 이벤트가 하나도 안 왔다 — 콜백이 배선만 되고 안 불린 것"
-
-    phase_codes = [e["phase_code"] for e in events]
-    assert phase_codes[0] == "started"
-    assert phase_codes[-1] == "finished"
-    assert phase_codes.count("started") == 1
-    assert phase_codes.count("finished") == 1
-    # started와 finished 사이에 최소 1개의 node_progress가 끼어 있다 — 즉
-    # collect()가 "시작"과 "완료" 두 번만 부른 게 아니라 그 사이 진행(1/7일
-    # 등)도 실제로 도착했다는 증거(=진짜 실행 중 배달, 사후 요약 아님).
-    assert "node_progress" in phase_codes[1:-1]
-
-    assert all(e["node_id"] == "bt" for e in events)
-    assert all(e["tool"] == "run_backtest" for e in events)
-    assert all(e["workspace"] == "ai/exp-1" for e in events)
-    assert {"tool", "workspace", "node_id", "phase", "phase_code", "done", "total",
-            "elapsed_sec"} <= events[0].keys()
-    # elapsed_sec은 run() 시작 기준 단조 비감소 — 실제 시간 흐름을 반영한다.
-    assert events[0]["elapsed_sec"] <= events[-1]["elapsed_sec"]
+    status = svc_with_runner.read_run_status()
+    assert status["status"] == "done"
+    progress = status["progress"]
+    assert progress is not None, "완료 시점에도 마지막 progress 스냅샷이 남아 있어야 한다"
+    assert progress["tool"] == "run_backtest"
+    assert progress["workspace"] == "ai/exp-1"
+    # 마지막으로 도착한 진행은 lifecycle 이벤트(finished) — node_progress가
+    # 스로틀로 눌렸어도 finished는 항상 통과한다(backtest_runner.py 참조).
+    assert progress["phase_code"] == "finished"
 
 
-def test_progress_callback_is_reset_after_run_so_stale_calls_are_impossible(
-    svc_with_runner, saved_ai_spec
+def test_progress_arrives_while_backtest_is_still_blocked(
+    tmp_path, fake_data_source, simple_backtest_spec
 ):
-    """set_progress_callback(None)으로 되돌리면 이후 실행은 그 콜백을 다시 안 부른다.
+    """실행기가 아직 안 풀린 상태에서 read_run_status가 그 진행을 보여준다.
 
-    agent.py의 _run_turn이 finally에서 하는 정리를 서비스 레벨에서 재현 — 다음
-    턴이 이전 턴의(이미 닫힌) 큐를 향해 emit하는 사고를 막는 계약을 고정한다.
+    이것이 진짜 회귀 가드다 — progress 콜백이 registry에 쌓이는 게 아니라
+    실행이 끝난 뒤에만 채워지는 방식으로 되돌아가면, release 전 스냅샷의
+    progress가 None이 되어 이 assert가 실패한다.
     """
-    events: list[dict] = []
-    svc_with_runner.set_progress_callback(events.append)
-    svc_with_runner.run_backtest("ai", "exp-1")
-    assert events
+    from swing_trader.chat.snapshots import WorkspaceSnapshotStore
+    from swing_trader.chat.tools import ChatToolService
+    from swing_trader.workspaces import WorkspaceStore
 
-    svc_with_runner.set_progress_callback(None)
-    events.clear()
-    svc_with_runner.run_backtest("ai", "exp-1")
-    assert events == [], "콜백을 None으로 되돌렸는데도 이전 콜백이 다시 불렸다"
+    release_event = threading.Event()
+    runner = _BlockingProgressRunner(release_event)
+    svc = ChatToolService(
+        workspaces=WorkspaceStore(tmp_path / "ws"),
+        snapshots=WorkspaceSnapshotStore(tmp_path / "snap"),
+        run_history=RunHistory(),
+        scratch_root=tmp_path / "scratch",
+        backtest_runner=runner,
+    )
+    svc.write_workspace("ai", "exp-1", simple_backtest_spec.model_dump(mode="json"))
+
+    try:
+        out = svc.run_backtest("ai", "exp-1")
+        # progress_calls가 채워질 때까지 짧게 기다린다(배경 스레드 시작 지연) —
+        # sleep 폴링이 아니라 fake 실행기 안의 리스트 자체를 조건으로 삼는다.
+        import time
+
+        deadline = time.monotonic() + _WAIT
+        while not runner.progress_calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert runner.progress_calls, "실행기의 progress 콜백이 한 번도 안 불렸다"
+
+        status = svc.read_run_status()
+        # 아직 release하지 않았으므로 실행기는 진짜로 멈춰 있다 — 그런데도
+        # progress는 이미 도착해 있어야 한다.
+        assert status["status"] == "running"
+        assert status["progress"]["phase_code"] == "node_progress"
+    finally:
+        release_event.set()
+        svc._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
 
 
 def test_node_progress_is_throttled_but_lifecycle_events_always_pass(
     tmp_path, fake_data_source, simple_backtest_spec, monkeypatch
 ):
-    """고빈도 node_progress 폭주 → 2초 스로틀로 소수만 전달, started/finished는 항상 통과.
-
-    실제 4년 백테스트가 수백~수천 개의 일별 tick을 낼 수 있다는 것을 실행
-    시간을 기다리지 않고 재현하기 위해, Pipeline.run_with_progress를 감싸
-    "진짜 실행 전에 합성 node_progress 1000개를 먼저 흘려보내는" 스파이로
-    바꾼다 — BacktestRunner.run()의 실제 progress_callback(collect)이 그
-    합성 이벤트들을 받는 것은 실제 배선 그대로다(test_backtest_runner.py의
-    Pipeline.run_with_progress 스파이 패턴 재사용). 시계는 monkeypatch로
-    고정 간격 전진시켜 결정론적으로 만든다 — collect()는 매번 새로
-    ``time.monotonic()``을 호출하므로 몽키패치가 그대로 반영된다(반면
-    nodes/progress.py 자체의 0.4초 스로틀은 import 시점에 clock 기본값이
-    고정 바인딩돼 있어 이 몽키패치의 영향을 받지 않는다 — 그래서 여기선
-    실제 노드 루프가 아니라 합성 이벤트로 홍수를 만든다).
+    """BacktestRunner 자체의 스로틀 계약은 그대로다 — run_backtest가 배경으로
+    옮겨간 것과 무관하게, runner.run()의 progress 콜백 스로틀 로직은 손대지
+    않았다(Task C1은 BacktestRunner.run()을 바꾸지 않는다).
     """
     from swing_trader.chat import backtest_runner as runner_mod
 
@@ -101,8 +135,6 @@ def test_node_progress_is_throttled_but_lifecycle_events_always_pass(
     original_run_with_progress = Pipeline.run_with_progress
 
     def flood_then_run(self, *, context, progress_callback=None, cancel_event=None):
-        # 합성 node_progress 1000개 — 매 호출마다 시계를 10ms 전진(총 10초 분량).
-        # 2초 스로틀이면 대략 10s / 2s + 1(첫 tick) ≈ 6개 안팎만 통과해야 한다.
         if progress_callback is not None:
             for i in range(1000):
                 fake_now[0] += 0.01
@@ -125,13 +157,10 @@ def test_node_progress_is_throttled_but_lifecycle_events_always_pass(
     runner.run(simple_backtest_spec, workspace="ai/exp-1", progress=received.append)
 
     node_progress_received = [e for e in received if e["phase_code"] == "node_progress"]
-    # 1000개 중 극소수만 통과했다 — 스로틀이 실제로 걸렸다는 증거.
     assert 0 < len(node_progress_received) <= 10, (
         f"스로틀이 안 걸린 것으로 보인다 — {len(node_progress_received)}개 통과"
     )
 
-    # 노드 lifecycle(started/finished)은 홍수와 무관하게 전부 전달돼야 한다 —
-    # 실제 파이프라인(bt 노드)이 완주하며 낸 이벤트.
     lifecycle_codes = [e["phase_code"] for e in received if e["phase_code"] != "node_progress"]
     assert "started" in lifecycle_codes
     assert "finished" in lifecycle_codes

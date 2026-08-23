@@ -33,6 +33,7 @@ def test_same_user_always_gets_the_same_instances(registry):
     assert a.run_history is b.run_history
     assert a.settings is b.settings
     assert a.broker is b.broker
+    assert a.active_runs is b.active_runs
 
 
 def test_different_users_get_different_instances_and_roots(registry):
@@ -178,3 +179,33 @@ def test_set_data_source_updates_stores_created_afterward(tmp_path):
     stores = registry.for_user("alice")
     assert stores._data_source is fake
     assert _wired_backtest_runner(stores) is not None
+
+
+# ── active_runs 배선 (Task C1) ───────────────────────────────────────────────
+#
+# ChatToolService.run_backtest가 배경 스레드로 넘기는 진행·취소 상태는
+# UserStores.active_runs 하나여야 한다 — REST(GET/POST /runs/active, 취소의
+# 유일한 경로)와 챗 도구가 서로 다른 레지스트리를 보면, 채팅에서 시작한 런을
+# REST가 "돈 적 없다"고 답하거나 취소가 다른 슬롯을 건드리는 사고가 난다.
+
+
+def test_active_runs_is_eager_not_lazy_like_chat_manager(tmp_path):
+    """chat_manager와 달리 active_runs는 __init__에서 즉시 만들어진다.
+
+    AI 패널을 한 번도 안 켠 사용자도 GET /runs/active로 "돈 적 없다"를 답해야
+    하는데, chat_manager의 지연 생성에 얹으면 그 접근 전엔 속성 자체가 없다.
+    """
+    registry = UserStoreRegistry(tmp_path / "cache", scratch_root=tmp_path / "scratch")
+    stores = registry.for_user("alice")
+    assert stores.active_runs.snapshot() is None  # 예외 없이 바로 접근 가능
+
+
+def test_chat_manager_shares_the_same_active_runs_instance(tmp_path):
+    """chat_manager가 조립하는 ChatToolService가 같은 active_runs를 받는다."""
+    fake = object()
+    registry = UserStoreRegistry(
+        tmp_path / "cache", scratch_root=tmp_path / "scratch", data_source=fake
+    )
+    stores = registry.for_user("alice")
+    tools = stores.chat_manager._adapter._tools
+    assert tools._active_runs is stores.active_runs

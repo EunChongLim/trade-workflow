@@ -3,7 +3,7 @@
 라이브 SDK 호출 없이 옵션 객체만 검사 — ClaudeSDKClient 기동 불필요.
 검증 항목:
   C2: tools=[] (내장 도구 전면 비활성), strict_mcp_config=True
-  C2: allowed_tools 정확히 mcp__st__{10개}
+  C2: allowed_tools 정확히 mcp__st__{11개}
   C1: os.environ에 ANTHROPIC_API_KEY 없음 (프로세스 환경에서 제거)
   캔버스 스코프(스펙 2026-06-12 §2): 세션 파일 키별 분리, reset(workspace) 격리,
     send가 도구에 현재 캔버스 바인딩
@@ -51,12 +51,12 @@ def test_build_options_strict_mcp_config(adapter):
     assert opts.strict_mcp_config is True
 
 
-def test_build_options_allowed_tools_exactly_ten_mcp(adapter):
-    """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 10개."""
+def test_build_options_allowed_tools_exactly_eleven_mcp(adapter):
+    """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 11개(Task C1: read_run_status 추가)."""
     opts = adapter._build_options("draft", "c1")
     expected = {f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES}
     assert set(opts.allowed_tools) == expected
-    assert len(opts.allowed_tools) == 10
+    assert len(opts.allowed_tools) == 11
 
 
 def test_registered_mcp_tools_match_tool_names(adapter):

@@ -1,4 +1,4 @@
-"""ChatToolService — AI 패널 도구 10개 (ADR 0010)."""
+"""ChatToolService — AI 패널 도구 11개 (ADR 0010, Task C1)."""
 import pathlib
 
 import pytest
@@ -95,10 +95,11 @@ def test_draft_namespace_requires_fixed_name(svc):
         svc.write_workspace("draft", "other", _valid_spec_dict(svc))
 
 
-def test_tool_surface_is_exactly_ten(svc):
+def test_tool_surface_is_exactly_eleven(svc):
     """도구 표면 고정 — autotrade·settings가 실수로 섞여 드는 것을 막는 가드.
 
     개수가 늘어도 성격은 같다: 이 목록에 없는 것은 AI가 만질 수 없다.
+    Task C1이 read_run_status를 더하며 10 → 11개.
     """
     from swing_trader.chat.tools import TOOL_NAMES
     assert set(TOOL_NAMES) == {
@@ -109,6 +110,7 @@ def test_tool_surface_is_exactly_ten(svc):
         "read_backtest_result",
         "create_dev_issue",
         "run_backtest",
+        "read_run_status",
         "list_runs",
         "compare_runs",
         "read_verified_findings",
@@ -118,11 +120,12 @@ def test_tool_surface_is_exactly_ten(svc):
     # public 메서드를 추가하고 TOOL_NAMES에 올리는 걸 깜빡해도 이 assert는 그냥
     # 통과한다. dir(svc)와 맞대야 "TOOL_NAMES에 없는 public 메서드가 생겼다"는
     # 사고(ADR 0010이 막으려는 바로 그 실수)를 잡는다.
+    # set_cancel_event·set_progress_callback은 Task C1에서 제거됐다 —
+    # run_backtest가 배경 스레드로 넘어가며 턴 스코프 취소·진행 콜백을
+    # 더는 안 받는다(배경 실행의 취소·진행은 ActiveRunRegistry가 대신한다).
     public = {m for m in dir(svc) if not m.startswith("_")}
     assert public == set(TOOL_NAMES) | {
         "set_current_workspace",
-        "set_cancel_event",
-        "set_progress_callback",
     }
 
 

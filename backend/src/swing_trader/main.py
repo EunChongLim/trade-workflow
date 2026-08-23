@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .accounts.gate import AuthGateMiddleware
 from .accounts.service import AccountService
 from .api.accounts import router as accounts_router
+from .api.active_runs import router as active_runs_router
 from .api.autotrade import router as autotrade_router
 from .api.chat import router as chat_router
 from .api.cockpit import router as cockpit_router
@@ -355,6 +356,7 @@ app.include_router(settings_router)
 app.include_router(autotrade_router)
 app.include_router(workspaces_router)
 app.include_router(run_history_router)
+app.include_router(active_runs_router)
 app.include_router(chat_router)
 app.include_router(cockpit_router)
 

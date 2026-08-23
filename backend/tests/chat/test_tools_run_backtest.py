@@ -1,21 +1,72 @@
-"""run_backtest — 저장된 캔버스를 지목해 실행한다."""
+"""run_backtest — 저장된 캔버스를 지목해 백그라운드로 **시작**한다 (Task C1).
+
+턴 타임아웃(4년 스펙 헤드리스 실측 23분+)에 계산이 통째로 버려지는 문제를
+막기 위해 run_backtest는 더 이상 완주를 기다리지 않는다 — 데몬 스레드로
+넘기고 즉시 ``{run_id, workspace, status:"started"}``를 반환한다
+(chat/background_runs.py). 완료·실패는 ``ActiveRunRegistry``에 쌓이고
+``read_run_status``·``svc._active_runs.snapshot()``으로 관찰한다.
+
+여기서는 sleep 대신 ``wait_until_finished``(threading.Event 기반)로 배경
+스레드 완료를 결정론적으로 기다린다 — 타이밍에 기대는 테스트는 우연히
+통과하는 테스트다.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime, timezone
 
 import pytest
 
+from swing_trader.chat.snapshots import WorkspaceSnapshotStore
+from swing_trader.chat.tools import ChatToolService
+from swing_trader.nodes.errors import PipelineCancelledError
+from swing_trader.run_history import RunHistory, RunRecord
+from swing_trader.workspaces import WorkspaceStore
 
-def test_runs_saved_workspace_and_returns_experiment_counters(svc_with_runner, saved_ai_spec):
+_WAIT = 5.0
+
+
+def _mk_svc(tmp_path, runner, run_history: RunHistory | None = None) -> ChatToolService:
+    return ChatToolService(
+        workspaces=WorkspaceStore(tmp_path / "ws"),
+        snapshots=WorkspaceSnapshotStore(tmp_path / "snap"),
+        run_history=run_history or RunHistory(),
+        scratch_root=tmp_path / "scratch",
+        backtest_runner=runner,
+    )
+
+
+# ── 기본 계약: 즉시 반환 + 백그라운드에서 실제로 끝난다 ──────────────────────
+
+
+def test_run_backtest_returns_immediately_with_started_status(svc_with_runner, saved_ai_spec):
     out = svc_with_runner.run_backtest("ai", "exp-1")
     assert out["workspace"] == "ai/exp-1"
-    assert out["experiment_index"] == 1
-    assert out["in_sample_repeat"] == 1
+    assert out["status"] == "started"
     assert "run_id" in out
-    assert isinstance(out["summaries"], list)
+    # 아직 다른 키(experiment_index·summaries 등)는 없다 — 그건 나중에
+    # read_run_status·read_backtest_result로 별도 확인해야 하는 결과다.
+    assert set(out.keys()) == {"run_id", "workspace", "status"}
 
 
-def test_second_identical_run_reports_in_sample_repeat(svc_with_runner, saved_ai_spec):
-    svc_with_runner.run_backtest("ai", "exp-1")
+def test_started_run_actually_completes_in_background(svc_with_runner, saved_ai_spec):
     out = svc_with_runner.run_backtest("ai", "exp-1")
-    assert out["in_sample_repeat"] == 2
+    finished = svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    assert finished, "배경 스레드가 제한 시간 안에 끝나지 않았다"
+
+    status = svc_with_runner.read_run_status()
+    assert status["status"] == "done"
+    assert status["result"]["experiment_index"] == 1
+    assert status["result"]["in_sample_repeat"] == 1
+
+
+def test_read_run_status_reports_no_run_when_nothing_ever_started(svc_with_runner):
+    assert svc_with_runner.read_run_status() == {"message": "실행 중인 백테스트가 없습니다"}
+
+
+# ── 참조 검증은 시작 시점에 동기로 거부된다 ─────────────────────────────────
 
 
 def test_missing_workspace_is_refused(svc_with_runner):
@@ -28,12 +79,113 @@ def test_bad_namespace_is_refused(svc_with_runner):
         svc_with_runner.run_backtest("evil", "x")
 
 
-def test_paper_mode_workspace_is_refused(svc_with_runner, saved_paper_spec):
-    with pytest.raises(ValueError, match="백테스트만"):
-        svc_with_runner.run_backtest("ai", "paper")
-
-
-def test_action_event_is_emitted(svc_with_runner, saved_ai_spec, actions):
+def test_action_event_is_emitted_on_start(svc_with_runner, saved_ai_spec, actions):
     svc_with_runner.run_backtest("ai", "exp-1")
     kinds = [a["kind"] for a in actions]
-    assert "backtest_ran" in kinds
+    assert "backtest_started" in kinds
+
+
+# ── 안전 가드: 비-백테스트 스펙은 배경 스레드 안에서도 여전히 거부된다 ──────
+
+
+def test_paper_mode_workspace_is_refused_through_background_path(
+    svc_with_runner, saved_paper_spec
+):
+    """run_backtest 자체는 캔버스 참조만 확인하고 즉시 started를 반환한다 —
+
+    실제 판정(``ai_run_violation_message``)은 ``BacktestRunner.run()`` 안에서
+    스레드 실행 중에 일어난다(그 함수는 이 작업에서 손대지 않았다). 그 판정이
+    실패하면 배경 스레드가 ValueError를 잡아 종료 상태를 "error"로 남긴다 —
+    콜 스택만 스레드로 옮겨졌을 뿐 4겹 방어(스펙 판정→trade_client 없음→
+    ledger 없음→actor_is_owner=False)는 그대로다.
+    """
+    out = svc_with_runner.run_backtest("ai", "paper")
+    assert out["status"] == "started"  # 시작 자체는 거부되지 않는다 — 참조는 유효하니까
+
+    finished = svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    assert finished
+
+    status = svc_with_runner.read_run_status()
+    assert status["status"] == "error"
+    assert "백테스트만" in status["error"]
+
+
+# ── 사용자 1인당 1건 — 두 번째 시작은 거부된다 ──────────────────────────────
+
+
+class _BlockingRunner:
+    """release가 set될 때까지 진짜로 멈추는 fake 실행기 — 동시 실행 거부를
+
+    타이밍 없이 결정론적으로 관찰하기 위한 도구다."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+
+    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        self.release.wait(timeout=_WAIT)
+        return RunRecord(
+            at=datetime.now(timezone.utc), run_id="fake-run", workspace=workspace,
+            reference_time=None, node_row_counts={},
+        )
+
+
+def test_second_start_is_refused_while_first_still_running(tmp_path, simple_backtest_spec):
+    runner = _BlockingRunner()
+    svc = _mk_svc(tmp_path, runner)
+    svc.write_workspace("ai", "exp-1", simple_backtest_spec.model_dump(mode="json"))
+
+    first = svc.run_backtest("ai", "exp-1")
+    assert first["status"] == "started"
+
+    # registry.start()는 두 번째 호출자의 스레드가 아니라 이 호출 안에서
+    # 동기로 판정한다 — release를 아직 안 풀었는데도(레이스 없이) 즉시 거부돼야 한다.
+    with pytest.raises(ValueError, match="이미.*실행 중"):
+        svc.run_backtest("ai", "exp-1")
+
+    runner.release.set()
+    assert svc._active_runs.wait_until_finished(first["run_id"], timeout=_WAIT)
+    # 첫 실행이 끝난 뒤에는 다시 시작할 수 있다 — 슬롯이 하나뿐이지 영구
+    # 잠금이 아니다.
+    svc.write_workspace("ai", "exp-2", simple_backtest_spec.model_dump(mode="json"))
+    second = svc.run_backtest("ai", "exp-2")
+    assert second["status"] == "started"
+
+
+# ── 취소가 실제로 실행 중인 백테스트를 멈춘다 ───────────────────────────────
+
+
+class _CancelAwareRunner:
+    """실제 BacktestRunner처럼 cancel_event 체크포인트에서 PipelineCancelledError."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+
+    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        self.started.set()
+        while not cancel_event.is_set():
+            time.sleep(0.01)
+        raise PipelineCancelledError("취소됨")
+
+
+def test_cancel_stops_a_running_backtest(tmp_path, simple_backtest_spec):
+    runner = _CancelAwareRunner()
+    svc = _mk_svc(tmp_path, runner)
+    svc.write_workspace("ai", "exp-1", simple_backtest_spec.model_dump(mode="json"))
+
+    out = svc.run_backtest("ai", "exp-1")
+    assert runner.started.wait(timeout=_WAIT), "배경 스레드가 실행기까지 도달하지 못했다"
+
+    cancelled = svc._active_runs.cancel()
+    assert cancelled is True
+
+    finished = svc._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    assert finished, "취소 신호를 보냈는데도 배경 스레드가 안 끝났다"
+
+    status = svc.read_run_status()
+    assert status["status"] == "cancelled"
+
+
+def test_cancel_with_nothing_running_returns_false(tmp_path, simple_backtest_spec):
+    runner = _BlockingRunner()
+    svc = _mk_svc(tmp_path, runner)
+    assert svc._active_runs.cancel() is False

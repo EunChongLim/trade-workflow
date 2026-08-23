@@ -1,4 +1,4 @@
-"""ChatToolService — 앱 내 AI 패널의 도구 10개 (ADR 0010).
+"""ChatToolService — 앱 내 AI 패널의 도구 11개 (ADR 0010, Task C1이 read_run_status 추가).
 
 FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
 노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
@@ -7,13 +7,22 @@ FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드�
 권한 경계: 이 표면에는 autotrade·settings 접근이 **없다** — 자동매매 활성
 스펙은 spec JSON 사본(AutotradeStore)이라 워크스페이스 쓰기로는 변경 자체가
 불가능하고, 이 서비스가 그 외 변경 경로를 제공하지 않는 것이 가드다
-(test_tool_surface_is_exactly_ten가 고정).
+(test_tool_surface_is_exactly_eleven가 고정).
+
+## run_backtest는 이제 "시작"만 한다 (Task C1)
+
+4년 백테스트를 헤드리스로 돌려 봤더니 23분을 넘긴 시점에도 CPU를 쓰고
+있었다 — 그런 계산을 턴 안에 가두면 턴 타임아웃이 계산을 통째로 버린다
+(실제로 2회 겪음). 그래서 ``run_backtest``는 백그라운드 스레드를 띄우고
+``{run_id, workspace, status:"started"}``로 즉시 돌아온다(chat/background_runs.py).
+진행·완료는 ``read_run_status``로, 결과는 ``read_backtest_result``·
+``list_runs``로 **별도 호출**에서 봐야 한다 — 이 호출 하나가 끝을 보장하지
+않는다.
 """
 
 from __future__ import annotations
 
 import re
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +31,7 @@ from ..nodes import Pipeline, PipelineSpec
 from ..nodes.registry import list_nodes
 from ..run_history import RunHistory, backtest_period
 from ..workspaces import WorkspaceMeta, WorkspaceStore
+from .background_runs import ActiveRunRegistry, start_background_run
 from .run_compare import diff_specs
 from .snapshots import WorkspaceSnapshotStore
 from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
@@ -38,6 +48,7 @@ TOOL_NAMES = (
     "read_backtest_result",
     "create_dev_issue",
     "run_backtest",
+    "read_run_status",
     "list_runs",
     "compare_runs",
     "read_verified_findings",
@@ -76,9 +87,8 @@ class ChatToolService:
         run_history: RunHistory,
         scratch_root: Path,
         on_action: Callable[[dict], None] | None = None,
-        on_progress: Callable[[dict], None] | None = None,
         backtest_runner: BacktestRunner | None = None,
-        cancel_event: threading.Event | None = None,
+        active_runs: ActiveRunRegistry | None = None,
         findings: FindingsReader | None = None,
     ) -> None:
         self._workspaces = workspaces
@@ -86,20 +96,16 @@ class ChatToolService:
         self._run_history = run_history
         self._scratch_root = Path(scratch_root)
         self._on_action = on_action or (lambda _a: None)
-        # run_backtest 진행 보이스 — on_action과 달리 매 턴 어댑터가
-        # set_progress_callback으로 emit 직결 함수로 갈아끼운다(§run_backtest 참조).
-        # on_action과 달리 no-op로 채우지 않고 리스너 없으면 그대로 None으로
-        # 둔다 — run_backtest가 이걸 BacktestRunner.run(progress=...)에 그대로
-        # 넘기므로, no-op를 채우면 "리스너가 없다"는 사실이 실행기에서 안
-        # 보여 스로틀 장부 기록 등 죽은 일을 계속 하게 된다(fix round 1 Minor).
-        self._on_progress = on_progress
         self._current_workspace: str | None = None
         # 실행기 없이 조립되는 기존 테스트가 깨지지 않도록 기본 None —
         # 다만 호출 시엔 명확히 거부한다(run_backtest 참조).
         self._backtest_runner = backtest_runner
-        # 어댑터가 매 턴 set_cancel_event로 갱신한다 — 있으면 실행기에 그대로
-        # 넘기고 없으면 None을 넘겨 취소 불가한 실행으로 돈다(기존 동작과 동일).
-        self._cancel_event = cancel_event
+        # UserStores가 run_history와 나란히 사용자당 1개를 들고 배선해 준다
+        # (Task C1). 안 넘겨도 여기서 바로 만든다 — run_backtest가 배경
+        # 실행을 걸려면 항상 어딘가에 상태를 남겨야 하고, 그 자리가 없다고
+        # "배선 안 됐다" 거부를 또 하나 만들 이유가 없다(backtest_runner와
+        # 달리 이건 이 서비스가 스스로 완결할 수 있는 자원이다).
+        self._active_runs = active_runs if active_runs is not None else ActiveRunRegistry()
         # 검증 기록(ADR·CONTEXT) 열람 — 저장소 것이라 사용자별로 안 쪼갠다
         # (scratch_root와 같은 이유). 배선 없으면 read_verified_findings가 거부.
         self._findings = findings
@@ -109,20 +115,6 @@ class ChatToolService:
         if workspace is not None:
             validate_workspace(workspace)
         self._current_workspace = workspace
-
-    def set_cancel_event(self, event: threading.Event | None) -> None:
-        """진행 중 백테스트를 채팅 ⏹가 끊을 수 있게 하는 신호 (턴마다 갱신)."""
-        self._cancel_event = event
-
-    def set_progress_callback(self, callback: Callable[[dict], None] | None) -> None:
-        """run_backtest 진행 이벤트를 받을 콜백 (턴마다 어댑터가 갱신).
-
-        set_cancel_event와 같은 패턴 — 어댑터가 턴 시작 시 emit에 직결된
-        함수로 갈아끼우고, 턴이 끝나면 None으로 되돌려 다음 턴의 새 emit
-        클로저를 참조하지 않게 한다(오래된 큐를 향한 배달 방지). None을 그대로
-        보존한다(no-op로 채우지 않음) — BacktestRunner.run이 "리스너 없음"을
-        보고 진행 이벤트 생성·스로틀 장부 기록 자체를 건너뛸 수 있어야 한다."""
-        self._on_progress = callback
 
     @staticmethod
     def _validate_ref(namespace: str, name: str) -> None:
@@ -308,11 +300,20 @@ class ChatToolService:
     # ── 실행 도구 ────────────────────────────────────────────────────────────
 
     def run_backtest(self, namespace: str, name: str) -> dict:
-        """저장된 캔버스를 지목해 백테스트를 실행하고 결과 요약을 반환한다.
+        """저장된 캔버스를 지목해 백테스트를 **시작**한다 — 끝을 기다리지 않는다.
 
         **입력이 스펙 본문이 아니라 캔버스 참조인 것이 계약이다.** 인라인 spec을
         받으면 "화면에 보이는 것"과 "돌린 것"이 갈린다 — 실행된 것은 언제나
         사용자가 열어 볼 수 있는 캔버스여야 한다.
+
+        **반환은 시작 확인일 뿐 결과가 아니다** — 백테스트는 배경 스레드로
+        넘어가 몇 분~몇십 분 계속 돈다(Task C1: 4년 스펙 헤드리스 실측 23분+).
+        여기서 완주를 기다리면 예전처럼 턴 타임아웃에 작업 전체가 버려진다.
+        진행·완료는 read_run_status로, 결과는 read_backtest_result·list_runs로
+        **나중에 별도 호출**에서 확인하라. 이미 하나가 도는 중이면 새로 시작하지
+        않고 ValueError로 거부한다(1인용 로컬 도구라 동시 실행은 서로 절반
+        속도로 만들 뿐 이득이 없다) — 사용자에게 기다리라고 말하라, 대신
+        큐에 넣지 마라.
         """
         self._validate_ref(namespace, name)
         if self._backtest_runner is None:
@@ -321,26 +322,28 @@ class ChatToolService:
         if ws is None:
             raise ValueError(f"워크스페이스 {namespace}/{name}을 찾을 수 없다")
         workspace = f"{namespace}/{name}" if namespace != DRAFT else DRAFT
-        rec = self._backtest_runner.run(
-            ws.spec,
-            workspace=workspace,
-            cancel_event=self._cancel_event,
-            progress=self._on_progress,
+        started = start_background_run(
+            self._backtest_runner, self._active_runs, ws.spec, workspace=workspace
         )
-        action = {
-            "kind": "backtest_ran",
-            "workspace": workspace,
-            "run_id": rec.run_id,
-            "experiment_index": rec.experiment_index,
-            "in_sample_repeat": rec.in_sample_repeat,
-        }
-        self._on_action(action)
-        return {
-            **action,
-            "at": rec.at.isoformat(),
-            "period": list(backtest_period(rec.spec_nodes)),
-            "summaries": [_project_summary_for_llm(s) for s in rec.trade_summaries],
-        }
+        self._on_action({"kind": "backtest_started", **started})
+        return started
+
+    def read_run_status(self) -> dict:
+        """진행 중인 백테스트의 진행 상황, 없으면 마지막으로 끝난 백테스트의
+        종료 상태(done/error/cancelled)를 반환한다. 아무 것도 돈 적이 없으면
+        "실행 중인 백테스트가 없습니다"를 반환한다.
+
+        **반복 호출로 폴링하지 마라.** run_backtest는 시작만 하고 바로
+        돌아온다 — 이 도구를 짧은 간격으로 계속 불러 완료를 기다리는 것은
+        사용자를 기다리게 하면서 토큰만 태운다. 한 번 상태를 확인해 사용자에게
+        알리고, 다음은 사용자가 다시 물어볼 때 확인하라. 완료(done) 이후의
+        실제 결과(수익률·MDD 등)는 이 도구가 아니라 read_backtest_result·
+        list_runs에 있다 — 여기의 progress·result는 진행 신호일 뿐이다.
+        """
+        snapshot = self._active_runs.snapshot()
+        if snapshot is None:
+            return {"message": "실행 중인 백테스트가 없습니다"}
+        return snapshot
 
     # ── 실험 왕복 도구 2종 ───────────────────────────────────────────────────
 

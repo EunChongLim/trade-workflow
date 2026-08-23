@@ -29,8 +29,14 @@ SYSTEM_PROMPT = """\
   아예 다른 대안은 사용자 작업을 덮지 말고 claude/ 아래 새 워크스페이스로 만들어라.
 - 워크플로우 개선 요청이면: read_workspace로 현재 구성 → read_backtest_result로
   최근 성과 → 근거를 들어 수정안을 설명하고 write_workspace로 반영하라.
-- 백테스트는 run_backtest로 **직접 실행**할 수 있다. 실험은 ai/ 네임스페이스에 쌓아라.
-  사용자 캔버스(user/*·draft)도 고칠 수 있지만, 시행착오는 ai/에서 하라.
+- 백테스트는 run_backtest로 **시작**할 수 있다 — 끝을 기다리지 않고 즉시 돌아온다.
+  실험은 ai/ 네임스페이스에 쌓아라. 사용자 캔버스(user/*·draft)도 고칠 수 있지만,
+  시행착오는 ai/에서 하라. run_backtest의 반환은 시작 확인일 뿐이다 — 결과를
+  지어내 말하지 마라. 이미 하나가 도는 중이면 새로 시작하지 않고 거부되니
+  사용자에게 기다리라고 말하라. 진행·완료는 read_run_status로 확인하되 **반복
+  호출로 폴링하지 마라** — 한 번 확인해 알리고, 다음은 사용자가 다시 물을 때
+  확인하라. 실제 결과(수익률·MDD·승률 등)는 끝난 뒤 read_backtest_result·
+  list_runs로 봐야 한다 — read_run_status는 진행 신호일 뿐 결과가 아니다.
 - read_backtest_result의 metrics(수익률·MDD·승률)와 diagnostics(청산 사유 분포·
   손익비·funnel)를 근거로 해석하라. 수치 없이 단정하지 마라.
 - 새 전략·파라미터를 제안하기 전에 read_verified_findings로 이미 검증된 결론을

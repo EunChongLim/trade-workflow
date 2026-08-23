@@ -4,8 +4,8 @@ ClaudeIssueJudge(ADR 0009)와 동일한 Claude Code OAuth를 SDK 경유로 재�
 API 키 비용 0원. SDK env 옵션은 병합(process_env = {**os.environ, **options.env})
 이라 env 사본 조작으로는 OAuth 강제 불가 — 프로세스 환경에서 직접 제거한다
 (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth).
-도구 10개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
-tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 10개만 가용.
+도구 11개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
+tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 11개만 가용.
 도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
 _pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
@@ -27,12 +27,12 @@ options.env 사본에서 키를 제거해도 os.environ의 ANTHROPIC_API_KEY가 
 따라서 __init__에서 os.environ.pop("ANTHROPIC_API_KEY", None)으로 프로세스 환경
 자체에서 제거한다. 이 백엔드는 해당 키를 쓰는 코드가 없으므로 부작용 없음.
 
-## 내장 도구 차단 — '도구 10개뿐' 가드의 실체
+## 내장 도구 차단 — '도구 11개뿐' 가드의 실체
 
 SDK에서 allowed_tools는 자동 승인 목록이지 가용 도구 제한이 아니다.
 내장 Bash/Read/Write/Edit 등을 비활성화하려면 tools=[] 옵션이 필요하다.
 strict_mcp_config=True는 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것을 차단.
-결과: MCP 10개(mcp__st__*)만 가용.
+결과: MCP 11개(mcp__st__*)만 가용.
 """
 
 from __future__ import annotations
@@ -91,10 +91,10 @@ def _error_result(e: Exception) -> dict:
 class ClaudeAgentAdapter:
     """Claude Agent SDK를 감싸는 어댑터 — AgentAdapter Protocol 구현.
 
-    키 0원 = OAuth 강제. in-process MCP 서버 10개 도구.
+    키 0원 = OAuth 강제. in-process MCP 서버 11개 도구.
     타임아웃·모델은 settings 매 턴 재조회(핫 반영), 세션 파일은 캔버스 키별
     ``{state_dir}/{dir_key}/agent_session.json``.
-    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 10개만 가용.
+    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 11개만 가용.
     """
 
     def __init__(
@@ -173,19 +173,22 @@ class ClaudeAgentAdapter:
             return float(DEFAULT_CHAT_TURN_TIMEOUT_SEC)
 
     def timeout_message(self, timeout_sec: float) -> str:
-        """타임아웃 안내 문구 — 그때까지 실행한 백테스트 횟수를 함께 말한다.
+        """타임아웃 안내 문구 — 그때까지 시작한 백테스트 횟수를 함께 말한다.
 
-        실행 횟수 상한이 없으므로 실질적 경계는 턴 타임아웃 하나다(스펙 §4⑤).
-        "시간 초과"만 말하면 "돌린 것이 전부 날아갔다"로 읽히지만, 실제로는
-        그때까지의 런이 실험 목록(list_runs)에 남아 있다 — 그 사실을 붙인다.
-        인라인으로 문구를 조립하면 테스트하기 어려워 메서드로 뽑아냈다.
+        (Task C1) run_backtest는 배경 스레드로 넘어가 턴이 끝난 뒤에도 계속
+        돈다 — 그래서 턴이 타임아웃돼도 "돌린 것이 전부 날아갔다"가 아니다.
+        오히려 그 반대: 시작된 백테스트는 타임아웃과 무관하게 백그라운드에서
+        계속 실행되고, read_run_status로 진행을, 끝나면 list_runs로 결과를
+        볼 수 있다는 사실을 붙인다. 인라인으로 문구를 조립하면 테스트하기
+        어려워 메서드로 뽑아냈다.
         """
-        ran = sum(
-            1 for a in self._pending_actions if a.get("kind") == "backtest_ran"
+        started = sum(
+            1 for a in self._pending_actions if a.get("kind") == "backtest_started"
         )
         tail = (
-            f" 그때까지 백테스트를 {ran}회 실행했고 결과는 실험 목록에 남아 있습니다."
-            if ran
+            f" 그때까지 백테스트를 {started}회 시작했습니다 — 백그라운드에서 계속 "
+            "실행되니 다음 턴에 read_run_status로 진행을 확인하세요."
+            if started
             else ""
         )
         return f"응답 시간 초과({int(timeout_sec)}초) — 다시 시도해 주세요.{tail}"
@@ -217,7 +220,7 @@ class ClaudeAgentAdapter:
         return events
 
     def _build_mcp_server(self):
-        """도구 10개를 in-process MCP 서버로 등록."""
+        """도구 11개를 in-process MCP 서버로 등록."""
         svc = self._tools
 
         @tool(
@@ -368,12 +371,17 @@ class ClaudeAgentAdapter:
         @tool(
             name="run_backtest",
             description=(
-                "저장된 캔버스의 백테스트를 **직접 실행**한다. 먼저 write_workspace로 "
-                "저장한 뒤 그 키로 실행하라 — 화면에 보이는 것과 돌린 것이 같아야 한다. "
-                "실험은 ai/ 네임스페이스에 쌓아라(사용자 캔버스를 시행착오로 덮지 않기 "
-                "위해서다). mode가 백테스트가 아닌 스펙은 거부된다 — AI는 주문을 낼 수 "
-                "없다. 반환의 in_sample_repeat가 2 이상이면 **같은 구간을 반복해 "
-                "맞추고 있다는 신호**이므로 사용자에게 그 사실을 먼저 말하라."
+                "저장된 캔버스의 백테스트를 **시작**한다 — 끝을 기다리지 않고 즉시 "
+                "돌아온다. 먼저 write_workspace로 저장한 뒤 그 키로 실행하라 — 화면에 "
+                "보이는 것과 돌린 것이 같아야 한다. 실험은 ai/ 네임스페이스에 쌓아라 "
+                "(사용자 캔버스를 시행착오로 덮지 않기 위해서다). mode가 백테스트가 "
+                "아닌 스펙은 거부된다 — AI는 주문을 낼 수 없다.\n"
+                "**반환은 시작 확인일 뿐 결과가 아니다** — 몇 분~몇십 분 뒤에 끝난다. "
+                "그 사이 결과를 지어내 보고하지 마라. 이미 하나가 도는 중이면 새로 "
+                "시작하지 않고 거부된다(사용자에게 기다리라고 말하라 — 반복 재시도 "
+                "하지 마라). 진행·완료는 read_run_status로, 실제 결과(수익률·MDD 등, "
+                "in_sample_repeat 포함)는 끝난 뒤 read_backtest_result·list_runs로 "
+                "**별도 호출**에서 확인하라."
             ),
             input_schema={
                 "type": "object",
@@ -387,6 +395,25 @@ class ClaudeAgentAdapter:
         async def _run_backtest(args: dict) -> dict:
             try:
                 return _text_result(svc.run_backtest(args["namespace"], args["name"]))
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
+        @tool(
+            name="read_run_status",
+            description=(
+                "진행 중인 백테스트의 진행 상황, 없으면 마지막으로 끝난 백테스트의 "
+                "종료 상태(done/error/cancelled)를 반환한다. 아무 것도 돈 적이 없으면 "
+                "그렇다고 말한다.\n"
+                "**반복 호출로 폴링하지 마라.** 한 번 상태를 확인해 사용자에게 알리고, "
+                "다음은 사용자가 다시 물어볼 때 확인하라 — 짧은 간격으로 계속 부르는 "
+                "것은 사용자를 기다리게 하면서 토큰만 태운다. 완료 이후의 실제 결과는 "
+                "이 도구가 아니라 read_backtest_result·list_runs에 있다."
+            ),
+            input_schema={},
+        )
+        async def _read_run_status(args: dict) -> dict:
+            try:
+                return _text_result(svc.read_run_status())
             except Exception as e:  # noqa: BLE001
                 return _error_result(e)
 
@@ -477,6 +504,7 @@ class ClaudeAgentAdapter:
                 _read_backtest_result,
                 _create_dev_issue,
                 _run_backtest,
+                _read_run_status,
                 _list_runs,
                 _compare_runs,
                 _read_verified_findings,
@@ -504,8 +532,8 @@ class ClaudeAgentAdapter:
     def _build_options(self, workspace: str, conversation: str) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
-        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 10개만 가용.
-          이것이 '도구 10개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
+        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 11개만 가용.
+          이것이 '도구 11개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
         - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
         - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
         - model: settings 매 턴 재조회 — chat_model 핫 반영.
@@ -517,7 +545,7 @@ class ClaudeAgentAdapter:
             system_prompt=build_system_prompt(),
             mcp_servers={_MCP_SERVER_ALIAS: self._mcp_server},
             allowed_tools=[f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES],
-            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 10개만
+            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 11개만
             strict_mcp_config=True,          # 글로벌 MCP 서버 세션 로드 차단
             permission_mode="bypassPermissions",
             cwd=str(self._state_dir),
@@ -541,24 +569,14 @@ class ClaudeAgentAdapter:
         예외 객체에 ``_st_produced`` 표식 — 호출자(produce)의 죽은 resume
         재시도 게이트가 이중 실행을 차단한다.
 
-        진행 이벤트(tool_progress)는 여기서 ``self._tools``에 emit 직결
-        콜백을 심는다 — on_action처럼 ``_pending_actions``에 쌓았다가 다음
-        SDK 메시지 때 flush하는 방식으로는 안 된다. run_backtest가 도구
-        호출 안에서 **동기로 블로킹**하는 동안은 SDK가 메시지를 하나도
-        내보내지 않으므로(client.receive_response()가 멈춘다) 그 방식으로는
-        진행이 턴이 끝날 때까지 UI에 안 보인다 — 이 버그의 근본 원인.
-        콜백은 같은 SDK 루프 스레드에서 동기로 불려도(백테스트가 블로킹
-        중이라도) emit이 이미 call_soon_threadsafe로 메인 루프에 넘기므로
-        안전하다(api/pipeline.py의 emit과 동형).
+        (Task C1) run_backtest가 더 이상 도구 호출 안에서 블로킹하지 않으므로
+        —배경 스레드로 넘어가 즉시 반환한다(chat/background_runs.py)— 예전에
+        여기 있던 ``tool_progress`` emit 직결 배선(턴이 도는 동안 진행을
+        실시간으로 보여주려던 것)은 더 필요 없다. 진행은 이제
+        ``read_run_status`` 도구 호출의 반환값으로, 완료 결과는
+        ``read_backtest_result``·``list_runs``로 별도 확인한다.
         """
         produced = False
-
-        def _on_progress(progress: dict[str, Any]) -> None:
-            nonlocal produced
-            produced = True  # 백테스트가 시작됐다는 신호 — 죽은 resume 재시도 게이트용
-            emit(ChatEvent(type="tool_progress", progress=progress))
-
-        self._tools.set_progress_callback(_on_progress)
         try:
             options = self._build_options(workspace, conversation)
             async with ClaudeSDKClient(options=options) as client:
@@ -593,10 +611,6 @@ class ClaudeAgentAdapter:
             if produced:
                 e._st_produced = True  # 재시도 게이트 표식 (자체 속성)
             raise
-        finally:
-            # 이번 턴의 emit 클로저를 다음 턴(새 큐)이 실수로 이어받지 않도록
-            # 정리 — set_cancel_event와 달리 이건 턴 로컬 값이라 no-op로 되돌린다.
-            self._tools.set_progress_callback(None)
         return produced
 
     async def _run_turn_on_sdk_loop(
@@ -645,14 +659,15 @@ class ClaudeAgentAdapter:
         턴 전체에 settings의 chat_turn_timeout_sec 타임아웃 적용(기본 600초)
         — hang 시 세션 lock 영구 점유 방지.
 
-        cancel_event(threading.Event, 턴마다 새로 생성)를 도구에 주입한다 — asyncio
-        태스크 취소(aclose→task.cancel())는 SDK 왕복만 끊을 뿐, run_backtest가
-        동기로 돌리는 백테스트 루프(같은 chat-sdk-loop 스레드에서 이미 실행
-        중인 코드)는 끊지 못한다. BacktestRunner는 이 이벤트를 체크포인트마다
-        확인해 협조적으로 멈춘다 — 채팅 ⏹가 진짜로 "지금 도는 것"을 끊는 경로.
+        (Task C1) run_backtest는 더 이상 이 턴 안에서 블로킹하지 않으므로
+        —배경 스레드로 즉시 넘어간다(chat/background_runs.py)— 예전에 여기
+        있던 턴 전용 ``cancel_event`` 주입(aclose→task.cancel()이 못 끊는
+        동기 백테스트 루프를 협조적으로 멈추려던 것)은 더 필요 없다. 배경
+        백테스트를 멈추는 유일한 경로는 이제 ``POST /runs/active/cancel``
+        (해당 레지스트리 자신의 cancel_event를 set한다) — 채팅 ⏹는 SDK
+        왕복(asyncio task)만 끊을 뿐 배경 스레드에는 닿지 않는다.
         """
         queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
-        cancel_event = threading.Event()
 
         async def produce() -> None:
             # 이전 턴 잔류물 차단 — produce 시작 시 명시적 초기화 (clear는 예외 불가)
@@ -668,9 +683,6 @@ class ClaudeAgentAdapter:
                 self._validate_conversation(conversation)
                 # 도구 기본 캔버스 바인딩 — 전역 1턴 직렬화라 레이스 없음 (스펙 §2)
                 self._tools.set_current_workspace(workspace)
-                # 이번 턴의 취소 신호 — finally에서 .set()하면 진행 중인 백테스트가
-                # 다음 체크포인트에서 멈춘다 (turn 취소 = task.cancel()만으로는 부족).
-                self._tools.set_cancel_event(cancel_event)
                 timeout_sec = self._turn_timeout()
                 async with asyncio.timeout(timeout_sec):
                     had_resume = (
@@ -711,9 +723,6 @@ class ClaudeAgentAdapter:
                 queue.put_nowait(ChatEvent(type="done"))
 
             except (asyncio.TimeoutError, TimeoutError):
-                # 진행 중이던 백테스트도 협조적으로 멈추도록 신호 (타임아웃은
-                # aclose 경로를 안 타므로 여기서도 별도로 set 해야 한다).
-                cancel_event.set()
                 # 문구는 pending_actions가 비워지기(drain) 전에 만든다 — 실행
                 # 횟수를 세려면 아직 큐로 옮기지 않은 이번 턴의 행동이 필요하다.
                 message = self.timeout_message(timeout_sec)
@@ -735,7 +744,6 @@ class ClaudeAgentAdapter:
                 yield ev
         finally:
             if not task.done():
-                cancel_event.set()  # 진행 중인 백테스트도 다음 체크포인트에서 멈추도록
                 task.cancel()  # 소비자 중단(aclose) 시 생산자도 정리
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
