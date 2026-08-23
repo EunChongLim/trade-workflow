@@ -22,7 +22,7 @@ def test_start_returns_a_running_slot():
     snap = registry.snapshot()
     assert snap["status"] == "running"
     assert snap["workspace"] == "ai/exp-1"
-    assert snap["run_id"] == run.run_id
+    assert snap["job_id"] == run.job_id
 
 
 def test_second_start_is_refused_while_first_running():
@@ -35,7 +35,7 @@ def test_second_start_is_refused_while_first_running():
 def test_finish_records_terminal_status_and_result():
     registry = ActiveRunRegistry()
     run = registry.start("ai/exp-1")
-    registry.finish(run.run_id, status="done", result={"run_id": "real-1"})
+    registry.finish(run.job_id, status="done", result={"run_id": "real-1"})
     snap = registry.snapshot()
     assert snap["status"] == "done"
     assert snap["result"] == {"run_id": "real-1"}
@@ -45,7 +45,7 @@ def test_finish_records_terminal_status_and_result():
 def test_finish_records_error_text():
     registry = ActiveRunRegistry()
     run = registry.start("ai/exp-1")
-    registry.finish(run.run_id, status="error", error="백테스트만 실행할 수 있습니다")
+    registry.finish(run.job_id, status="error", error="백테스트만 실행할 수 있습니다")
     snap = registry.snapshot()
     assert snap["status"] == "error"
     assert snap["error"] == "백테스트만 실행할 수 있습니다"
@@ -54,7 +54,7 @@ def test_finish_records_error_text():
 def test_after_finish_a_new_run_can_start():
     registry = ActiveRunRegistry()
     run = registry.start("ai/exp-1")
-    registry.finish(run.run_id, status="done")
+    registry.finish(run.job_id, status="done")
     run2 = registry.start("ai/exp-2")  # 거부되지 않는다 — 슬롯이 비었다
     assert run2.workspace == "ai/exp-2"
 
@@ -62,26 +62,26 @@ def test_after_finish_a_new_run_can_start():
 def test_progress_updates_are_reflected_in_snapshot():
     registry = ActiveRunRegistry()
     run = registry.start("ai/exp-1")
-    registry.report_progress(run.run_id, {"phase_code": "node_progress", "done": 3})
+    registry.report_progress(run.job_id, {"phase_code": "node_progress", "done": 3})
     assert registry.snapshot()["progress"] == {"phase_code": "node_progress", "done": 3}
 
 
-def test_progress_from_a_stale_run_id_is_ignored():
-    """이전 슬롯의 run_id로 들어온 진행 보고는 무시된다 — 현재 슬롯 주인만 쓴다."""
+def test_progress_from_a_stale_job_id_is_ignored():
+    """이전 슬롯의 job_id로 들어온 진행 보고는 무시된다 — 현재 슬롯 주인만 쓴다."""
     registry = ActiveRunRegistry()
     run1 = registry.start("ai/exp-1")
-    registry.finish(run1.run_id, status="done")
+    registry.finish(run1.job_id, status="done")
     run2 = registry.start("ai/exp-2")
-    registry.report_progress(run1.run_id, {"done": 999})  # 죽은 run의 뒤늦은 보고
+    registry.report_progress(run1.job_id, {"done": 999})  # 죽은 run의 뒤늦은 보고
     assert registry.snapshot()["progress"] is None
-    assert registry.snapshot()["run_id"] == run2.run_id
+    assert registry.snapshot()["job_id"] == run2.job_id
 
 
 def test_cancel_returns_false_when_nothing_is_running():
     registry = ActiveRunRegistry()
     assert registry.cancel() is False
     run = registry.start("ai/exp-1")
-    registry.finish(run.run_id, status="done")
+    registry.finish(run.job_id, status="done")
     assert registry.cancel() is False  # 끝난 런은 취소 대상이 아니다
 
 
@@ -98,15 +98,15 @@ def test_wait_until_finished_blocks_until_finish_is_called():
 
     def _finish_soon() -> None:
         time.sleep(0.05)
-        registry.finish(run.run_id, status="done")
+        registry.finish(run.job_id, status="done")
 
     threading.Thread(target=_finish_soon, daemon=True).start()
-    assert registry.wait_until_finished(run.run_id, timeout=5.0) is True
+    assert registry.wait_until_finished(run.job_id, timeout=5.0) is True
     assert registry.snapshot()["status"] == "done"
 
 
-def test_wait_until_finished_returns_true_immediately_for_unknown_run_id():
-    """모르는 run_id(레지스트리가 이미 다른 run으로 넘어감)를 기다리는 건 무의미 — 즉시 True."""
+def test_wait_until_finished_returns_true_immediately_for_unknown_job_id():
+    """모르는 job_id(레지스트리가 이미 다른 run으로 넘어감)를 기다리는 건 무의미 — 즉시 True."""
     registry = ActiveRunRegistry()
     assert registry.wait_until_finished("no-such-run", timeout=0.2) is True
 
@@ -139,9 +139,11 @@ def test_start_background_run_returns_immediately():
     out = start_background_run(runner, registry, spec=object(), workspace="ai/exp-1")
     assert out["status"] == "started"
     assert out["workspace"] == "ai/exp-1"
-    assert "run_id" in out
-    assert registry.wait_until_finished(out["run_id"], timeout=5.0)
+    assert "job_id" in out
+    assert registry.wait_until_finished(out["job_id"], timeout=5.0)
     assert registry.snapshot()["status"] == "done"
+    # result.run_id는 run_history의 진짜 run_id다 — out["job_id"](이 배경 작업
+    # 자체의 식별자)와는 다른 값이라는 것이 이 테스트의 요점.
     assert registry.snapshot()["result"]["run_id"] == "rec-1"
 
 
@@ -169,7 +171,7 @@ def test_start_background_run_second_call_is_refused_before_any_thread_work():
         start_background_run(runner, registry, spec=object(), workspace="ai/exp-2")
 
     release.set()
-    assert registry.wait_until_finished(first["run_id"], timeout=5.0)
+    assert registry.wait_until_finished(first["job_id"], timeout=5.0)
 
 
 def test_start_background_run_records_error_status_instead_of_vanishing():
@@ -177,7 +179,7 @@ def test_start_background_run_records_error_status_instead_of_vanishing():
     registry = ActiveRunRegistry()
     runner = _FakeRunner(raises=ValueError("AI는 백테스트만 실행할 수 있습니다"))
     out = start_background_run(runner, registry, spec=object(), workspace="ai/paper")
-    assert registry.wait_until_finished(out["run_id"], timeout=5.0)
+    assert registry.wait_until_finished(out["job_id"], timeout=5.0)
     snap = registry.snapshot()
     assert snap["status"] == "error"
     assert "백테스트만" in snap["error"]
@@ -189,6 +191,6 @@ def test_start_background_run_records_cancelled_status():
     registry = ActiveRunRegistry()
     runner = _FakeRunner(raises=PipelineCancelledError("취소됨"))
     out = start_background_run(runner, registry, spec=object(), workspace="ai/exp-1")
-    assert registry.wait_until_finished(out["run_id"], timeout=5.0)
+    assert registry.wait_until_finished(out["job_id"], timeout=5.0)
     snap = registry.snapshot()
     assert snap["status"] == "cancelled"

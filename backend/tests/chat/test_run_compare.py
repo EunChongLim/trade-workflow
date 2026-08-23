@@ -11,14 +11,14 @@ def _run_and_wait(svc, namespace: str, name: str) -> str:
     """run_backtest(Task C1: 배경 실행)을 시작해 완주를 기다리고 **진짜**
     run_history run_id를 반환한다.
 
-    run_backtest가 즉시 돌려주는 run_id는 배경 작업(ActiveRunRegistry) 자신의
+    run_backtest가 즉시 돌려주는 job_id는 배경 작업(ActiveRunRegistry) 자신의
     식별자이지 RunHistory의 run_id가 아니다 — list_runs·compare_runs가 찾는
     건 후자이므로, 완료를 기다린 뒤 종료 상태의 result.run_id를 꺼내야 한다.
     슬롯이 사용자당 1개뿐이라 다음 run_backtest를 부르기 전에도 이 대기가
     필요하다(안 그러면 "이미 실행 중"으로 거부된다).
     """
     started = svc.run_backtest(namespace, name)
-    assert svc._active_runs.wait_until_finished(started["run_id"], timeout=_WAIT)
+    assert svc._active_runs.wait_until_finished(started["job_id"], timeout=_WAIT)
     return svc._active_runs.snapshot()["result"]["run_id"]
 
 

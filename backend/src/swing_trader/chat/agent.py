@@ -377,11 +377,13 @@ class ClaudeAgentAdapter:
                 "(사용자 캔버스를 시행착오로 덮지 않기 위해서다). mode가 백테스트가 "
                 "아닌 스펙은 거부된다 — AI는 주문을 낼 수 없다.\n"
                 "**반환은 시작 확인일 뿐 결과가 아니다** — 몇 분~몇십 분 뒤에 끝난다. "
-                "그 사이 결과를 지어내 보고하지 마라. 이미 하나가 도는 중이면 새로 "
-                "시작하지 않고 거부된다(사용자에게 기다리라고 말하라 — 반복 재시도 "
-                "하지 마라). 진행·완료는 read_run_status로, 실제 결과(수익률·MDD 등, "
-                "in_sample_repeat 포함)는 끝난 뒤 read_backtest_result·list_runs로 "
-                "**별도 호출**에서 확인하라."
+                "그 사이 결과를 지어내 보고하지 마라. 반환의 job_id는 이 실행 작업 "
+                "자체의 식별자일 뿐 run_history의 run_id가 아니다 — 그 진짜 run_id는 "
+                "완료 후 read_run_status의 result.run_id에만 있다. 이미 하나가 도는 "
+                "중이면 새로 시작하지 않고 거부된다(사용자에게 기다리라고 말하라 — "
+                "반복 재시도하지 마라). 진행·완료는 read_run_status로, 실제 결과 "
+                "(수익률·MDD 등, in_sample_repeat 포함)는 끝난 뒤 "
+                "read_backtest_result·list_runs로 **별도 호출**에서 확인하라."
             ),
             input_schema={
                 "type": "object",
@@ -403,7 +405,8 @@ class ClaudeAgentAdapter:
             description=(
                 "진행 중인 백테스트의 진행 상황, 없으면 마지막으로 끝난 백테스트의 "
                 "종료 상태(done/error/cancelled)를 반환한다. 아무 것도 돈 적이 없으면 "
-                "그렇다고 말한다.\n"
+                "그렇다고 말한다. 반환의 job_id는 이 배경 실행 작업 자체의 식별자다 — "
+                "run_history의 진짜 run_id와는 다르며, 완료(done) 시 result.run_id에 있다.\n"
                 "**반복 호출로 폴링하지 마라.** 한 번 상태를 확인해 사용자에게 알리고, "
                 "다음은 사용자가 다시 물어볼 때 확인하라 — 짧은 간격으로 계속 부르는 "
                 "것은 사용자를 기다리게 하면서 토큰만 태운다. 완료 이후의 실제 결과는 "
@@ -632,13 +635,16 @@ class ClaudeAgentAdapter:
             try:
                 main_loop.call_soon_threadsafe(queue.put_nowait, ev)
             except Exception:
-                # 진행 보고(또는 그 어떤 이벤트든)가 실패했다고 지금 도는
-                # 작업 자체를 죽이면 안 된다 — 특히 tool_progress는 블로킹
-                # 중인 백테스트 안쪽(collect())에서 곧장 여기로 온다. 메인
+                # 이벤트 전달 실패가 지금 도는 턴 자체를 죽이면 안 된다. 메인
                 # 루프가 이미 닫혔으면(연결 종료 경합 등) call_soon_threadsafe가
-                # RuntimeError를 던지는데, 그게 그대로 올라가면 10분짜리
-                # 백테스트가 "진행 알림 하나 못 보내서" 통째로 죽는다. 이
-                # 이벤트는 유실되지만(받을 소비자가 이미 없다) 작업은 계속된다.
+                # RuntimeError를 던지는데, 그게 그대로 올라가면 SDK 정리가
+                # 중간에 끊긴다. 이 이벤트는 유실되지만(받을 소비자가 이미
+                # 없다) 정리는 계속된다.
+                # (Task C1 리뷰) run_backtest는 더 이상 이 턴 안에서 블로킹하지
+                # 않으므로 — 배경 스레드로 즉시 넘어간다 — emit이 블로킹 중인
+                # 백테스트 안쪽에서 불릴 일은 더 없다. 배경 실행의 진행은
+                # ActiveRunRegistry가 받고(chat/background_runs.py), UI는
+                # GET /runs/active로 읽는다 — 이 emit·queue와는 별개 경로다.
                 pass
 
         fut = asyncio.run_coroutine_threadsafe(

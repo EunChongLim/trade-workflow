@@ -38,7 +38,7 @@ def test_get_active_is_empty_shape_when_nothing_ever_ran(tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert body == {
-        "run_id": None, "workspace": None, "status": None, "started_at": None,
+        "job_id": None, "workspace": None, "status": None, "started_at": None,
         "finished_at": None, "progress": None, "error": None, "result": None,
     }
 
@@ -46,21 +46,21 @@ def test_get_active_is_empty_shape_when_nothing_ever_ran(tmp_path):
 def test_get_active_reflects_a_running_snapshot(tmp_path):
     app, stores = _app(tmp_path)
     run = stores.active_runs.start("ai/exp-1")
-    stores.active_runs.report_progress(run.run_id, {"phase_code": "node_progress", "done": 3})
+    stores.active_runs.report_progress(run.job_id, {"phase_code": "node_progress", "done": 3})
     c = TestClient(app)
 
     body = c.get("/runs/active").json()
 
     assert body["status"] == "running"
     assert body["workspace"] == "ai/exp-1"
-    assert body["run_id"] == run.run_id
+    assert body["job_id"] == run.job_id
     assert body["progress"] == {"phase_code": "node_progress", "done": 3}
 
 
 def test_get_active_reflects_the_last_finished_run(tmp_path):
     app, stores = _app(tmp_path)
     run = stores.active_runs.start("ai/exp-1")
-    stores.active_runs.finish(run.run_id, status="done", result={"run_id": "real-1"})
+    stores.active_runs.finish(run.job_id, status="done", result={"run_id": "real-1"})
     c = TestClient(app)
 
     body = c.get("/runs/active").json()
@@ -82,7 +82,7 @@ def test_cancel_returns_404_when_nothing_is_running(tmp_path):
 def test_cancel_returns_404_after_a_run_already_finished(tmp_path):
     app, stores = _app(tmp_path)
     run = stores.active_runs.start("ai/exp-1")
-    stores.active_runs.finish(run.run_id, status="done")
+    stores.active_runs.finish(run.job_id, status="done")
     c = TestClient(app)
 
     assert c.post("/runs/active/cancel").status_code == 404
@@ -117,7 +117,7 @@ def test_cancel_actually_stops_a_running_backtest(tmp_path):
     assert r.status_code == 200
     assert r.json() == {"ok": True}
 
-    finished = stores.active_runs.wait_until_finished(started["run_id"], timeout=_WAIT)
+    finished = stores.active_runs.wait_until_finished(started["job_id"], timeout=_WAIT)
     assert finished, "취소 요청을 보냈는데도 배경 스레드가 안 끝났다"
 
     body = c.get("/runs/active").json()
@@ -137,7 +137,7 @@ def test_result_field_survives_a_normal_completion(tmp_path):
             )
 
     out = start_background_run(_InstantRunner(), stores.active_runs, spec=object(), workspace="ai/exp-1")
-    assert stores.active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    assert stores.active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
 
     c = TestClient(app)
     body = c.get("/runs/active").json()

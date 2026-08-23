@@ -24,8 +24,11 @@ router = APIRouter()
 
 # 아무 것도 돈 적이 없을 때의 고정 shape — GET이 매번 같은 키 집합을 돌려줘야
 # 프론트가 "이 필드가 있다/없다"를 매번 분기하지 않고 status만 보면 된다.
+# job_id — 이 배경 작업 자체의 식별자다. run_history의 **진짜** run_id가
+# 아니다(그건 완료 후 result.run_id에서만 나온다) — 리뷰에서 이름이 같아
+# GET /run-history/{job_id}가 404 나는 사고가 났던 자리라 여기서도 명시한다.
 _EMPTY: dict[str, Any] = {
-    "run_id": None,
+    "job_id": None,
     "workspace": None,
     "status": None,
     "started_at": None,

@@ -58,7 +58,7 @@ def test_last_progress_snapshot_survives_completion(svc_with_runner, saved_ai_sp
     test_progress_arrives_while_backtest_is_still_blocked가 fake 실행기로
     직접 잡는다)."""
     out = svc_with_runner.run_backtest("ai", "exp-1")
-    assert svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    assert svc_with_runner._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
 
     status = svc_with_runner.read_run_status()
     assert status["status"] == "done"
@@ -113,7 +113,7 @@ def test_progress_arrives_while_backtest_is_still_blocked(
         assert status["progress"]["phase_code"] == "node_progress"
     finally:
         release_event.set()
-        svc._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+        svc._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
 
 
 def test_node_progress_is_throttled_but_lifecycle_events_always_pass(

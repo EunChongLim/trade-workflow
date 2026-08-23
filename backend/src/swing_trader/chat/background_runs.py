@@ -55,7 +55,13 @@ _TERMINAL_STATUSES = frozenset({"done", "error", "cancelled"})
 
 @dataclass
 class _ActiveRun:
-    run_id: str
+    # 이 배경 작업 자신의 식별자다 — run_history가 기록하는 "진짜" run_id와는
+    # 다른 값이다(그건 완료 후 ``result["run_id"]``에만 있다). 시작 시점엔
+    # run_history의 run_id가 아직 존재하지 않는다(BacktestRunner.run()이
+    # 완주해야 record()가 발급한다) — 그래서 이 작업 자체를 가리킬 별도 id가
+    # 필요하고, 두 id를 같은 이름("run_id")으로 부르면 어느 쪽인지 호출부마다
+    # 헷갈린다(Task C1 리뷰 실측: GET /run-history/{job_id}가 404 나는 사고).
+    job_id: str
     workspace: str
     started_at: float
     cancel_event: threading.Event
@@ -63,7 +69,8 @@ class _ActiveRun:
     status: str = "running"  # running | done | error | cancelled
     error: str | None = None
     finished_at: float | None = None
-    # 완료 시 결과 참조(run_history의 진짜 run_id 등) — read_run_status가
+    # 완료 시 결과 참조 — result["run_id"]가 run_history의 **진짜** run_id다
+    # (위 job_id와 이름이 겹치지 않도록 여기서도 분명히 적는다). read_run_status가
     # "결과는 어디서 보나"를 알려줄 근거.
     result: dict[str, Any] | None = None
     # 테스트/내부 동기화 전용 — sleep 없이 "백그라운드 스레드가 끝났다"를
@@ -95,7 +102,7 @@ class ActiveRunRegistry:
                     "read_run_status로 진행을 확인하라."
                 )
             run = _ActiveRun(
-                run_id=uuid.uuid4().hex,
+                job_id=uuid.uuid4().hex,
                 workspace=workspace,
                 started_at=time.time(),
                 cancel_event=threading.Event(),
@@ -103,15 +110,15 @@ class ActiveRunRegistry:
             self._run = run
             return run
 
-    def report_progress(self, run_id: str, progress: dict[str, Any]) -> None:
-        """백그라운드 스레드가 진행을 보고한다 — run_id가 슬롯의 현재 주인일 때만 반영."""
+    def report_progress(self, job_id: str, progress: dict[str, Any]) -> None:
+        """백그라운드 스레드가 진행을 보고한다 — job_id가 슬롯의 현재 주인일 때만 반영."""
         with self._lock:
-            if self._run is not None and self._run.run_id == run_id:
+            if self._run is not None and self._run.job_id == job_id:
                 self._run.progress = progress
 
     def finish(
         self,
-        run_id: str,
+        job_id: str,
         *,
         status: str,
         error: str | None = None,
@@ -120,7 +127,7 @@ class ActiveRunRegistry:
         """백그라운드 스레드가 종료를 보고한다 — done/error/cancelled 중 하나."""
         assert status in _TERMINAL_STATUSES, status  # 배선 사고 방어 — 내부 호출만
         with self._lock:
-            if self._run is None or self._run.run_id != run_id:
+            if self._run is None or self._run.job_id != job_id:
                 return
             self._run.status = status
             self._run.error = error
@@ -143,7 +150,9 @@ class ActiveRunRegistry:
                 return None
             r = self._run
             return {
-                "run_id": r.run_id,
+                # job_id — 이 배경 작업의 식별자. run_history의 진짜 run_id는
+                # 완료 후 result.run_id에서만 나온다(둘을 혼동하지 말 것).
+                "job_id": r.job_id,
                 "workspace": r.workspace,
                 "status": r.status,
                 "started_at": r.started_at,
@@ -153,15 +162,15 @@ class ActiveRunRegistry:
                 "result": r.result,
             }
 
-    def wait_until_finished(self, run_id: str, timeout: float = 5.0) -> bool:
+    def wait_until_finished(self, job_id: str, timeout: float = 5.0) -> bool:
         """테스트 전용 — sleep 대신 이걸로 백그라운드 스레드 완료를 결정론적으로 기다린다.
 
-        슬롯이 이미 다른 run으로 넘어갔거나 애초에 이 run_id를 모르면(레지스트리
+        슬롯이 이미 다른 run으로 넘어갔거나 애초에 이 job_id를 모르면(레지스트리
         재사용 등) 즉시 True — 기다릴 대상이 없다는 뜻이다.
         """
         with self._lock:
             run = self._run
-        if run is None or run.run_id != run_id:
+        if run is None or run.job_id != job_id:
             return True
         return run.done_event.wait(timeout=timeout)
 
@@ -189,7 +198,7 @@ def start_background_run(
 
     def _worker() -> None:
         def _progress(payload: dict[str, Any]) -> None:
-            registry.report_progress(run.run_id, payload)
+            registry.report_progress(run.job_id, payload)
 
         try:
             rec = runner.run(
@@ -199,16 +208,18 @@ def start_background_run(
                 progress=_progress,
             )
         except PipelineCancelledError:
-            registry.finish(run.run_id, status="cancelled")
+            registry.finish(run.job_id, status="cancelled")
         except Exception as e:  # noqa: BLE001 — 백그라운드 스레드의 최후 방어선.
             # 여기서 못 잡으면 데몬 스레드가 예외를 그냥 삼키고 사라져 사용자는
             # "결과가 영영 안 온다"만 보게 된다 — 실패도 상태로 남겨야 한다.
             logger.warning("배경 백테스트 실패(workspace=%s): %s", workspace, e)
-            registry.finish(run.run_id, status="error", error=str(e))
+            registry.finish(run.job_id, status="error", error=str(e))
         else:
             registry.finish(
-                run.run_id,
+                run.job_id,
                 status="done",
+                # run_id는 여기(run_history 기록)에서만 진짜다 — job_id와
+                # 혼동하지 않도록 result 안에 한 번 더 감싼다.
                 result={
                     "run_id": rec.run_id,
                     "experiment_index": rec.experiment_index,
@@ -217,4 +228,6 @@ def start_background_run(
             )
 
     threading.Thread(target=_worker, name="backtest-bg", daemon=True).start()
-    return {"run_id": run.run_id, "workspace": workspace, "status": "started"}
+    # job_id — 이 배경 작업 자체의 식별자. run_history의 진짜 run_id가 아니다
+    # (완료 후 read_run_status의 result.run_id로만 나온다).
+    return {"job_id": run.job_id, "workspace": workspace, "status": "started"}

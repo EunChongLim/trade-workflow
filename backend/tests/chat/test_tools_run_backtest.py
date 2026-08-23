@@ -2,8 +2,9 @@
 
 턴 타임아웃(4년 스펙 헤드리스 실측 23분+)에 계산이 통째로 버려지는 문제를
 막기 위해 run_backtest는 더 이상 완주를 기다리지 않는다 — 데몬 스레드로
-넘기고 즉시 ``{run_id, workspace, status:"started"}``를 반환한다
-(chat/background_runs.py). 완료·실패는 ``ActiveRunRegistry``에 쌓이고
+넘기고 즉시 ``{job_id, workspace, status:"started"}``를 반환한다
+(chat/background_runs.py). job_id는 이 배경 작업 자체의 식별자다 — run_history의
+진짜 run_id는 완료 후 ``result.run_id``에만 있다. 완료·실패는 ``ActiveRunRegistry``에 쌓이고
 ``read_run_status``·``svc._active_runs.snapshot()``으로 관찰한다.
 
 여기서는 sleep 대신 ``wait_until_finished``(threading.Event 기반)로 배경
@@ -45,15 +46,15 @@ def test_run_backtest_returns_immediately_with_started_status(svc_with_runner, s
     out = svc_with_runner.run_backtest("ai", "exp-1")
     assert out["workspace"] == "ai/exp-1"
     assert out["status"] == "started"
-    assert "run_id" in out
+    assert "job_id" in out
     # 아직 다른 키(experiment_index·summaries 등)는 없다 — 그건 나중에
     # read_run_status·read_backtest_result로 별도 확인해야 하는 결과다.
-    assert set(out.keys()) == {"run_id", "workspace", "status"}
+    assert set(out.keys()) == {"job_id", "workspace", "status"}
 
 
 def test_started_run_actually_completes_in_background(svc_with_runner, saved_ai_spec):
     out = svc_with_runner.run_backtest("ai", "exp-1")
-    finished = svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    finished = svc_with_runner._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
     assert finished, "배경 스레드가 제한 시간 안에 끝나지 않았다"
 
     status = svc_with_runner.read_run_status()
@@ -102,7 +103,7 @@ def test_paper_mode_workspace_is_refused_through_background_path(
     out = svc_with_runner.run_backtest("ai", "paper")
     assert out["status"] == "started"  # 시작 자체는 거부되지 않는다 — 참조는 유효하니까
 
-    finished = svc_with_runner._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    finished = svc_with_runner._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
     assert finished
 
     status = svc_with_runner.read_run_status()
@@ -143,7 +144,7 @@ def test_second_start_is_refused_while_first_still_running(tmp_path, simple_back
         svc.run_backtest("ai", "exp-1")
 
     runner.release.set()
-    assert svc._active_runs.wait_until_finished(first["run_id"], timeout=_WAIT)
+    assert svc._active_runs.wait_until_finished(first["job_id"], timeout=_WAIT)
     # 첫 실행이 끝난 뒤에는 다시 시작할 수 있다 — 슬롯이 하나뿐이지 영구
     # 잠금이 아니다.
     svc.write_workspace("ai", "exp-2", simple_backtest_spec.model_dump(mode="json"))
@@ -178,7 +179,7 @@ def test_cancel_stops_a_running_backtest(tmp_path, simple_backtest_spec):
     cancelled = svc._active_runs.cancel()
     assert cancelled is True
 
-    finished = svc._active_runs.wait_until_finished(out["run_id"], timeout=_WAIT)
+    finished = svc._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
     assert finished, "취소 신호를 보냈는데도 배경 스레드가 안 끝났다"
 
     status = svc.read_run_status()

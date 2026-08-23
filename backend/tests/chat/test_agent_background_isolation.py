@@ -121,5 +121,5 @@ def test_turn_completion_does_not_cancel_the_background_run(
 
     runner.release.set()
     assert svc._active_runs.wait_until_finished(
-        svc._active_runs.snapshot()["run_id"], timeout=_WAIT
+        svc._active_runs.snapshot()["job_id"], timeout=_WAIT
     )

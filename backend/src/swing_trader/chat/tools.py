@@ -14,14 +14,18 @@ FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드�
 4년 백테스트를 헤드리스로 돌려 봤더니 23분을 넘긴 시점에도 CPU를 쓰고
 있었다 — 그런 계산을 턴 안에 가두면 턴 타임아웃이 계산을 통째로 버린다
 (실제로 2회 겪음). 그래서 ``run_backtest``는 백그라운드 스레드를 띄우고
-``{run_id, workspace, status:"started"}``로 즉시 돌아온다(chat/background_runs.py).
-진행·완료는 ``read_run_status``로, 결과는 ``read_backtest_result``·
-``list_runs``로 **별도 호출**에서 봐야 한다 — 이 호출 하나가 끝을 보장하지
-않는다.
+``{job_id, workspace, status:"started"}``로 즉시 돌아온다(chat/background_runs.py).
+``job_id``는 이 배경 작업 자체의 식별자다 — run_history의 **진짜** run_id가
+아니다(완료 후 ``read_run_status``의 ``result.run_id``에만 있다. 리뷰에서
+이름이 같아 ``GET /run-history/{job_id}``가 404 나는 사고가 났던 자리라
+호출부마다 명시한다). 진행·완료는 ``read_run_status``로, 결과는
+``read_backtest_result``·``list_runs``로 **별도 호출**에서 봐야 한다 — 이
+호출 하나가 끝을 보장하지 않는다.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +43,8 @@ from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
 if TYPE_CHECKING:  # 순환 import 회피 — backtest_runner도 chat 패키지 안이라
     from .backtest_runner import BacktestRunner
     from .findings import FindingsReader
+
+logger = logging.getLogger(__name__)
 
 TOOL_NAMES = (
     "read_node_catalog",
@@ -104,7 +110,19 @@ class ChatToolService:
         # (Task C1). 안 넘겨도 여기서 바로 만든다 — run_backtest가 배경
         # 실행을 걸려면 항상 어딘가에 상태를 남겨야 하고, 그 자리가 없다고
         # "배선 안 됐다" 거부를 또 하나 만들 이유가 없다(backtest_runner와
-        # 달리 이건 이 서비스가 스스로 완결할 수 있는 자원이다).
+        # 달리 이건 이 서비스가 스스로 완결할 수 있는 자원이다). 다만
+        # 프로덕션에서 이 폴백이 밟히면 조용히 넘어가면 안 된다 — REST
+        # (api/active_runs.py는 UserStores.active_runs만 본다)가 볼 수 없는
+        # 자기만의 레지스트리로 배경 백테스트가 시작된다는 뜻이라, 취소
+        # 요청이 "돌지 않는다"며 404를 내는 미배선 사고로 이어진다. 그래서
+        # 잘못 조립됐다는 사실이 로그로라도 드러나게 경고한다(정상 경로인
+        # 테스트 조립까지 시끄럽게 만들지 않도록 예외는 던지지 않는다).
+        if active_runs is None:
+            logger.warning(
+                "ChatToolService가 active_runs 없이 조립됐다 — 자체 레지스트리로 "
+                "폴백한다. UserStores.active_runs가 배선되지 않았다면 REST "
+                "(/runs/active)가 이 배경 실행을 보지 못해 취소가 404로 실패한다."
+            )
         self._active_runs = active_runs if active_runs is not None else ActiveRunRegistry()
         # 검증 기록(ADR·CONTEXT) 열람 — 저장소 것이라 사용자별로 안 쪼갠다
         # (scratch_root와 같은 이유). 배선 없으면 read_verified_findings가 거부.
@@ -309,11 +327,13 @@ class ChatToolService:
         **반환은 시작 확인일 뿐 결과가 아니다** — 백테스트는 배경 스레드로
         넘어가 몇 분~몇십 분 계속 돈다(Task C1: 4년 스펙 헤드리스 실측 23분+).
         여기서 완주를 기다리면 예전처럼 턴 타임아웃에 작업 전체가 버려진다.
-        진행·완료는 read_run_status로, 결과는 read_backtest_result·list_runs로
-        **나중에 별도 호출**에서 확인하라. 이미 하나가 도는 중이면 새로 시작하지
-        않고 ValueError로 거부한다(1인용 로컬 도구라 동시 실행은 서로 절반
-        속도로 만들 뿐 이득이 없다) — 사용자에게 기다리라고 말하라, 대신
-        큐에 넣지 마라.
+        반환의 ``job_id``는 이 배경 작업 자체의 식별자다 — run_history의
+        진짜 ``run_id``가 아니다(그건 완료 후 read_run_status의
+        ``result["run_id"]``에만 있다). 진행·완료는 read_run_status로, 결과는
+        read_backtest_result·list_runs로 **나중에 별도 호출**에서 확인하라.
+        이미 하나가 도는 중이면 새로 시작하지 않고 ValueError로 거부한다
+        (1인용 로컬 도구라 동시 실행은 서로 절반 속도로 만들 뿐 이득이 없다)
+        — 사용자에게 기다리라고 말하라, 대신 큐에 넣지 마라.
         """
         self._validate_ref(namespace, name)
         if self._backtest_runner is None:
@@ -331,7 +351,9 @@ class ChatToolService:
     def read_run_status(self) -> dict:
         """진행 중인 백테스트의 진행 상황, 없으면 마지막으로 끝난 백테스트의
         종료 상태(done/error/cancelled)를 반환한다. 아무 것도 돈 적이 없으면
-        "실행 중인 백테스트가 없습니다"를 반환한다.
+        "실행 중인 백테스트가 없습니다"를 반환한다. 반환의 ``job_id``는 이
+        배경 작업 자체의 식별자다 — run_history의 진짜 ``run_id``와는 다르며,
+        완료(done) 시 ``result["run_id"]``에 있다.
 
         **반복 호출로 폴링하지 마라.** run_backtest는 시작만 하고 바로
         돌아온다 — 이 도구를 짧은 간격으로 계속 불러 완료를 기다리는 것은
