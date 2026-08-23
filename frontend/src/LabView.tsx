@@ -9,13 +9,25 @@
  *  상세는 `getRunRecord`로 여기서 직접 읽는다 — `RunHistoryModal.openDetail`과
  *  같은 API, 새 백엔드 코드 없음.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { getRunRecord, type RunHistoryItem, type RunRecordDetail } from "./api";
+import {
+  cancelActiveRun,
+  getActiveRun,
+  getRunRecord,
+  type ActiveRunSnapshot,
+  type RunHistoryItem,
+  type RunRecordDetail,
+} from "./api";
+import { ActiveRunPanel } from "./ActiveRunPanel";
 import { BacktestMetricsView } from "./BacktestMetricsView";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { LoadFailure } from "./LoadFailure";
 import styles from "./LabView.module.css";
+
+// 실행 상태 폴링 주기 — 완료 확인이 몇 초 늦어도 무해하고(Task C1 진행
+// 콜백 자체가 2초 스로틀), 1인용 로컬 앱에 부담 없는 간격.
+const ACTIVE_RUN_POLL_MS = 2000;
 
 /** 조회 상태 3분법 — 조종석과 같은 규약(감사 F-5·F-12·F-13). "실패"·"없음"·
  *  "아직 조회한 적 없음"을 한 값으로 뭉개지 않는다. */
@@ -46,6 +58,14 @@ interface Props {
   /** 지금 캔버스의 그래프(읽기전용 PipelineCanvas 등) — 내용은 App이 결정한다. */
   graphSlot?: ReactNode;
   onSelectRun?: (runId: string) => void;
+  /** `GET /runs/active`를 조회·폴링할지 — App이 `tab === "lab"`일 때만 true로
+   *  준다. 안 보이는 탭에서까지 폴링하면 1인용 로컬 앱이 서버를 계속
+   *  두드리게 된다(설계 제약). */
+  showActiveRun?: boolean;
+  /** 폴링이 running → 종료(done/error/cancelled) 전환을 실제로 목격했을 때만
+   *  한 번 호출된다(재진입 시 이미 끝나 있던 상태는 "새로 끝남"이 아니다).
+   *  App은 이걸로 실험 목록을 새로고침(+done이면 그 런을 선택)한다. */
+  onRunCompleted?: (snapshot: ActiveRunSnapshot) => void;
 }
 
 export function LabView({
@@ -57,9 +77,98 @@ export function LabView({
   chatSlot,
   graphSlot,
   onSelectRun,
+  showActiveRun = false,
+  onRunCompleted,
 }: Props) {
   const [pane, setPane] = useState<Pane>("metrics");
   const [detailState, setDetailState] = useState<DetailState>(DETAIL_UNKNOWN);
+
+  // ── 지금 도는 백테스트 (Task C1/C2) ──────────────────────────────────────
+  // 채팅 액션(backtest_started)은 시작만 알린다 — 진행·완료·과최적화 경고는
+  // 여기, GET /runs/active 폴링에서 나온다(ADR: 결과가 턴 밖에서 나오므로
+  // 조회도 턴 밖에서 한다). showActiveRun이 꺼지면(연구실 탭 밖) 즉시 멈춘다.
+  const [activeRun, setActiveRun] = useState<ActiveRunSnapshot | null>(null);
+  const [activeRunStatus, setActiveRunStatus] = useState<SectionStatus>(
+    "unknown",
+  );
+  const [activeRunError, setActiveRunError] = useState<string | undefined>(
+    undefined,
+  );
+  const onRunCompletedRef = useRef(onRunCompleted);
+  useEffect(() => {
+    onRunCompletedRef.current = onRunCompleted;
+  });
+
+  // showActiveRun이 꺼지면(연구실을 벗어남) 들고 있던 상태를 버린다 — 다음에
+  // 켜지면 새로 물어본다. 렌더 중 조정(useState로 이전 값과 비교 — set-state-
+  // in-effect 규칙 회피, 위 selectedRunIdSeen과 같은 관례) — effect 안에서
+  // 동기 setState를 부르지 않는다.
+  const [showActiveRunSeen, setShowActiveRunSeen] = useState(showActiveRun);
+  if (showActiveRunSeen !== showActiveRun) {
+    setShowActiveRunSeen(showActiveRun);
+    if (!showActiveRun) {
+      setActiveRunStatus("unknown");
+      setActiveRun(null);
+      setActiveRunError(undefined);
+    }
+  }
+
+  useEffect(() => {
+    if (!showActiveRun) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // 이번 마운트 동안 실제로 running을 목격했는가 — 그래야 다음 종료
+    // 전환이 "방금 끝남"이다. 탭 재진입 때 이미 끝나 있던 상태(예: 다른
+    // 탭에서 완료됨)까지 "완료 콜백"으로 다시 부르면 실험 목록을 쓸데없이
+    // 새로고침한다.
+    let sawRunning = false;
+
+    const poll = (): void => {
+      getActiveRun()
+        .then((snap) => {
+          if (cancelled) return;
+          setActiveRun(snap);
+          setActiveRunStatus("ok");
+          setActiveRunError(undefined);
+          if (snap.status === "running") {
+            sawRunning = true;
+            timer = setTimeout(poll, ACTIVE_RUN_POLL_MS);
+          } else if (sawRunning) {
+            sawRunning = false;
+            onRunCompletedRef.current?.(snap);
+          }
+          // 그 외(원래부터 done/error/cancelled/null)엔 재조회를 예약하지
+          // 않는다 — "아무것도 안 돌 때 폴링을 멈춘다"는 설계 제약.
+        })
+        .catch((e: Error) => {
+          if (cancelled) return;
+          setActiveRunStatus("error");
+          setActiveRunError(e.message);
+          // 폴링 실패는 재시도하지 않는다 — 명시적 재진입(탭을 다시 봄)이
+          // 다음 기회다(가치 약한 자동 재시도 거부, 이 저장소 관례).
+        });
+    };
+    poll();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [showActiveRun]);
+
+  const handleCancelActiveRun = useCallback((): Promise<void> => {
+    return cancelActiveRun()
+      .then(() => getActiveRun())
+      .then((snap) => {
+        setActiveRun(snap);
+        setActiveRunStatus("ok");
+        setActiveRunError(undefined);
+      })
+      .catch(() => {
+        // 취소 실패(404=이미 끝남 등)는 조용히 무시 — 다음 폴링이 실제
+        // 상태를 보여준다.
+      });
+  }, []);
 
   // 선택된 런이 바뀌면 상세를 "아직 모름"으로 되돌린다 — 렌더 중 조정
   // (useState로 이전 값과 비교; ref는 렌더 중 못 읽는다, react-hooks/refs)
@@ -118,6 +227,12 @@ export function LabView({
               (연구실 설계 §1), 무엇이 벌어지는지 보이기만 한다. */}
           <span className={styles.counter}>이번 대화 실행 {runCountThisSession}회</span>
         </header>
+        <ActiveRunPanel
+          status={activeRunStatus}
+          error={activeRunError}
+          snapshot={activeRun}
+          onCancel={handleCancelActiveRun}
+        />
         <div className={styles.graph}>{graphSlot}</div>
         <nav className={styles.paneTabs} aria-label="결과 보기 전환">
           <button

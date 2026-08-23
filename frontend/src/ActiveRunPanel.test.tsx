@@ -1,0 +1,169 @@
+/** ActiveRunPanel — GET /runs/active 스냅샷을 그대로 그리는 순수 표시 컴포넌트
+ *  (Task C2, C1 리뷰 Critical 2건 회신).
+ *
+ *  여기서 고정하는 계약:
+ *  - 실행 중이면 진행을 보여주고 [취소]가 `POST /runs/active/cancel`로
+ *    직결된다(채팅 ⏹는 배경 스레드에 더 이상 안 닿는다).
+ *  - 완료(done)에서 `in_sample_repeat >= 2`면 과최적화 경고가 다시 뜬다 —
+ *    시작 시점 카드(backtest_started)는 이 값을 아예 모르기 때문에, 여기
+ *    완료 지점이 유일한 등장 자리다. 1이면 안 뜬다.
+ *  - 조회 자체가 실패하면 "실행 없음"이 아니라 LoadFailure를 보여준다
+ *    (상태 3분법, 감사 F-5·F-12·F-13).
+ */
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { ActiveRunPanel } from "./ActiveRunPanel";
+import type { ActiveRunSnapshot } from "./api";
+
+const EMPTY: ActiveRunSnapshot = {
+  job_id: null,
+  workspace: null,
+  status: null,
+  started_at: null,
+  finished_at: null,
+  progress: null,
+  error: null,
+  result: null,
+};
+
+describe("ActiveRunPanel — 조회 3분법", () => {
+  it("아직 조회한 적 없으면(unknown) 아무것도 그리지 않는다", () => {
+    const { container } = render(
+      <ActiveRunPanel
+        status="unknown"
+        snapshot={null}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("조회 실패는 '없음'이 아니라 LoadFailure를 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="error"
+        error="HTTP 502"
+        snapshot={null}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
+    expect(screen.getByText(/HTTP 502/)).toBeInTheDocument();
+  });
+
+  it("한 번도 안 돈 적 있으면(status=null) 조용히 빈다", () => {
+    const { container } = render(
+      <ActiveRunPanel status="ok" snapshot={EMPTY} onCancel={() => Promise.resolve()} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("ActiveRunPanel — 실행 중", () => {
+  it("워크스페이스·진행을 보여주고 [취소] 버튼이 취소 콜백을 부른다", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn(() => Promise.resolve());
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{
+          ...EMPTY,
+          job_id: "job-1",
+          workspace: "ai/exp-1",
+          status: "running",
+          started_at: 100,
+          progress: {
+            tool: "run_backtest",
+            workspace: "ai/exp-1",
+            node_id: "bt",
+            phase: "진행 중",
+            phase_code: "node_progress",
+            done: 3,
+            total: 10,
+            elapsed_sec: 4.2,
+          },
+        }}
+        onCancel={onCancel}
+      />,
+    );
+    expect(screen.getByText(/ai\/exp-1/)).toBeInTheDocument();
+    expect(screen.getByText(/3\/10/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /취소/ }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ActiveRunPanel — 완료 시 과최적화 경고 (C1 리뷰 Critical)", () => {
+  it("in_sample_repeat >= 2면 경고를 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{
+          ...EMPTY,
+          job_id: "job-1",
+          workspace: "ai/exp-1",
+          status: "done",
+          started_at: 100,
+          finished_at: 200,
+          result: { run_id: "r1", experiment_index: 4, in_sample_repeat: 2 },
+        }}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByText(/같은 구간 2회째/)).toBeInTheDocument();
+    expect(screen.getByText(/과최적화/)).toBeInTheDocument();
+  });
+
+  it("in_sample_repeat === 1이면 경고가 없다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{
+          ...EMPTY,
+          job_id: "job-1",
+          workspace: "ai/exp-1",
+          status: "done",
+          started_at: 100,
+          finished_at: 200,
+          result: { run_id: "r1", experiment_index: 4, in_sample_repeat: 1 },
+        }}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.queryByText(/과최적화/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ActiveRunPanel — 오류·취소 종료", () => {
+  it("error 상태는 실패를 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{
+          ...EMPTY,
+          job_id: "job-1",
+          workspace: "ai/exp-1",
+          status: "error",
+          error: "스펙이 백테스트가 아니다",
+        }}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByText(/백테스트 실패/)).toBeInTheDocument();
+    expect(screen.getByText(/스펙이 백테스트가 아니다/)).toBeInTheDocument();
+  });
+
+  it("cancelled 상태는 취소했음을 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{ ...EMPTY, job_id: "job-1", workspace: "ai/exp-1", status: "cancelled" }}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByText(/취소했습니다/)).toBeInTheDocument();
+  });
+});

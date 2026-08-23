@@ -82,6 +82,21 @@ vi.mock("./api", () => ({
       has_active_spec: false,
     }),
   listRunHistory: () => Promise.resolve([]),
+  // 연구실 탭은 진입 즉시 GET /runs/active를 조회한다(showActiveRun) —
+  // "한 번도 안 돔" 고정 shape을 그대로 준다(Task C1/C2, api/active_runs.py
+  // _EMPTY와 동형).
+  getActiveRun: () =>
+    Promise.resolve({
+      job_id: null,
+      workspace: null,
+      status: null,
+      started_at: null,
+      finished_at: null,
+      progress: null,
+      error: null,
+      result: null,
+    }),
+  cancelActiveRun: () => Promise.resolve(false),
 }));
 const getCockpitToday = vi.fn(() => Promise.reject(new Error("HTTP 502")));
 vi.mock("./cockpit", async () => {

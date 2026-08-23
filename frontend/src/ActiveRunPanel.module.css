@@ -1,0 +1,60 @@
+/* 지금 도는(혹은 방금 끝난) 백테스트 막대 — LabView 거울 헤더 바로 아래.
+   ChatPanel.module.css의 actionCard/warnBadge/cancelTurnButton과 같은 토큰을
+   재사용한다(새 색 발명 안 함). */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-subtle);
+  flex-wrap: wrap;
+}
+
+.text {
+  font-size: 12px;
+  color: var(--text-body);
+  line-height: 1.4;
+}
+
+.done {
+  color: var(--positive-fg);
+}
+
+.failed {
+  color: var(--danger-fg);
+}
+
+.cancelButton {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cancelButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.cancelButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 과최적화 경고 배지 — 같은 구간 2회째부터 (ChatPanel.module.css .warnBadge와 동형). */
+.warnBadge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning-fg);
+  background: var(--warning-tint);
+  border: 1px solid var(--warning-border);
+  border-radius: 5px;
+  padding: 3px 7px;
+  line-height: 1.4;
+}

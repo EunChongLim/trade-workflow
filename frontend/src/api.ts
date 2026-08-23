@@ -336,3 +336,62 @@ export async function getRunRecord(runId: string): Promise<RunRecordDetail> {
   if (!res.ok) throw await readError(res);
   return res.json();
 }
+
+// ── 배경 실행 중인 백테스트 (Task C1/C2) ──────────────────────────────────
+//
+// run_backtest가 턴 밖 데몬 스레드로 옮겨가면서(4년 스펙 헤드리스 실측
+// 23분+, 턴 타임아웃 600초로는 못 버틴다) 채팅 ⏹는 더 이상 도는 계산에
+// 안 닿는다 — GET /runs/active가 진행·완료를 보여주는 유일한 창이고,
+// POST /runs/active/cancel이 취소의 유일한 경로다.
+
+export interface ActiveRunProgress {
+  tool: string;
+  workspace: string | null;
+  node_id: string | null;
+  /** 화면에 바로 찍을 한글 라벨. */
+  phase: string;
+  /** 분기용 안정 키(node_progress|started|finished|error) — phase 한글 비교로 로직을 짜지 않는다. */
+  phase_code: string;
+  done: number | null;
+  total: number | null;
+  elapsed_sec: number;
+}
+
+export interface ActiveRunResult {
+  run_id: string;
+  experiment_index: number;
+  /** 같은 스펙+구간 반복 횟수. 2 이상이면 과최적화 경고 대상. */
+  in_sample_repeat: number;
+}
+
+/** GET /runs/active 응답 — 항상 200, 고정 키셋(한 번도 안 돌았으면 전부
+ *  null). `job_id`는 이 배경 작업 자체의 식별자다 — run_history의 진짜
+ *  `run_id`가 아니다(그건 완료 후 `result.run_id`에만 있다 — 혼동하면
+ *  `/run-history/{id}`가 404 난다). */
+export interface ActiveRunSnapshot {
+  job_id: string | null;
+  workspace: string | null;
+  status: "running" | "done" | "error" | "cancelled" | null;
+  started_at: number | null;
+  finished_at: number | null;
+  progress: ActiveRunProgress | null;
+  error: string | null;
+  result: ActiveRunResult | null;
+}
+
+export async function getActiveRun(): Promise<ActiveRunSnapshot> {
+  const res = await fetch(`${API_BASE}/runs/active`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+/** 실행 중인 백테스트를 즉시 중단. 취소할 대상이 없으면(이미 끝남 등) 404 —
+ *  restoreSnapshot(chat.ts)과 같은 관례로 예외 대신 false를 돌려준다. */
+export async function cancelActiveRun(): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/runs/active/cancel`, {
+    method: "POST",
+  });
+  if (res.status === 404) return false;
+  if (!res.ok) throw await readError(res);
+  return true;
+}

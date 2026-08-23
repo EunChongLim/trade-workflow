@@ -35,15 +35,13 @@ interface Props {
   onOpenWorkspace: (namespace: string, name: string) => void;
   /** AI 쓰기 → App 배지·새로고침 */
   onWorkspaceWritten: (namespace: string, name: string) => void;
-  /** AI가 **이 스레드**에서 백테스트를 돌렸다 → 연구실 거울(선택 런·실행
-   *  횟수)이 따라간다. 다른 스레드 이벤트에 흔들리지 않도록 `mine`일 때만
-   *  부른다 — workspace_written(전역 배지)과 다른 이유. */
-  onBacktestRan?: (info: {
-    workspace: string | null;
-    runId: string;
-    experimentIndex: number;
-    inSampleRepeat: number;
-  }) => void;
+  /** AI가 **이 스레드**에서 백테스트를 **시작**했다(끝을 기다리지 않는다 —
+   *  Task C1) → 연구실의 "이번 대화 실행 횟수"가 따라간다. 완료·결과 선택은
+   *  더 이상 이 콜백의 몫이 아니다 — 시작 시점엔 run_id도 in_sample_repeat도
+   *  아직 존재하지 않는다(그건 완료 후 GET /runs/active의 result에만 있다).
+   *  완료는 LabView의 ActiveRunPanel 폴링이 직접 담당한다. 다른 스레드
+   *  이벤트에 흔들리지 않도록 `mine`일 때만 부른다. */
+  onBacktestStarted?: (info: { workspace: string | null }) => void;
   /** [연결 복구] → 설정 모달의 Claude 연결 섹션으로 이동 (이슈 12 C) */
   onOpenSettings: () => void;
   /** 값이 바뀌면 Claude 연결 상태를 다시 읽는다 — 설정 모달에서 재연결·검증을
@@ -60,7 +58,7 @@ export function ChatPanel({
   currentWorkspace,
   onOpenWorkspace,
   onWorkspaceWritten,
-  onBacktestRan,
+  onBacktestStarted,
   onOpenSettings,
   authRefreshKey = 0,
 }: Props) {
@@ -128,9 +126,9 @@ export function ChatPanel({
   useEffect(() => {
     onWorkspaceWrittenRef.current = onWorkspaceWritten;
   });
-  const onBacktestRanRef = useRef(onBacktestRan);
+  const onBacktestStartedRef = useRef(onBacktestStarted);
   useEffect(() => {
-    onBacktestRanRef.current = onBacktestRan;
+    onBacktestStartedRef.current = onBacktestStarted;
   });
 
   // setAuthStatus는 안정 참조 — deps 빈 useCallback이라 마운트 1회 소켓 핸들러가
@@ -164,12 +162,9 @@ export function ChatPanel({
           if (action.kind === "workspace_written" && action.namespace && action.name) {
             onWorkspaceWrittenRef.current(action.namespace, action.name);
           }
-          if (mine && action.kind === "backtest_ran" && action.run_id) {
-            onBacktestRanRef.current?.({
+          if (mine && action.kind === "backtest_started") {
+            onBacktestStartedRef.current?.({
               workspace: action.workspace ?? null,
-              runId: action.run_id,
-              experimentIndex: action.experiment_index ?? 0,
-              inSampleRepeat: action.in_sample_repeat ?? 1,
             });
           }
         } else if (event.type === "done" || event.type === "cancelled" || event.type === "error") {
@@ -810,21 +805,16 @@ export function ActionCard({
     );
   }
 
-  if (action.kind === "backtest_ran") {
-    const repeat = action.in_sample_repeat ?? 1;
+  if (action.kind === "backtest_started") {
+    // 결과가 아니라 시작 확인이다(Task C1) — 백테스트는 턴 밖 배경 스레드로
+    // 넘어가 몇 분~몇십 분 계속 돈다. 여기서 결과(수익률·과최적화 경고)를
+    // 지어내지 않는다 — 그건 연구실의 ActiveRunPanel이 완료 시점에 보여준다.
     return (
       <div className={styles.actionCard}>
         <span className={styles.actionLabel}>
-          🧪 <code>{action.workspace ?? ""}</code>에서 {action.experiment_index}
-          번째 실험 백테스트 실행
+          🧪 <code>{action.workspace ?? ""}</code>에서 백테스트 실행을
+          시작했습니다 — 완료되면 연구실에서 결과를 확인하세요
         </span>
-        {repeat >= 2 && (
-          // 같은 구간을 반복해 맞추는 것이 AI 자율 실행의 가장 큰 위험이다.
-          // 막지 않고 보이게 한다 (연구실 설계 §4).
-          <strong className={styles.warnBadge}>
-            같은 구간 {repeat}회째 — 과최적화 경고
-          </strong>
-        )}
       </div>
     );
   }

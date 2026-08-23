@@ -29,6 +29,7 @@ import {
   getNodes,
   listRunHistory,
   runPipelineStream,
+  type ActiveRunSnapshot,
   type PipelineRunHandle,
   type RunHistoryItem,
 } from "./api";
@@ -435,15 +436,30 @@ export default function App() {
     [labRuns],
   );
 
-  // ChatPanel → "이 스레드에서 방금 백테스트를 돌렸다" — 거울이 그 런을
-  // 가리키도록 목록을 새로 읽고 선택한다. mine 게이트는 ChatPanel이 맡는다.
-  const handleBacktestRan = useCallback(
-    (info: { runId: string }) => {
-      setLabRunCountThisSession((c) => c + 1);
-      void refreshLabRuns().then((rows) => {
-        const found = rows.find((r) => r.run_id === info.runId);
-        if (found) setSelectedLabRun(found);
-      });
+  // ChatPanel → "이 스레드에서 방금 백테스트를 **시작**했다"(Task C1 — 끝을
+  // 기다리지 않는다) — "이번 대화 실행 횟수"만 여기서 센다. 거울이 실제
+  // 결과를 따라가는 일(선택·목록 새로고침)은 더 이상 시작 시점엔 못 한다
+  // (run_id가 아직 없다) — LabView의 ActiveRunPanel 폴링이 완료 시점에
+  // handleActiveRunCompleted로 넘긴다. mine 게이트는 ChatPanel이 맡는다.
+  const handleBacktestStarted = useCallback(() => {
+    setLabRunCountThisSession((c) => c + 1);
+  }, []);
+
+  // LabView(ActiveRunPanel 폴링) → running에서 종료로 막 넘어갔다 — 실험
+  // 목록을 새로 읽는다(R1, RunHistoryModal과 같은 소스). done이면 방금 끝난
+  // 그 런을 거울이 가리키도록 고른다(예전 handleBacktestRan이 하던 일과
+  // 같은 UX, 다만 완료 시점으로 옮겨졌다 — 시작 시점엔 run_id가 없었다).
+  const handleActiveRunCompleted = useCallback(
+    (snapshot: ActiveRunSnapshot) => {
+      if (snapshot.status === "done" && snapshot.result) {
+        const runId = snapshot.result.run_id;
+        void refreshLabRuns().then((rows) => {
+          const found = rows.find((r) => r.run_id === runId);
+          if (found) setSelectedLabRun(found);
+        });
+      } else {
+        void refreshLabRuns();
+      }
     },
     [refreshLabRuns],
   );
@@ -2070,6 +2086,8 @@ export default function App() {
             selectedRun={selectedLabRun}
             runCountThisSession={labRunCountThisSession}
             onSelectRun={handleSelectLabRun}
+            showActiveRun={tab === "lab"}
+            onRunCompleted={handleActiveRunCompleted}
             chatSlot={
               <div ref={labChatPlaceholderRef} className={styles.chatHostFill} />
             }
@@ -2368,7 +2386,7 @@ export default function App() {
             currentWorkspace={currentWorkspaceStr}
             onOpenWorkspace={handleChatOpenWorkspace}
             onWorkspaceWritten={handleWorkspaceWritten}
-            onBacktestRan={handleBacktestRan}
+            onBacktestStarted={handleBacktestStarted}
             authRefreshKey={authRefreshKey}
             onOpenSettings={() => {
               setSettingsFocusAuth(true);

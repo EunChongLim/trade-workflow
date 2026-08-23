@@ -7,11 +7,9 @@ const API_BASE = "/api";
 const VALID_EVENT_TYPES = new Set([
   "assistant_text",
   "action",
-  // tool_progress — 블로킹 중인 도구(run_backtest)의 진행 이벤트(백엔드
-  // ADR 0010 tool_progress). 아직 전용 UI가 없으니 여기서는 "모르는
-  // 타입"으로 강등되지 않게만 한다 — ChatPanel의 if-chain에 분기가 없어
-  // 그냥 무시된다(다음 작업이 진행 UI를 붙인다).
-  "tool_progress",
+  // tool_progress는 여기 없었다가 있었다가 다시 없다 — run_backtest가 턴
+  // 밖 배경 스레드로 옮겨가면서(Task C1) 백엔드가 이 이벤트를 아예 그만
+  // 보낸다(진행은 GET /runs/active 폴링으로 대체, LabView가 소비한다).
   "done",
   "error",
   "cancelled",
@@ -22,25 +20,30 @@ export interface ChatAction {
     | "workspace_written"
     | "issue_created"
     | "backtest_result_read"
-    | "backtest_ran";
+    | "backtest_started";
   namespace?: string;
   name?: string;
   created?: boolean;
   snapshot_saved?: boolean;
   path?: string;
   title?: string;
-  /** backtest_result_read / backtest_ran */
+  /** backtest_result_read / backtest_started */
   workspace?: string | null;
   at?: string;
+  /** backtest_result_read — 읽어온 실행 기록의 run_history run_id. */
   run_id?: string;
-  /** backtest_ran — AI가 이 캔버스에서 몇 번째로 돌린 실험인가 */
-  experiment_index?: number;
-  /** backtest_ran — 같은 스펙+구간 반복 횟수. 2 이상이면 과최적화 경고 */
-  in_sample_repeat?: number;
+  /** backtest_started — 이 배경 작업 자체의 식별자다. run_history의 진짜
+   *  run_id가 아니다(그건 완료 후 GET /runs/active의 result.run_id에만
+   *  있다 — 혼동하면 /run-history/{id}가 404 난다). 완료·과최적화 경고는
+   *  이 kind가 아니라 /runs/active 폴링(ActiveRunPanel)이 담당한다 —
+   *  시작 시점엔 in_sample_repeat 자체가 아직 존재하지 않기 때문. */
+  job_id?: string;
+  /** backtest_started — 항상 "started". 결과는 아직 없다. */
+  status?: string;
 }
 
 export interface ChatEvent {
-  type: "assistant_text" | "action" | "tool_progress" | "done" | "error" | "cancelled";
+  type: "assistant_text" | "action" | "done" | "error" | "cancelled";
   text?: string;
   action?: ChatAction;
   message?: string;
