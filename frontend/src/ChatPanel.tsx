@@ -4,20 +4,25 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import styles from "./ChatPanel.module.css";
 import {
+  approveNodeBuild,
   connectChat,
   createConversation,
   deleteConversation,
   eventTargetsThread,
+  getActiveNodeBuild,
   getChatHistory,
   getClaudeAuthStatus,
   isAuthError,
   listConversations,
+  rejectNodeBuild,
+  restartBackend,
   restoreSnapshot,
   selectConversation,
   type ChatAction,
   type ChatSocket,
   type ClaudeAuthStatus,
   type ConversationMeta,
+  type NodeBuildSnapshot,
 } from "./chat";
 
 interface ChatMessage {
@@ -739,6 +744,174 @@ function MessageBubble({
   );
 }
 
+// ── 노드 빌드 카드 (ADR 0015) ────────────────────────────────────────────────
+// 채팅 로그의 action은 "요청이 있었다"는 사실만 담는다 — 현재 상태(대기/진행/
+// 완료/실패)는 GET /node-builds/active가 진실원본이라, 카드가 스스로 조회해
+// 그린다(재접속·새로고침 후에도 실상을 보여야 한다).
+
+const STAGE_LABELS: Record<string, string> = {
+  building: "구현 중",
+  testing: "테스트 중",
+  retrying: "재시도 중",
+  merging: "머지 중",
+};
+
+/** 재시작 후 /health가 다시 살아날 때까지 — 1초 간격, 상한 90초. */
+const HEALTH_POLL_MS = 1000;
+const HEALTH_POLL_MAX = 90;
+
+export function NodeBuildCard({
+  buildId,
+  title,
+}: {
+  buildId: string;
+  title: string;
+}) {
+  const [snap, setSnap] = useState<NodeBuildSnapshot | null>(null);
+  const [applying, setApplying] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback((): void => {
+    getActiveNodeBuild()
+      .then(setSnap)
+      .catch(() => {
+        // 조회 실패(재시작 중 등)는 "모름" — 마지막 상태를 유지한다
+      });
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const mine = snap !== null && snap.build_id === buildId;
+  const status = mine ? snap.status : null;
+
+  // 진행 중에만 폴링 — 대기/최종 상태에서 서버를 두드릴 이유가 없다
+  useEffect(() => {
+    if (status !== "building") return;
+    const t = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(t);
+  }, [status, refresh]);
+
+  const approve = (): void => {
+    approveNodeBuild(buildId)
+      .then(setSnap)
+      .catch((e) => setNotice(`승인 실패: ${e instanceof Error ? e.message : e}`));
+  };
+  const reject = (): void => {
+    rejectNodeBuild(buildId)
+      .then(setSnap)
+      .catch((e) => setNotice(`거절 실패: ${e instanceof Error ? e.message : e}`));
+  };
+
+  const apply = (): void => {
+    setApplying(true);
+    restartBackend()
+      .then(() => {
+        // 백엔드가 내려갔다 올라올 때까지 /health를 기다렸다가 새로고침 —
+        // 새 프로세스의 카탈로그(새 노드 포함)를 프론트가 다시 읽게 한다.
+        let tries = 0;
+        const timer = window.setInterval(() => {
+          tries += 1;
+          fetch("/api/health")
+            .then((r) => {
+              if (r.ok && tries > 2) {
+                window.clearInterval(timer);
+                window.location.reload();
+              }
+            })
+            .catch(() => {
+              // 내려가 있는 동안 — 계속 대기
+            });
+          if (tries >= HEALTH_POLL_MAX) {
+            window.clearInterval(timer);
+            setApplying(false);
+            setNotice(
+              "자동 재시작을 확인하지 못했어요 — 백엔드를 수동으로 재시작해 주세요.",
+            );
+          }
+        }, HEALTH_POLL_MS);
+      })
+      .catch((e) => {
+        setApplying(false);
+        setNotice(`재시작 요청 실패: ${e instanceof Error ? e.message : e}`);
+      });
+  };
+
+  let body: JSX.Element;
+  if (snap === null) {
+    body = <span className={styles.actionLabel}>🔧 노드 빌드 요청: {title}</span>;
+  } else if (!mine) {
+    // 슬롯이 다른 빌드로 넘어갔다 — 이 카드는 지난 요청의 기록일 뿐
+    body = (
+      <span className={styles.actionLabel}>
+        🔧 노드 빌드 요청: {title} (지난 요청)
+      </span>
+    );
+  } else if (snap.status === "pending_approval") {
+    body = (
+      <>
+        <span className={styles.actionLabel}>
+          🔧 노드 빌드 요청: <strong>{title}</strong> — 개발 에이전트가 구현합니다
+          (수 분 소요, 게이트 통과 시에만 반영)
+        </span>
+        <div className={styles.actionButtons}>
+          <button type="button" className={styles.actionButton} onClick={approve}>
+            승인
+          </button>
+          <button type="button" className={styles.actionButton} onClick={reject}>
+            거절
+          </button>
+        </div>
+      </>
+    );
+  } else if (snap.status === "building") {
+    body = (
+      <span className={styles.actionLabel}>
+        ⏳ {title} — {STAGE_LABELS[snap.stage ?? "building"] ?? "진행 중"}…
+        (테스트·경계 검사를 통과해야 반영됩니다)
+      </span>
+    );
+  } else if (snap.status === "ready") {
+    body = (
+      <>
+        <span className={styles.actionLabel}>
+          ✅ {title} 준비됨{snap.commit ? ` (${snap.commit.slice(0, 8)})` : ""} —
+          적용하면 백엔드가 재시작되고 새 노드가 카탈로그에 나타납니다
+        </span>
+        <div className={styles.actionButtons}>
+          <button
+            type="button"
+            className={styles.actionButton}
+            onClick={apply}
+            disabled={applying}
+          >
+            {applying ? "재시작 중…" : "적용(재시작)"}
+          </button>
+        </div>
+      </>
+    );
+  } else if (snap.status === "failed") {
+    body = (
+      <span className={styles.actionLabel}>
+        ❌ {title} 빌드 실패 — 백로그에 자동 기안했어요
+        {snap.error ? ` (${snap.error.slice(0, 300)})` : ""}
+      </span>
+    );
+  } else {
+    body = (
+      <span className={styles.actionLabel}>🚫 {title} — 거절됨</span>
+    );
+  }
+
+  return (
+    <div className={styles.actionCard}>
+      {body}
+      {notice && <span className={styles.actionLabel}>{notice}</span>}
+    </div>
+  );
+}
+
 // ── 행동 카드 ────────────────────────────────────────────────────────────────
 
 export function ActionCard({
@@ -802,6 +975,12 @@ export function ActionCard({
           📊 {action.workspace ?? "(외부 실행)"}의 {at} 실행 결과 읽음
         </span>
       </div>
+    );
+  }
+
+  if (action.kind === "node_build_requested" && action.build_id) {
+    return (
+      <NodeBuildCard buildId={action.build_id} title={action.title ?? ""} />
     );
   }
 

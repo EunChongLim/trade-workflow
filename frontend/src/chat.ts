@@ -20,7 +20,8 @@ export interface ChatAction {
     | "workspace_written"
     | "issue_created"
     | "backtest_result_read"
-    | "backtest_started";
+    | "backtest_started"
+    | "node_build_requested";
   namespace?: string;
   name?: string;
   created?: boolean;
@@ -40,6 +41,54 @@ export interface ChatAction {
   job_id?: string;
   /** backtest_started — 항상 "started". 결과는 아직 없다. */
   status?: string;
+  /** node_build_requested — 빌드 승인 카드의 대상 (ADR 0015). */
+  build_id?: string;
+}
+
+// ── 노드 빌드 (ADR 0015) — 카드가 서버 상태를 진실원본으로 그린다 ──────────
+
+export interface NodeBuildSnapshot {
+  build_id: string | null;
+  title: string | null;
+  status:
+    | "pending_approval"
+    | "building"
+    | "ready"
+    | "failed"
+    | "rejected"
+    | null;
+  stage: "building" | "testing" | "retrying" | "merging" | null;
+  error: string | null;
+  commit: string | null;
+  issue_path: string | null;
+}
+
+export async function getActiveNodeBuild(): Promise<NodeBuildSnapshot> {
+  const res = await fetch(`${API_BASE}/node-builds/active`);
+  if (!res.ok) throw new Error(`node-builds/active 실패: HTTP ${res.status}`);
+  return (await res.json()) as NodeBuildSnapshot;
+}
+
+export async function approveNodeBuild(buildId: string): Promise<NodeBuildSnapshot> {
+  const res = await fetch(`${API_BASE}/node-builds/${buildId}/approve`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`빌드 승인 실패: HTTP ${res.status}`);
+  return (await res.json()) as NodeBuildSnapshot;
+}
+
+export async function rejectNodeBuild(buildId: string): Promise<NodeBuildSnapshot> {
+  const res = await fetch(`${API_BASE}/node-builds/${buildId}/reject`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`빌드 거절 실패: HTTP ${res.status}`);
+  return (await res.json()) as NodeBuildSnapshot;
+}
+
+export async function restartBackend(): Promise<{ ok: boolean; auto_reload: boolean }> {
+  const res = await fetch(`${API_BASE}/system/restart`, { method: "POST" });
+  if (!res.ok) throw new Error(`재시작 요청 실패: HTTP ${res.status}`);
+  return (await res.json()) as { ok: boolean; auto_reload: boolean };
 }
 
 export interface ChatEvent {
