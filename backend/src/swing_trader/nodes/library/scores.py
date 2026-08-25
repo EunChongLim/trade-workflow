@@ -17,7 +17,8 @@ from typing import ClassVar, Literal
 import pandas as pd
 from pydantic import Field, model_validator
 
-from ..base import ExecutionContext, ParamsBase, ScoreNode
+from ..base import ALL_TIMEFRAMES, ExecutionContext, ParamsBase, ScoreNode
+from ..lookback import load_bars
 from ..errors import NodeContractError
 
 
@@ -67,6 +68,8 @@ class VolumeScoreNode(_PercentileScoreNode):
     type_name = "volume_score"
     display_name = "거래량 점수"
     Params = VolumeScoreParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
     _score_column: ClassVar[str] = "score_volume"
 
     def _compute_raw_values(
@@ -76,7 +79,7 @@ class VolumeScoreNode(_PercentileScoreNode):
         today = context.now()
         lookback_days = self.params.avg_period * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.avg_period + 1, daily_start=start)
 
         ratios: dict[str, float] = {}
         for ticker in tickers:
@@ -104,6 +107,8 @@ class MomentumScoreNode(_PercentileScoreNode):
     type_name = "momentum_score"
     display_name = "모멘텀 점수"
     Params = MomentumScoreParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
     _score_column: ClassVar[str] = "score_momentum"
 
     def _compute_raw_values(
@@ -113,7 +118,7 @@ class MomentumScoreNode(_PercentileScoreNode):
         today = context.now()
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.period + 1, daily_start=start)
 
         returns: dict[str, float] = {}
         for ticker in tickers:
@@ -143,6 +148,8 @@ class DemandScoreNode(_PercentileScoreNode):
 
     type_name = "demand_score"
     display_name = "수급 점수"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = DemandScoreParams
     _score_column: ClassVar[str] = "score_demand"
 
@@ -210,6 +217,8 @@ class TotalScoreNode(ScoreNode):
 
     type_name = "total_score"
     display_name = "종합 점수"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = TotalScoreParams
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -265,6 +274,8 @@ class RelativeStrengthScoreNode(ScoreNode):
 
     type_name = "relative_strength_score"
     display_name = "상대강도 점수"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = RelativeStrengthScoreParams
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -339,6 +350,8 @@ class VolatilityScoreNode(ScoreNode):
     type_name = "volatility_score"
     display_name = "변동성 점수"
     Params = VolatilityScoreParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -356,7 +369,7 @@ class VolatilityScoreNode(ScoreNode):
         start = today - timedelta(days=period * 2 + 14)
 
         tickers = df["ticker"].tolist()
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=period + 1, daily_start=start)
 
         scores: dict[str, float] = {}
         for ticker in tickers:
@@ -399,6 +412,8 @@ class VolatilityRatioScoreNode(ScoreNode):
     type_name = "volatility_ratio_score"
     display_name = "변동성 비율 점수"
     Params = VolatilityRatioScoreParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -417,7 +432,7 @@ class VolatilityRatioScoreNode(ScoreNode):
         start = today - timedelta(days=long_ * 2 + 14)
 
         tickers = df["ticker"].tolist()
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=long_ + 1, daily_start=start)
 
         ratios: dict[str, float] = {}
         for ticker in tickers:
@@ -478,6 +493,8 @@ class SizeWeightScoreNode(ScoreNode):
     type_name = "size_weight_score"
     display_name = "비중 배율 (변동성 반비례)"
     Params = SizeWeightScoreParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -498,7 +515,7 @@ class SizeWeightScoreNode(ScoreNode):
         start = today - timedelta(days=period * 2 + 14)
 
         tickers = df["ticker"].tolist()
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=period + 1, daily_start=start)
 
         weights: dict[str, float] = {}
         for ticker in tickers:
@@ -568,6 +585,8 @@ class RegimeWeightScoreNode(ScoreNode):
 
     type_name = "regime_weight_score"
     display_name = "시황 구간 배율 (지수 3구간)"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = RegimeWeightScoreParams
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:

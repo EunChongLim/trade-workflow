@@ -50,6 +50,11 @@ def list_nodes() -> list[dict]:
             # 지원 봉 단위 (ADR 0013) — AI 패널·캔버스가 "이 노드는 일봉
             # 전용"을 카탈로그에서 바로 읽는다.
             "timeframes": sorted(cls.supported_timeframes),
+            # 읽는 데이터의 봉 단위 (ADR 0014 S4): execution=실행 봉(타점
+            # 자격) / D=항상 일봉(게이트류) / none=시세 무관. period류
+            # 파라미터의 단위는 이 값이 결정한다 — execution 노드의 20은
+            # "20봉"(15m 스펙이면 5시간), D 노드의 20은 "20영업일".
+            "data_timeframe": cls.data_timeframe,
         }
         for cls in _REGISTRY.values()
     ]

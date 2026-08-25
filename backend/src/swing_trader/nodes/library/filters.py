@@ -9,7 +9,8 @@ from typing import Any, ClassVar, Literal
 import pandas as pd
 from pydantic import Field, model_validator
 
-from ..base import ExecutionContext, FilterNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, FilterNode, ParamsBase
+from ..lookback import load_bars
 from ..errors import NodeContractError
 
 
@@ -29,6 +30,8 @@ class BoxBreakoutFilterNode(FilterNode):
     type_name = "box_breakout_filter"
     display_name = "박스권 돌파"
     Params = BoxBreakoutFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -44,7 +47,7 @@ class BoxBreakoutFilterNode(FilterNode):
         # box_period 영업일을 보장하기 위해 calendar 기준 2배 + buffer
         lookback_days = self.params.box_period * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.box_period + 1, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -76,6 +79,8 @@ class VolumeSurgeFilterNode(FilterNode):
     type_name = "volume_surge_filter"
     display_name = "거래량 급증"
     Params = VolumeSurgeFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -90,7 +95,7 @@ class VolumeSurgeFilterNode(FilterNode):
         today = context.now()
         lookback_days = self.params.avg_period * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.avg_period + 1, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -200,6 +205,8 @@ class MarketTrendFilterNode(FilterNode):
 
     type_name = "market_trend_filter"
     display_name = "시장 추세"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = MarketTrendFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -277,6 +284,8 @@ class ForeignNetBuyFilterNode(_InvestorNetBuyFilterNode):
 
     type_name = "foreign_net_buy_filter"
     display_name = "외국인 순매수"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     _investor_column: ClassVar[str] = "foreign_net_buy"
 
 
@@ -290,6 +299,8 @@ class InstitutionNetBuyFilterNode(_InvestorNetBuyFilterNode):
 
     type_name = "institution_net_buy_filter"
     display_name = "기관 순매수"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     _investor_column: ClassVar[str] = "institution_net_buy"
 
 
@@ -316,6 +327,8 @@ class MovingAverageAlignedFilterNode(FilterNode):
     type_name = "moving_average_aligned_filter"
     display_name = "이평선 정배열"
     Params = MovingAverageAlignedFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -330,7 +343,7 @@ class MovingAverageAlignedFilterNode(FilterNode):
         today = context.now()
         lookback_days = self.params.long * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.long, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -373,6 +386,8 @@ class MovingAverageSlopeFilterNode(FilterNode):
     type_name = "moving_average_slope_filter"
     display_name = "이평선 기울기"
     Params = MovingAverageSlopeFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -387,7 +402,7 @@ class MovingAverageSlopeFilterNode(FilterNode):
         today = context.now()
         lookback_days = (self.params.ma_period + self.params.slope_period) * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.ma_period + self.params.slope_period, daily_start=start)
 
         threshold = self.params.min_slope_pct / 100.0
         passed: list[str] = []
@@ -443,6 +458,8 @@ class SectorTrendFilterNode(FilterNode):
 
     type_name = "sector_trend_filter"
     display_name = "섹터 추세"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = SectorTrendFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -519,6 +536,8 @@ class SectorMomentumFilterNode(FilterNode):
 
     type_name = "sector_momentum_filter"
     display_name = "섹터 쏠림"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = SectorMomentumFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -577,6 +596,8 @@ class PriceVsMovingAverageFilterNode(FilterNode):
     type_name = "price_vs_ma_filter"
     display_name = "종가 이평선 위치"
     Params = PriceVsMovingAverageFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -590,7 +611,7 @@ class PriceVsMovingAverageFilterNode(FilterNode):
 
         today = context.now()
         start = today - timedelta(days=self.params.ma_period * 2 + 14)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.ma_period, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -643,6 +664,8 @@ class OverheatFilterNode(FilterNode):
 
     type_name = "overheat_filter"
     display_name = "과열/끝물 제외"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = OverheatFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -697,6 +720,8 @@ class NDayHighFilterNode(FilterNode):
     type_name = "n_day_high_filter"
     display_name = "N일 신고가"
     Params = NDayHighFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -711,7 +736,7 @@ class NDayHighFilterNode(FilterNode):
         today = context.now()
         lookback_days = self.params.period * 2 + 14
         start = today - timedelta(days=lookback_days)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.period + 1, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -770,6 +795,8 @@ class ScoreThresholdFilterNode(FilterNode):
 
     type_name = "score_threshold_filter"
     display_name = "점수 임계값"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ScoreThresholdFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -798,6 +825,8 @@ class MarketCapRangeFilterNode(FilterNode):
 
     type_name = "market_cap_range_filter"
     display_name = "시가총액 범위"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = MarketCapRangeFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -854,6 +883,8 @@ class MarketCapSizeFilterNode(FilterNode):
 
     type_name = "market_cap_size_filter"
     display_name = "시가총액 규모"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = MarketCapSizeFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
@@ -898,6 +929,8 @@ class TradingValueThresholdFilterNode(FilterNode):
     type_name = "trading_value_threshold_filter"
     display_name = "거래대금 임계값"
     Params = TradingValueThresholdParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -909,7 +942,7 @@ class TradingValueThresholdFilterNode(FilterNode):
             return df.iloc[0:0].copy()
         today = context.now()
         start = today - timedelta(days=self.params.avg_period * 2 + 14)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.avg_period, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -944,6 +977,8 @@ class RSIRangeFilterNode(FilterNode):
     type_name = "rsi_range_filter"
     display_name = "RSI 범위"
     Params = RSIRangeFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -955,7 +990,7 @@ class RSIRangeFilterNode(FilterNode):
             return df.iloc[0:0].copy()
         today = context.now()
         start = today - timedelta(days=self.params.period * 3 + 14)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.period + 1, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -997,6 +1032,8 @@ class GoldenCrossFilterNode(FilterNode):
     type_name = "golden_cross_filter"
     display_name = "골든크로스"
     Params = GoldenCrossFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -1010,7 +1047,7 @@ class GoldenCrossFilterNode(FilterNode):
         start = today - timedelta(
             days=(self.params.long + self.params.within_days) * 2 + 14
         )
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.long + self.params.within_days + 2, daily_start=start)
 
         passed: list[str] = []
         min_len = self.params.long + self.params.within_days
@@ -1058,6 +1095,8 @@ class BollingerBreakoutFilterNode(FilterNode):
     type_name = "bollinger_breakout_filter"
     display_name = "볼린저 밴드 돌파"
     Params = BollingerBreakoutFilterParams
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         if context.data_source is None:
@@ -1069,7 +1108,7 @@ class BollingerBreakoutFilterNode(FilterNode):
             return df.iloc[0:0].copy()
         today = context.now()
         start = today - timedelta(days=self.params.period * 2 + 14)
-        ohlcv = context.data_source.get_ohlcv(tickers, start, today)
+        ohlcv = load_bars(context, tickers, bars=self.params.period, daily_start=start)
 
         passed: list[str] = []
         for ticker in tickers:
@@ -1109,6 +1148,8 @@ class ListedPeriodFilterNode(FilterNode):
 
     type_name = "listed_period_filter"
     display_name = "상장기간"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ListedPeriodFilterParams
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:

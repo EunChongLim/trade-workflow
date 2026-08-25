@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -17,6 +17,10 @@ if TYPE_CHECKING:
     from swing_trader.data_sources import DataSource
 
 TICKER_COLUMN = "ticker"
+
+#: 스키마가 선언하는 전체 봉 단위 (pipeline.Timeframe Literal과 1:1 — 계약
+#: 테스트가 지킨다). 노드의 ``supported_timeframes`` 선언용 상수.
+ALL_TIMEFRAMES: frozenset[str] = frozenset({"D", "5m", "15m", "30m", "60m"})
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,14 @@ class ExecutionContext:
     #
     # 기본 ``False`` = 예전 동작(캔버스 수동 실행·HITL) 그대로.
     defer_orders: bool = False
+    # ── 봉 단위 실행 컨텍스트 (ADR 0014 S4) — additive, 기본 = 일봉 그대로 ──
+    # timeframe: 이 실행의 봉 단위 (PipelineSpec.timeframe이 원천, 엔진/실행기가
+    # 주입). "D"면 모든 기존 동작 불변.
+    timeframe: str = "D"
+    # reference_ts: intraday의 기준 봉 종료 시각(naive KST). 타점/청산 sub-
+    # pipeline에 엔진이 주입한다. reference_time(date)은 불변 계약 — 이 필드는
+    # 그 아래의 봉 해상도 추가 정보다. D에서는 None.
+    reference_ts: datetime | None = None
 
     def now(self) -> date:
         """기준 시점 — ``reference_time`` 우선, 없으면 ``date.today()`` (Live 모드)."""
@@ -133,6 +145,13 @@ class Node(ABC):
     #: 전용 — 기존 노드 전부가 일봉 파생 지표라 선언 없이 정확하다. 분봉을
     #: 이해하는 노드만 명시적으로 넓힌다(S4 timeframe-generic 재해석).
     supported_timeframes: ClassVar[frozenset[str]] = frozenset({"D"})
+    #: 이 노드가 읽는 **데이터**의 봉 단위 (ADR 0014 S4):
+    #:   "execution" = 스펙 timeframe의 봉을 읽는다 (가격-generic — 15m 스펙
+    #:                 이면 15분봉으로 판정. 타점 포트 자격의 근거)
+    #:   "D"         = 항상 일봉을 읽는다 (시황 게이트·수급·섹터 등 — intraday
+    #:                 스펙 안에서도 직전 확정 일봉 기준, cutoff가 보장)
+    #:   "none"      = 시세 데이터를 읽지 않는다 (소스·조합·출력류)
+    data_timeframe: ClassVar[str] = "D"
 
     def __init__(self, params: ParamsBase):
         self.params = params

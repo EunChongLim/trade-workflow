@@ -17,7 +17,7 @@ import httpx
 import pandas as pd
 from pydantic import Field
 
-from ..base import ExecutionContext, OutputNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
 
 _logger = logging.getLogger(__name__)
@@ -215,6 +215,8 @@ class TelegramNotifyOutputNode(OutputNode):
 
     type_name = "telegram_notify"
     display_name = "텔레그램 알림"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = TelegramNotifyParams
 
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:

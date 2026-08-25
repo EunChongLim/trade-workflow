@@ -13,7 +13,7 @@ from datetime import timedelta
 import pandas as pd
 from pydantic import Field
 
-from ..base import ExecutionContext, ParamsBase, ScoreNode
+from ..base import ALL_TIMEFRAMES, ExecutionContext, ParamsBase, ScoreNode
 
 
 class IssueScoreParams(ParamsBase):
@@ -38,6 +38,8 @@ class IssueScoreNode(ScoreNode):
 
     type_name = "issue_score"
     display_name = "이슈 점수 (LLM)"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = IssueScoreParams
 
     def _score(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:

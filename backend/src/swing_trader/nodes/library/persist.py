@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 from pydantic import Field
 
-from ..base import ExecutionContext, OutputNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
 from ..sandbox import UnsafeOutputPathError, safe_output_path
 
@@ -44,6 +44,8 @@ class DiscoveryPersistOutputNode(OutputNode):
 
     type_name = "discovery_persist"
     display_name = "발굴 기록 DB"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = DiscoveryPersistParams
 
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:

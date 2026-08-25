@@ -406,14 +406,27 @@ class TimeframeViolation:
         없다 — 일봉 노드만으로 "초단타"를 흉내내는 경로의 차단 (규칙 3)
     """
 
-    kind: Literal["unsupported_timeframe", "node_timeframe", "timing_port"]
+    kind: Literal[
+        "unsupported_timeframe",
+        "node_timeframe",
+        "timing_port",
+        "full_market_intraday",
+    ]
     message: str
     node_id: str | None = None
     node_type: str | None = None
 
 
+#: 전시장 스캔 소스 타입 — intraday 스펙에서 이 하류의 실행-봉 노드는 거부
+#: (전시장 × 분봉 = 콜 볼륨상 물리 불가, ADR 0014. 분봉 매매는 관심종목 한정).
+FULL_MARKET_SOURCE_TYPES: frozenset[str] = frozenset({"all_market"})
+
+
 def timeframe_violations(
-    spec: PipelineSpec, *, supported: frozenset[str] = SUPPORTED_TIMEFRAMES
+    spec: PipelineSpec,
+    *,
+    supported: frozenset[str] = SUPPORTED_TIMEFRAMES,
+    full_market_types: frozenset[str] = FULL_MARKET_SOURCE_TYPES,
 ) -> list[TimeframeViolation]:
     """스펙의 timeframe 계약 위반 목록. 비어 있으면 통과.
 
@@ -446,6 +459,7 @@ def timeframe_violations(
 
     out: list[TimeframeViolation] = []
     classes: dict[str, type] = {}
+    spec_types = {n.id: n.type for n in spec.nodes}
     for n in spec.nodes:
         if n.disabled:
             continue
@@ -466,9 +480,11 @@ def timeframe_violations(
 
     if tf != "D":
         # 규칙 3 — intraday 스펙의 메타(Trade) 노드는 타점 역할 서브그래프에
-        # spec.timeframe을 지원하는 노드가 최소 1개 있어야 한다. 타점이 빈
-        # 통과(전부 진입)면 "발굴 즉시진입"이라 봉 단위가 사실상 일봉과 같다 —
-        # 그 스펙을 intraday라 부르는 것 자체가 이 가드가 막는 오해다.
+        # **실행 봉 데이터를 읽는**(data_timeframe="execution") 노드가 최소 1개
+        # 있어야 한다. supported만으론 부족하다 — 일봉 게이트가 15m 스펙 존재를
+        # '허용'해도 일봉 데이터로는 하루 안의 매수 시점을 판정할 수 없고, 그걸
+        # 타점이라 부르면 일봉으로 초단타를 흉내내는 오해가 되살아난다. 타점이
+        # 빈통과(전부 진입)여도 마찬가지(발굴 즉시진입 = 사실상 일봉).
         meta_ids = {
             nid for nid, cls in classes.items() if cls.category is NodeCategory.META
         }
@@ -478,7 +494,8 @@ def timeframe_violations(
             }
             subgraph = timing_sources | _ancestor_ids(spec, timing_sources)
             capable = any(
-                tf in classes[nid].supported_timeframes
+                classes[nid].data_timeframe == "execution"
+                and tf in classes[nid].supported_timeframes
                 for nid in subgraph
                 if nid in classes
             )
@@ -488,14 +505,54 @@ def timeframe_violations(
                         kind="timing_port",
                         message=(
                             f"{mid}: timeframe '{tf}'({label}) 스펙은 타점 역할에 "
-                            f"{label}을 이해하는 노드가 최소 1개 필요합니다 — "
-                            "일봉 전용 노드만으로는 하루 안의 매수 시점을 판정할 "
-                            "수 없습니다. read_node_catalog의 timeframes 필드로 "
-                            "지원 노드를 확인하세요."
+                            f"{label} 데이터를 읽는 노드(data_timeframe="
+                            "execution)가 최소 1개 필요합니다 — 일봉 데이터만으로"
+                            "는 하루 안의 매수 시점을 판정할 수 없습니다. "
+                            "read_node_catalog의 timeframes·data_timeframe "
+                            "필드로 지원 노드를 확인하세요."
                         ),
                         node_id=mid,
                     )
                 )
+
+        # 규칙 4 — 전시장 소스 하류의 실행-봉 노드 금지. 분봉은 종목당 콜
+        # 볼륨이 커(1분봉 기준 종목당 ~800콜/년) 전시장 스캔이 물리적으로
+        # 성립하지 않는다 — 관심종목 한정이 어휘 수준에서 강제된다. 전시장
+        # 발굴(일봉 게이트) 자체는 정당 — EOD 1회 일봉 스캔은 기존 비용.
+        full_market_ids = {
+            n.id
+            for n in spec.nodes
+            if not n.disabled and n.type in full_market_types
+        }
+        if full_market_ids:
+            downstream: dict[str, list[str]] = defaultdict(list)
+            for e in spec.edges:
+                downstream[e.source].append(e.target)
+            seen: set[str] = set()
+            stack = list(full_market_ids)
+            while stack:
+                nid = stack.pop()
+                for nxt in downstream[nid]:
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            for nid in sorted(seen):
+                cls = classes.get(nid)
+                if cls is not None and cls.data_timeframe == "execution":
+                    out.append(
+                        TimeframeViolation(
+                            kind="full_market_intraday",
+                            message=(
+                                f"{nid}({spec_types.get(nid, '?')}): 전시장 소스 "
+                                f"하류에서 {label} 데이터를 읽습니다 — 전시장 × "
+                                "분봉 스캔은 KIS 콜 볼륨상 불가합니다(ADR 0014). "
+                                "분봉 판정 노드는 관심종목 한정 소스"
+                                "(custom_tickers·watchlist) 아래에만 두세요."
+                            ),
+                            node_id=nid,
+                            node_type=spec_types.get(nid),
+                        )
+                    )
     return out
 
 
@@ -512,7 +569,7 @@ def format_timeframe_violations(violations: list[TimeframeViolation]) -> str:
             "노드별 지원 봉 단위는 노드 카탈로그의 timeframes 필드에 있습니다."
         )
     for v in violations:
-        if v.kind == "timing_port":
+        if v.kind in ("timing_port", "full_market_intraday"):
             parts.append(v.message)
     return " / ".join(parts)
 

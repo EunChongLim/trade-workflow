@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 from pydantic import Field
 
-from ..base import ExecutionContext, OutputNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
 from ..sandbox import UnsafeOutputPathError, outputs_root, safe_output_path
 
@@ -20,6 +20,8 @@ class ResultListOutputNode(OutputNode):
 
     type_name = "result_list"
     display_name = "결과 리스트"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ParamsBase
 
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:
@@ -50,6 +52,8 @@ class ExcelDownloadOutputNode(OutputNode):
 
     type_name = "excel_download"
     display_name = "엑셀 다운로드"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ExcelDownloadOutputParams
 
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:

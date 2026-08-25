@@ -10,7 +10,7 @@ from typing import Literal
 
 import pandas as pd
 
-from ..base import CombineNode, ExecutionContext, ParamsBase
+from ..base import ALL_TIMEFRAMES, CombineNode, ExecutionContext, ParamsBase
 from ..errors import NodeContractError
 
 
@@ -31,6 +31,8 @@ class SetCombineNode(CombineNode):
 
     type_name = "set_combine"
     display_name = "조합"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = SetCombineParams
 
     def _combine(

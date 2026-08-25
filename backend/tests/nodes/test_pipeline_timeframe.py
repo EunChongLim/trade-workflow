@@ -36,12 +36,32 @@ from ._dummies import ALL_DUMMIES
 
 
 class DummyIntradayFilter(FilterNode):
-    """분봉을 이해하는 척하는 더미 — 타점 포트 계약(규칙 3) 검증용."""
+    """분봉을 이해하는 더미 — 타점 포트 계약(규칙 3) 검증용.
+
+    S4: 타점 자격 = supported만으론 부족하고 **실행 봉 데이터**를 읽어야 한다
+    (data_timeframe="execution") — 일봉 게이트가 15m을 '허용'만 해도 타점을
+    자처하면 일봉으로 초단타 흉내가 되살아난다.
+    """
 
     type_name = "dummy_intraday_filter"
     display_name = "Dummy Intraday Filter"
     Params = ParamsBase
     supported_timeframes = frozenset({"D", "15m"})
+    data_timeframe = "execution"
+
+    def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
+        return df
+
+
+class DummyDailyGate(FilterNode):
+    """일봉 데이터 고정(D-native)이지만 15m 스펙 *존재*는 허용되는 더미 —
+    시황 게이트류. 타점 자격은 없다."""
+
+    type_name = "dummy_daily_gate"
+    display_name = "Dummy Daily Gate"
+    Params = ParamsBase
+    supported_timeframes = frozenset({"D", "15m"})
+    data_timeframe = "D"
 
     def _filter(self, df: pd.DataFrame, context: ExecutionContext) -> pd.DataFrame:
         return df
@@ -52,6 +72,7 @@ def registered():
     for cls in ALL_DUMMIES:
         register_node(cls)
     register_node(DummyIntradayFilter)
+    register_node(DummyDailyGate)
 
 
 def _spec(timeframe: str | None = None, **kwargs) -> PipelineSpec:
@@ -184,6 +205,58 @@ def test_intraday_timing_port_with_capable_node_passes(registered):
         supported=frozenset({"D", "15m"}),
     )
     assert all(x.kind != "timing_port" for x in v)
+
+
+def test_daily_gate_node_does_not_qualify_as_timing(registered):
+    # S4: 일봉 게이트(supported에 15m 포함, data_timeframe="D")가 타점 포트에
+    # 있어도 자격 미달 — 일봉 데이터로는 하루 안의 매수 시점을 못 판정한다.
+    v = timeframe_violations(
+        _meta_spec(timing_node_type="dummy_daily_gate"),
+        supported=frozenset({"D", "15m"}),
+    )
+    assert any(x.kind == "timing_port" for x in v)
+
+
+def test_intraday_spec_rejects_execution_node_downstream_of_all_market(registered):
+    # 전시장 소스 하류의 실행-봉 노드 = 전시장 × 분봉 스캔 (콜 볼륨상 물리
+    # 불가, ADR 0014). 스펙 검증이 구조적으로 거부한다.
+    spec = PipelineSpec.model_validate(
+        {
+            "nodes": [
+                {"id": "mkt", "type": "dummy_source", "params": {}},
+                {"id": "f", "type": "dummy_intraday_filter", "params": {}},
+            ],
+            "edges": [{"source": "mkt", "target": "f"}],
+            "timeframe": "15m",
+        }
+    )
+    # dummy_source를 전시장 소스로 취급하도록 마킹된 타입 목록 사용
+    v = timeframe_violations(
+        spec,
+        supported=frozenset({"D", "15m"}),
+        full_market_types=frozenset({"dummy_source"}),
+    )
+    assert any(x.kind == "full_market_intraday" for x in v)
+
+
+def test_all_market_upstream_of_daily_gate_is_fine_in_intraday(registered):
+    # 전시장 발굴(일봉 게이트) 자체는 정당 — EOD 1회 일봉 스캔은 기존 비용.
+    spec = PipelineSpec.model_validate(
+        {
+            "nodes": [
+                {"id": "mkt", "type": "dummy_source", "params": {}},
+                {"id": "g", "type": "dummy_daily_gate", "params": {}},
+            ],
+            "edges": [{"source": "mkt", "target": "g"}],
+            "timeframe": "15m",
+        }
+    )
+    v = timeframe_violations(
+        spec,
+        supported=frozenset({"D", "15m"}),
+        full_market_types=frozenset({"dummy_source"}),
+    )
+    assert all(x.kind != "full_market_intraday" for x in v)
 
 
 def test_daily_spec_never_checks_timing_port(registered):

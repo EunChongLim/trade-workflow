@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 from pydantic import Field
 
-from ..base import ExecutionContext, ParamsBase, SourceNode
+from ..base import ALL_TIMEFRAMES, ExecutionContext, ParamsBase, SourceNode
 
 
 class CustomTickersSourceParams(ParamsBase):
@@ -22,6 +22,8 @@ class CustomTickersSourceNode(SourceNode):
 
     type_name = "custom_tickers_source"
     display_name = "사용자 정의 종목"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = CustomTickersSourceParams
 
     def _produce(self, context: ExecutionContext) -> pd.DataFrame:
@@ -47,6 +49,8 @@ class AllMarketSourceNode(SourceNode):
 
     type_name = "all_market_source"
     display_name = "전체 시장"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = AllMarketSourceParams
 
     def _produce(self, context: ExecutionContext) -> pd.DataFrame:
@@ -70,6 +74,8 @@ class WatchlistSourceNode(SourceNode):
 
     type_name = "watchlist_source"
     display_name = "관심종목 (watchlist)"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ParamsBase
 
     def _produce(self, context: ExecutionContext) -> pd.DataFrame:
@@ -89,6 +95,8 @@ class PositionsSourceNode(SourceNode):
 
     type_name = "positions_source"
     display_name = "보유 포지션 (positions)"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "none"
     Params = ParamsBase
 
     def _produce(self, context: ExecutionContext) -> pd.DataFrame:

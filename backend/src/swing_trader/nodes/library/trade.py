@@ -15,7 +15,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from ...data_sources.errors import DataSourceError
-from ..base import ExecutionContext, MetaNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, MetaNode, ParamsBase
 from ..errors import NodeContractError
 from ..pipeline import UNRUN_PAPER_ROLES
 from ..progress import (
@@ -273,6 +273,8 @@ class TradeParams(ParamsBase):
 class TradeNode(MetaNode):
     type_name = "trade"
     display_name = "Trade"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "execution"
     Params = TradeParams
 
     def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:

@@ -104,6 +104,39 @@ ADR 0009) 6layer 골든이 DART 가용성에 묶였고 실제로 opendart 타임
   주입은 S5. 엔진도 `SUPPORTED_TIMEFRAMES` 가드를 자체 확인(스크립트 직접
   호출 경로 방어) — **데이터·격자가 생겼어도 문은 아직 닫혀 있다**.
 
+## 개정 — S4: 노드 어휘 (2026-08-25)
+
+- **`Node.data_timeframe`** 3값 계약: `"execution"`(실행 봉을 읽음 — 15m
+  스펙이면 15분봉으로 판정), `"D"`(항상 일봉 — 시황·섹터·수급·이슈 게이트류.
+  intraday 스펙 안에서도 직전 확정 일봉 기준, cutoff 2중 clip이 보장),
+  `"none"`(시세 무관). **period류 파라미터의 단위는 이 값이 결정한다** —
+  execution의 20 = 20봉, D의 20 = 20영업일. 카탈로그(`list_nodes`)가 노출하고
+  AI 프롬프트가 환산 발화를 규범화("20봉선(15분봉 기준 5시간)").
+- **가격-generic 전환 15개** (박스권·거래량급증·정배열·기울기·눌림·신고가·
+  거래대금·RSI·골든크로스·볼린저 + 거래량/모멘텀/변동성/변동성비율/비중배율
+  점수): 데이터 fetch를 `nodes/lookback.py::load_bars`로 교체.
+  **D 분기 = 노드가 계산한 기존 달력일 창을 그대로 호출**(창 폭이 달라지면
+  EMA류가 흔들려 골든이 깨진다 — 그래서 D 창 계산은 노드에 남긴다), intraday
+  분기 = reference_ts까지의 완결 봉을 세션 환산 패딩으로 fetch 후 ts→date
+  개명(노드의 봉 수 기반 iloc 계산이 두 경로 동일 성립). **골든 2종 비트
+  동일로 무풍 증명.**
+- **검증 규칙 강화**: 타점 포트 자격 = `data_timeframe="execution"` 노드
+  (supported만으론 부족 — 일봉 게이트가 타점을 자처하면 일봉 초단타 흉내가
+  되살아남). 신규 규칙 4 `full_market_intraday` — intraday 스펙에서 전시장
+  소스(all_market) 하류의 execution 노드 거부: **관심종목 한정이라는 KIS 콜
+  볼륨 물리 제약을 어휘 수준에서 강제**. 전시장 발굴(일봉 게이트) 자체는
+  정당(EOD 1회 일봉 스캔 = 기존 비용).
+- **intraday 전용 노드 3종** (`nodes/library/intraday.py`, `*_bars` 명명 규율,
+  supported에서 D 제외): 분봉 거래량 급증 / VWAP 눌림(당일 완결 봉 누적,
+  세션 격리) / 시가 레인지 돌파(ORB). 일봉 컨텍스트 직접 실행은 노드 자체
+  가드가 거부(이중 방어).
+- **혼합 look-ahead 하네스** (`tests/integration/test_intraday_lookahead.py`):
+  미래 오후 봉·당일 일봉이 존재하는 base에서 full vs cutoff_ts 실행 동일 —
+  generic·intraday 노드의 장중 미래참조 부재 회귀 고정.
+- ExecutionContext에 `timeframe`·`reference_ts` additive 필드(기본 D/None =
+  기존 생성처 전부 무변). `liquidation_signal`은 의도적으로 D 전용 유지 —
+  intraday 청산은 엔진 stop/take가 담당(봉 단위 청산 노드는 백로그).
+
 ## 한계·후속
 
 - 시간대 규약: 분봉 경로 datetime은 전부 naive KST — tz-aware 입력은 경계

@@ -14,6 +14,9 @@ export interface NodeMeta {
   params_schema: JsonSchema;
   /** 지원 봉 단위 (ADR 0013). 예: ["D"] = 일봉 전용. 구버전 응답 대비 optional. */
   timeframes?: string[];
+  /** 읽는 데이터의 봉 단위 (ADR 0014 S4): "execution"(실행 봉) / "D"(항상
+   *  일봉) / "none"(시세 무관). period류 파라미터의 단위를 결정한다. */
+  data_timeframe?: string;
 }
 
 export interface NodeSpec {

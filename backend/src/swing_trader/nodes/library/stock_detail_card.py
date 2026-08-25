@@ -13,7 +13,7 @@ import math
 import pandas as pd
 from pydantic import Field, field_validator
 
-from ..base import ExecutionContext, OutputNode, ParamsBase
+from ..base import ALL_TIMEFRAMES, ExecutionContext, OutputNode, ParamsBase
 from ..errors import NodeContractError
 from ..progress import raise_if_cancelled
 
@@ -85,6 +85,8 @@ class StockDetailCardOutputNode(OutputNode):
 
     type_name = "stock_detail_card"
     display_name = "종목 상세 카드"
+    supported_timeframes = ALL_TIMEFRAMES
+    data_timeframe = "D"
     Params = StockDetailCardParams
 
     def _emit(self, df: pd.DataFrame, context: ExecutionContext) -> None:

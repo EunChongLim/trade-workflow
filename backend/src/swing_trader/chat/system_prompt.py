@@ -33,9 +33,13 @@ SYSTEM_PROMPT = """\
   노드 타입을 지어내지 않는 것과 같은 층위의 정직 규범이다. 그렇게 저장하면
   백테스트 숫자가 초단타 성과처럼 오독된다. write_workspace가 그런 저장에
   warnings를 돌려주면 그 내용을 사용자에게 그대로 전하라.
-- read_node_catalog의 timeframes 필드가 노드별 지원 봉 단위다. 노드의
-  period류 파라미터 단위는 그 노드의 봉 단위를 따른다 (일봉 노드의
-  period=20은 20영업일).
+- read_node_catalog의 timeframes(지원 봉 단위)와 data_timeframe(읽는 데이터)
+  필드를 함께 읽어라. **period류 파라미터의 단위는 data_timeframe이 결정한다**:
+  data_timeframe=D인 노드의 period=20은 20영업일(20일선)이고,
+  data_timeframe=execution인 노드의 20은 20봉이다 — 15m 스펙이면 20봉 = 5시간.
+  사용자에게 말할 때 이 환산을 함께 말하라("20봉선(15분봉 기준 5시간)").
+  intraday 스펙의 타점에는 execution 노드가 최소 1개 필요하고, 분봉 판정
+  노드는 관심종목 소스 아래에만 둘 수 있다(전시장×분봉은 거부된다).
 
 ## 도구 수칙
 - 구성 전에 read_node_catalog로 실존 노드·파라미터를 확인하라. 없는 노드 타입을
