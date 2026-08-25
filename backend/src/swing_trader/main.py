@@ -14,6 +14,7 @@ from .api.autotrade import router as autotrade_router
 from .api.chat import router as chat_router
 from .api.cockpit import router as cockpit_router
 from .api.errors import register_exception_handlers
+from .api.node_builds import router as node_builds_router
 from .api.nodes import router as nodes_router
 from .api.pipeline import router as pipeline_router
 from .api.run_history import router as run_history_router
@@ -29,10 +30,19 @@ from .deployment import (
     resolve_cache_dir,
     scheduler_enabled,
 )
+from .chat.tools import write_backlog_issue
+from .nodebuild.builder import ClaudeNodeBuilder
+from .nodebuild.job import start_build_job
+from .nodebuild.registry import NodeBuildRegistry
 from .nodes.library import register_all_nodes
 from .nodes.registry import clear_registry
 from .run_admission import RunAdmissionMiddleware, RunSlots
-from .settings import DEFAULT_MAX_INFLIGHT, SettingsStore
+from .settings import (
+    DEFAULT_MAX_INFLIGHT,
+    DEFAULT_NODE_BUILD_MODEL,
+    DEFAULT_NODE_BUILD_TIMEOUT_SEC,
+    SettingsStore,
+)
 from .static_site import ApiPrefixMiddleware, register_frontend_routes
 from .user_data import UserStoreRegistry
 
@@ -308,11 +318,18 @@ app.state.accounts = AccountService(resolve_cache_dir())
 # 격리는 lifespan 실행 여부에 기대면 안 된다. 실제 스토어는 사용자별 지연
 # 생성이라 여기서 드는 비용은 0이고, 소유자의 첫 접근 때 전역 데이터 이관
 # (이슈 14 B항)이 스토어 조립 **전에** 한 번 돈다.
+# 노드 빌드 레지스트리(ADR 0015) — 저장소가 하나라 프로세스 전역 1개. import
+# 시점 조립(순수 파일 경로 — 비용 0). 잡 기동 배선은 아래 _start_node_build.
+app.state.node_builds = NodeBuildRegistry(
+    history_path=resolve_cache_dir() / "node_builds.jsonl"
+)
+
 app.state.user_stores = UserStoreRegistry(
     resolve_cache_dir(),
     # AI의 `create_dev_issue`는 저장소의 개발 백로그에 쓴다 — 제품 데이터가
     # 아니라 개발 산출물이라 사용자별로 쪼개지 않는다.
     scratch_root=Path(__file__).resolve().parents[3] / ".scratch",
+    node_builds=app.state.node_builds,
     # run_backtest(AI 실행기)용 data_source는 **여기서 넘기지 않는다** — 이
     # 줄은 import 시점에 돌고(위 주석과 같은 이유로 lifespan 밖), 반면
     # `app.state.data_source`는 lifespan(221행) 안에서만 채워진다. 지금 읽으면
@@ -320,6 +337,41 @@ app.state.user_stores = UserStoreRegistry(
     # 채워진다"고 가정할 수도 없다. 실제 배선은 lifespan이 자기 값을 채운
     # 직후 `set_data_source`로 늦게 흘려보낸다(아래).
 )
+
+# 노드 빌드 잡 실물 배선(ADR 0015) — approve REST가 이 starter를 부른다.
+# 요청 시점에만 돌므로 settings(lifespan 조립)를 읽을 수 있지만, lifespan 없는
+# 조립(TestClient)에서도 안전하게 기본값으로 폴백한다.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _start_node_build(build_id: str) -> None:
+    settings = getattr(app.state, "settings", None)
+    model = (
+        settings.get("node_build_model", DEFAULT_NODE_BUILD_MODEL)
+        if settings is not None
+        else DEFAULT_NODE_BUILD_MODEL
+    )
+    timeout_raw = (
+        settings.get("node_build_timeout_sec", DEFAULT_NODE_BUILD_TIMEOUT_SEC)
+        if settings is not None
+        else DEFAULT_NODE_BUILD_TIMEOUT_SEC
+    )
+    try:
+        timeout = float(timeout_raw)
+    except (TypeError, ValueError):  # settings.json 손편집 오타 관용 — 어댑터 관례
+        timeout = float(DEFAULT_NODE_BUILD_TIMEOUT_SEC)
+    start_build_job(
+        app.state.node_builds,
+        build_id,
+        repo_root=_REPO_ROOT,
+        builder=ClaudeNodeBuilder(model=model, timeout_sec=timeout),
+        on_backlog=lambda title, body: write_backlog_issue(
+            _REPO_ROOT / ".scratch", title, body
+        ),
+    )
+
+
+app.state.node_build_starter = _start_node_build
 
 # 미들웨어 순서 — Starlette은 **나중에 추가한 것이 바깥쪽**이다.
 # 바깥 → 안쪽:  ApiPrefixMiddleware → CORS → AuthGate → RunAdmission → 라우터
@@ -359,6 +411,7 @@ app.include_router(run_history_router)
 app.include_router(active_runs_router)
 app.include_router(chat_router)
 app.include_router(cockpit_router)
+app.include_router(node_builds_router)
 
 
 # HEAD도 함께 등록한다 — FastAPI의 ``APIRoute``는 Starlette과 달리 GET에 HEAD를

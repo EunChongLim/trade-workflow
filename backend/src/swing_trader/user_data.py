@@ -385,6 +385,7 @@ class UserStores:
         *,
         scratch_root: Path,
         data_source: Any | None = None,
+        node_builds: Any | None = None,
     ) -> None:
         from .chat.background_runs import ActiveRunRegistry
         from .chat.snapshots import WorkspaceSnapshotStore
@@ -401,6 +402,10 @@ class UserStores:
         # 없으면 chat_manager가 배선 없는 서비스를 만들고, run_backtest 호출
         # 시점에 ChatToolService가 명확히 거부한다(크래시가 아니라).
         self._data_source = data_source
+        # 노드 빌드 레지스트리(ADR 0015) — 저장소가 하나라 **프로세스 전역 1개**를
+        # 그대로 받는다(scratch_root와 같은 이유 — 개발 산출물이지 사용자 데이터가
+        # 아니다). 없으면 request_node_build가 명확히 거부한다.
+        self._node_builds = node_builds
 
         # 개인 설정 — chat_model·턴 타임아웃(자기 실행에만 영향).
         self.settings = SettingsStore(self.root / "settings.json")
@@ -492,6 +497,7 @@ class UserStores:
             backtest_runner=runner,
             active_runs=self.active_runs,
             findings=findings,
+            node_builds=self._node_builds,
         )
         adapter = ClaudeAgentAdapter(
             tools, settings=self.settings, state_dir=chat_dir
@@ -508,9 +514,11 @@ class UserStoreRegistry:
         *,
         scratch_root: Path,
         data_source: Any | None = None,
+        node_builds: Any | None = None,
     ) -> None:
         self._cache_dir = Path(cache_dir)
         self._scratch_root = Path(scratch_root)
+        self._node_builds = node_builds
         # UserStores로 그대로 흘려보낼 재료 — 여기 없으면(레지스트리 생성이
         # data_source 조립보다 먼저인 조합) 사용자 스토어도 None을 받는다.
         self._data_source = data_source
@@ -570,6 +578,7 @@ class UserStoreRegistry:
                 self.root_for(user_id),
                 scratch_root=self._scratch_root,
                 data_source=self._data_source,
+                node_builds=self._node_builds,
             )
             self._stores[user_id] = stores
             return stores

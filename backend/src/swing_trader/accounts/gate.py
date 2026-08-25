@@ -196,7 +196,15 @@ OWNER_ONLY_PREFIXES: tuple[tuple[str, str], ...] = (
 # 바뀌면 여기 규칙은 빗나가지만 그쪽은 따라온다.
 # ``/cockpit``도 같은 평면이다 — 소유자의 모의계좌 잔고·보유·주문을 그대로
 # 비추는 창이라, 읽기 전용이라는 이유로 멤버에게 열면 거래 평면이 새어 나간다.
-OWNER_ONLY_PATH_PREFIXES: tuple[str, ...] = ("/autotrade", "/cockpit")
+# ``/node-builds``·``/system``(ADR 0015)도 같은 급이다 — 빌드는 저장소 master에
+# 코드를 머지하고 재시작은 프로세스를 갈아치운다. 안쪽 겹은 api/node_builds.py의
+# 라우터 레벨 require_owner.
+OWNER_ONLY_PATH_PREFIXES: tuple[str, ...] = (
+    "/autotrade",
+    "/cockpit",
+    "/node-builds",
+    "/system",
+)
 
 # 상태를 바꾸는 HTTP 메서드 — CSRF 검사 대상.
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})

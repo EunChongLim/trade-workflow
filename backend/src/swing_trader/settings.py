@@ -22,6 +22,10 @@ DEFAULT_CHAT_MODEL = "claude-sonnet-4-6"
 # AI 패널 턴 타임아웃 기본(초) — hang 시 세션 lock 영구 점유 방지. 설정 모달에서 조절.
 DEFAULT_CHAT_TURN_TIMEOUT_SEC = 600
 
+# 노드 빌드(ADR 0015) — 빌더 에이전트 1회 파견의 시간 상한과 모델.
+DEFAULT_NODE_BUILD_TIMEOUT_SEC = 1800
+DEFAULT_NODE_BUILD_MODEL = DEFAULT_CHAT_MODEL
+
 
 class SettingsStore:
     def __init__(self, path: Path) -> None:
