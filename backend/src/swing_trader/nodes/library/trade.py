@@ -138,8 +138,18 @@ class TradeParams(ParamsBase):
         default=None,
         ge=1,
         description=(
-            "[백테스트] 보유 영업일 경과 시 청산(time). 실테스트는 미사용 "
-            "(KIS 잔고에 entry_date 없음 — time 청산은 S3, ADR 0005)."
+            "[백테스트] 보유 영업일 경과 시 청산(time). **timeframe=D 전용** — "
+            "분봉 스펙에서는 hold_bars를 쓰세요(엔진이 혼용을 거부). 실테스트는 "
+            "미사용 (KIS 잔고에 entry_date 없음 — time 청산은 S3, ADR 0005)."
+        ),
+        json_schema_extra={"group": "백테스트"},
+    )
+    hold_bars: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "[백테스트·분봉 전용] 보유 봉 수 경과 시 청산(time). 예: 15m에서 "
+            "12 = 약 3시간. timeframe=D에서는 hold_days를 쓰세요 (ADR 0014 S5)."
         ),
         json_schema_extra={"group": "백테스트"},
     )
@@ -251,6 +261,7 @@ class TradeParams(ParamsBase):
             )
         if (
             self.hold_days is None
+            and self.hold_bars is None
             and self.stop_loss_pct is None
             and self.take_profit_pct is None
         ):

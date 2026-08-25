@@ -541,6 +541,23 @@ class _BacktestEngine:
         )
         self._hold_bars: int | None = getattr(params, "hold_bars", None)
         self._overnight: bool = bool(getattr(params, "overnight", False))
+        if self._timeframe == "D" and self._hold_bars is not None:
+            # 대칭 가드 — D에서 hold_bars가 조용히 무시되는 것도 같은 결함이다.
+            raise ValueError(
+                "timeframe 'D'(일봉)에서는 hold_bars(봉 수)가 실행되지 않습니다 "
+                "— 시간 청산은 hold_days(영업일)를 쓰세요. hold_bars는 제거하세요."
+            )
+        if (
+            self._timeframe != "D"
+            and getattr(params, "hold_days", None) is not None
+        ):
+            # S6 라이브 발견: 실모델이 15m 스펙에 hold_days=1을 넣었고 엔진이
+            # 조용히 무시했다 — 무시는 오독을 만든다. 명시 거부 + 교정법.
+            raise ValueError(
+                f"timeframe '{self._timeframe}'에서는 hold_days(영업일 단위)가 "
+                "실행되지 않습니다 — 시간 청산은 hold_bars(봉 수)를 쓰세요 "
+                "(예: 15m에서 hold_bars=12 ≈ 3시간). hold_days는 제거하세요."
+            )
 
         # 실행 가능 timeframe 가드 (ADR 0013) — 엔진 격자는 준비돼 있어도
         # SUPPORTED_TIMEFRAMES가 열리기 전엔 실행하지 않는다 (가드가 능력보다
@@ -901,6 +918,21 @@ class _BacktestEngine:
             if result.terminal_node_ids
             else []
         )
+        # S6 라이브 발견: 실모델이 청산 포트에 positions_source를 직결해
+        # exit_price 없는 행이 넘어왔고 원시 KeyError('exit_price')가 났다 —
+        # 에러 텍스트가 self-heal 입력이 되도록 계약 위반을 여기서 정확히 말한다.
+        bad = [
+            r for r in rows if "exit_price" not in r or "exit_reason" not in r
+        ]
+        if bad:
+            raise ValueError(
+                "청산 역할 sub-pipeline의 종착 결과에 exit_price·exit_reason이 "
+                "없습니다 — 청산 포트의 종착 노드는 liquidation_signal처럼 "
+                "청산 대상과 체결 정보를 산출해야 합니다. positions_source를 "
+                "청산 포트에 직접 연결하지 마세요. 손절/익절만 쓸 거면 청산 "
+                "포트를 비우고 Trade 노드의 stop_loss_pct·take_profit_pct "
+                "파라미터를 쓰면 됩니다."
+            )
         exit_map = {r["ticker"]: r for r in rows}
         trades: list[dict[str, Any]] = []
         for p in eligible:

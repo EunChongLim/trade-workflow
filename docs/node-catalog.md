@@ -29,9 +29,29 @@ swing-trader에 **실제로 등록된** 노드 라이브러리 명세. 이 문�
 
 ---
 
-## Filter (20)
+## Filter (23)
 
 조건을 통과한 종목만 출력. 행 줄임, 컬럼 유지.
+
+모든 노드는 시간축 계약 두 가지를 선언한다 (ADR 0013/0014, 카탈로그 API의
+`timeframes`·`data_timeframe` 필드): **supported_timeframes** = 이 노드가
+존재할 수 있는 스펙 봉 단위, **data_timeframe** = 읽는 데이터의 봉 단위
+(`execution`=실행 봉[15m 스펙이면 15분봉으로 판정 — 타점 포트 자격],
+`D`=항상 일봉[게이트류], `none`=시세 무관). **period류 파라미터의 단위는
+data_timeframe이 결정한다** — execution의 20은 "20봉", D의 20은 "20영업일".
+
+### 분봉 전용 (intraday — 15m 스펙에서만, 일봉 그래프에선 거부)
+
+| type | 표시 이름 | 역할 | 주요 파라미터 |
+|---|---|---|---|
+| `intraday_volume_surge_filter` | 분봉 거래량 급증 | 현재 봉 거래량 ≥ 직전 N봉 평균 × 배수 | `lookback_bars=20`, `multiplier=3.0` |
+| `vwap_pullback_filter` | VWAP 눌림 | 현재 봉 종가가 당일 누적 VWAP ±band% 이내 (당일 완결 봉만, 세션 격리) | `band_pct=1.0`, `min_bars=3` |
+| `opening_range_breakout_filter` | 시가 레인지 돌파 | 당일 첫 N봉 최고가를 현재 봉 종가가 돌파 (ORB) | `opening_bars=2` |
+
+파라미터 명명 규율: 분봉 노드의 봉 수는 `*_bars` — 일봉 노드의 `period`(영업일)와
+이름 층위에서 구분해 "20봉선을 20일선으로 오독"을 막는다. 분봉 판정 노드는
+관심종목 소스 아래에만 — 전시장(all_market) 하류는 스펙 검증이 거부한다
+(KIS 콜 볼륨 물리 제약, ADR 0014 규칙 4).
 
 ### 가격 · 추세
 

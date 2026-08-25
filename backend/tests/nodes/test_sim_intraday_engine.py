@@ -298,3 +298,52 @@ def test_daily_timeframe_rejects_hold_bars():
         BacktestParams(
             start_date=D1, end_date=D2, max_positions=1, hold_bars=2,
         )
+
+
+# ── S6 라이브에서 발견된 결함의 회귀 (2026-08-25) ───────────────────────────
+
+
+class _BadLiquidationRunner(_FakeSubRunner):
+    """청산 역할에 exit_price/exit_reason 없는 행을 내는 잘못된 배선 —
+    실모델이 positions_source를 청산 포트에 직결해 실제로 만든 상황."""
+
+    def has_role(self, role):
+        return role == "청산"
+
+    def run_role_at(self, role, reference_time, **kw):
+        if role == "청산":
+            class _R:
+                terminal_node_ids = ["pos"]
+                node_results = {
+                    "pos": [{"ticker": "005930", "name": "삼성전자",
+                             "avg_price": 100.0, "days_held": 1}]
+                }
+
+            return _R()
+        return super().run_role_at(role, reference_time, **kw)
+
+
+def test_liquidation_rows_without_exit_price_fail_with_guidance(open_15m):
+    # 원시 KeyError('exit_price')가 아니라 배선 교정법이 담긴 에러여야 한다 —
+    # 에러 텍스트 = AI self-heal 입력 (ADR 0013 통찰).
+    with pytest.raises(Exception) as e:
+        run_backtest(
+            _params(),
+            _BadLiquidationRunner(),
+            ExecutionContext(data_source=_FakeIntradayDS()),
+        )
+    msg = str(e.value)
+    assert "exit_price" in msg
+    assert "liquidation_signal" in msg  # 무엇을 배선해야 하는지
+    assert "청산" in msg
+
+
+def test_intraday_rejects_silently_ignored_hold_days(open_15m):
+    # 15m에서 hold_days(영업일)는 조용히 무시되던 결함 — 명시 거부로 교정.
+    with pytest.raises(ValueError) as e:
+        run_backtest(
+            _params(take_profit_pct=None, hold_days=1),
+            _FakeSubRunner(),
+            ExecutionContext(data_source=_FakeIntradayDS()),
+        )
+    assert "hold_bars" in str(e.value)
