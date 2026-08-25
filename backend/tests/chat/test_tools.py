@@ -95,11 +95,13 @@ def test_draft_namespace_requires_fixed_name(svc):
         svc.write_workspace("draft", "other", _valid_spec_dict(svc))
 
 
-def test_tool_surface_is_exactly_eleven(svc):
+def test_tool_surface_is_exactly_twelve(svc):
     """도구 표면 고정 — autotrade·settings가 실수로 섞여 드는 것을 막는 가드.
 
     개수가 늘어도 성격은 같다: 이 목록에 없는 것은 AI가 만질 수 없다.
-    Task C1이 read_run_status를 더하며 10 → 11개.
+    Task C1이 read_run_status를 더하며 10 → 11개, 노드 빌드(ADR 0015)의
+    request_node_build가 12개째 — 단 이 도구는 승인 카드 생성까지다(잡 기동은
+    owner 전용 REST).
     """
     from swing_trader.chat.tools import TOOL_NAMES
     assert set(TOOL_NAMES) == {
@@ -114,6 +116,7 @@ def test_tool_surface_is_exactly_eleven(svc):
         "list_runs",
         "compare_runs",
         "read_verified_findings",
+        "request_node_build",
     }
     assert not any("autotrade" in n or "setting" in n for n in TOOL_NAMES)
     # dir() 절반이 진짜 가드다 — TOOL_NAMES만 보면 누가 read_settings(self) 같은

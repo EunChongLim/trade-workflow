@@ -1,4 +1,5 @@
-"""ChatToolService — 앱 내 AI 패널의 도구 11개 (ADR 0010, Task C1이 read_run_status 추가).
+"""ChatToolService — 앱 내 AI 패널의 도구 12개 (ADR 0010; Task C1이 read_run_status,
+ADR 0015가 request_node_build 추가).
 
 FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드들을 MCP 도구로
 노출한다. 모든 반환은 JSON 직렬화 가능한 dict/list, 모든 거부는 ValueError
@@ -7,7 +8,7 @@ FastAPI를 모르는 순수 서비스 — 어댑터(agent.py)가 이 메서드�
 권한 경계: 이 표면에는 autotrade·settings 접근이 **없다** — 자동매매 활성
 스펙은 spec JSON 사본(AutotradeStore)이라 워크스페이스 쓰기로는 변경 자체가
 불가능하고, 이 서비스가 그 외 변경 경로를 제공하지 않는 것이 가드다
-(test_tool_surface_is_exactly_eleven가 고정).
+(test_tool_surface_is_exactly_twelve가 고정).
 
 ## run_backtest는 이제 "시작"만 한다 (Task C1)
 
@@ -46,6 +47,7 @@ from .snapshots import WorkspaceSnapshotStore
 from .wskey import ALLOWED_NAMESPACES, DRAFT, NAME_PATTERN, validate_workspace
 
 if TYPE_CHECKING:  # 순환 import 회피 — backtest_runner도 chat 패키지 안이라
+    from ..nodebuild.registry import NodeBuildRegistry
     from .backtest_runner import BacktestRunner
     from .findings import FindingsReader
 
@@ -63,6 +65,7 @@ TOOL_NAMES = (
     "list_runs",
     "compare_runs",
     "read_verified_findings",
+    "request_node_build",
 )
 
 
@@ -75,6 +78,44 @@ _ISSUE_NUMBER_PROBE = 1000
 # LLM 컨텍스트 보호 — read-time 투영 (ADR 0010; 저장 시점 절단에서 이동,
 # .scratch/streamsets-ux/issues/03). 저장은 전량 — 사용자 이력 API가 전량을 본다.
 _TRADE_ROW_CAP = 50
+
+
+def write_backlog_issue(scratch_root: Path, title: str, body: str) -> dict:
+    """이슈 파일 1건을 백로그에 쓴다 — create_dev_issue와 빌드 실패 경로가 공유.
+
+    채번은 **자릿수 무관**이다. 두 자리 glob(`[0-9][0-9]-*.md`)로 세던 이전
+    구현은 100번대 파일을 못 봐서 99 이후 계속 100을 재발급했고, 제목이 같으면
+    조용히 덮어썼다(감사 우려 4 — 실측 `98,99,100,100,…`).
+    쓰기도 배타 생성(`x`)이라 같은 이름이 이미 있으면 덮지 않고 다음 번호로 민다.
+    """
+    if not title.strip():
+        raise ValueError("title이 비어 있다")
+    issues = Path(scratch_root) / "ai-panel-backlog" / "issues"
+    issues.mkdir(parents=True, exist_ok=True)
+    used = [
+        int(m.group(1))
+        for p in issues.glob("*.md")
+        if (m := _ISSUE_NUMBER.match(p.name))
+    ]
+    slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower())[:40].strip("-") or "issue"
+    body_text = (
+        f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n"
+    )
+    nn = max(used, default=0) + 1
+    for candidate in range(nn, nn + _ISSUE_NUMBER_PROBE):
+        path = issues / f"{candidate:02d}-{slug}.md"
+        try:
+            with path.open("x", encoding="utf-8") as f:
+                f.write(body_text)
+            break
+        except FileExistsError:
+            continue  # 같은 번호·같은 제목이 이미 있다 — 덮지 않고 다음 번호로
+    else:
+        raise ValueError(
+            f"이슈 번호를 배정하지 못했다 ({nn}부터 {_ISSUE_NUMBER_PROBE}개 시도) — "
+            "백로그 디렉토리를 정리해 달라고 사용자에게 안내하라"
+        )
+    return {"kind": "issue_created", "path": str(path), "title": title}
 
 
 def _project_summary_for_llm(summary: dict) -> dict:
@@ -101,6 +142,7 @@ class ChatToolService:
         backtest_runner: BacktestRunner | None = None,
         active_runs: ActiveRunRegistry | None = None,
         findings: FindingsReader | None = None,
+        node_builds: NodeBuildRegistry | None = None,
     ) -> None:
         self._workspaces = workspaces
         self._snapshots = snapshots
@@ -132,6 +174,9 @@ class ChatToolService:
         # 검증 기록(ADR·CONTEXT) 열람 — 저장소 것이라 사용자별로 안 쪼갠다
         # (scratch_root와 같은 이유). 배선 없으면 read_verified_findings가 거부.
         self._findings = findings
+        # 노드 빌드 레지스트리(ADR 0015) — 저장소가 하나라 프로세스 전역 1개를
+        # 주입받는다. 배선 없으면 request_node_build가 거부.
+        self._node_builds = node_builds
 
     def set_current_workspace(self, workspace: str | None) -> None:
         """현재 대화 중인 캔버스 키 — 어댑터가 매 턴 설정 (전역 1턴 직렬화라 레이스 없음)."""
@@ -289,41 +334,41 @@ class ChatToolService:
     def create_dev_issue(self, title: str, body: str) -> dict:
         """새 노드/기능 요구를 이슈 트래커에 기안 (docs/agents/issue-tracker.md 규약).
 
-        채번은 **자릿수 무관**이다. 두 자리 glob(`[0-9][0-9]-*.md`)로 세던 이전
-        구현은 100번대 파일을 못 봐서 99 이후 계속 100을 재발급했고, 제목이 같으면
-        조용히 덮어썼다(감사 우려 4 — 실측 `98,99,100,100,…`).
-        쓰기도 배타 생성(`x`)이라 같은 이름이 이미 있으면 덮지 않고 다음 번호로 민다.
+        본체는 모듈 함수 ``write_backlog_issue`` — 노드 빌드 잡의 실패 경로
+        (nodebuild/job.py on_backlog)도 같은 채번·양식으로 기안해야 해서 뽑아냈다.
         """
-        if not title.strip():
-            raise ValueError("title이 비어 있다")
-        issues = self._scratch_root / "ai-panel-backlog" / "issues"
-        issues.mkdir(parents=True, exist_ok=True)
-        used = [
-            int(m.group(1))
-            for p in issues.glob("*.md")
-            if (m := _ISSUE_NUMBER.match(p.name))
-        ]
-        slug = re.sub(r"[^a-z0-9가-힣]+", "-", title.lower())[:40].strip("-") or "issue"
-        body_text = (
-            f"# {title}\n\nStatus: needs-triage\nSource: 앱 내 AI 패널 (ADR 0010)\n\n{body}\n"
-        )
-        nn = max(used, default=0) + 1
-        for candidate in range(nn, nn + _ISSUE_NUMBER_PROBE):
-            path = issues / f"{candidate:02d}-{slug}.md"
-            try:
-                with path.open("x", encoding="utf-8") as f:
-                    f.write(body_text)
-                break
-            except FileExistsError:
-                continue  # 같은 번호·같은 제목이 이미 있다 — 덮지 않고 다음 번호로
-        else:
-            raise ValueError(
-                f"이슈 번호를 배정하지 못했다 ({nn}부터 {_ISSUE_NUMBER_PROBE}개 시도) — "
-                "백로그 디렉토리를 정리해 달라고 사용자에게 안내하라"
-            )
-        action = {"kind": "issue_created", "path": str(path), "title": title}
+        action = write_backlog_issue(self._scratch_root, title, body)
         self._on_action(action)
         return action | {"ok": True}
+
+    def request_node_build(self, title: str, requirement_md: str) -> dict:
+        """새 노드의 **빌드를 요청**한다 — 승인 카드 생성까지 (ADR 0015, 스펙 §3.1).
+
+        즉시 실행이 아니다: 여기서는 승인 대기 슬롯만 만들고 행동 카드를 띄운다.
+        잡 기동은 사용자가 카드에서 [승인]을 눌러야 하는 owner 전용 REST
+        (POST /node-builds/{id}/approve)만 할 수 있다 — 주인공 원칙. 자동매매
+        활성 스펙 가드와는 무관하다(빌드는 스펙을 건드리지 않는다).
+        """
+        if self._node_builds is None:
+            raise ValueError("이 세션에는 노드 빌드가 배선되지 않았다")
+        req = self._node_builds.request(title, requirement_md)
+        action = {
+            "kind": "node_build_requested",
+            "build_id": req["build_id"],
+            "title": title,
+        }
+        self._on_action(action)
+        return {
+            "build_id": req["build_id"],
+            "status": req["status"],
+            "ok": True,
+            "hint": (
+                "사용자가 채팅 카드에서 승인해야 빌드가 시작된다 — 수 분 걸리는 "
+                "작업이니 결과를 지어내지 말고 기다려라. 완료·실패는 사용자가 "
+                "카드로 보게 되며, 완료 후 사용자가 [적용(재시작)]을 눌러야 "
+                "새 노드가 카탈로그에 나타난다."
+            ),
+        }
 
     # ── 실행 도구 ────────────────────────────────────────────────────────────
 

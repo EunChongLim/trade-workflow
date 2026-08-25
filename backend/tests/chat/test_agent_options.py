@@ -51,12 +51,12 @@ def test_build_options_strict_mcp_config(adapter):
     assert opts.strict_mcp_config is True
 
 
-def test_build_options_allowed_tools_exactly_eleven_mcp(adapter):
-    """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 11개(Task C1: read_run_status 추가)."""
+def test_build_options_allowed_tools_exactly_twelve_mcp(adapter):
+    """allowed_tools == mcp__st__{TOOL_NAMES} 정확히 12개(ADR 0015: request_node_build 추가)."""
     opts = adapter._build_options("draft", "c1")
     expected = {f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES}
     assert set(opts.allowed_tools) == expected
-    assert len(opts.allowed_tools) == 11
+    assert len(opts.allowed_tools) == 12
 
 
 def test_registered_mcp_tools_match_tool_names(adapter):

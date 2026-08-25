@@ -4,8 +4,8 @@ ClaudeIssueJudge(ADR 0009)와 동일한 Claude Code OAuth를 SDK 경유로 재�
 API 키 비용 0원. SDK env 옵션은 병합(process_env = {**os.environ, **options.env})
 이라 env 사본 조작으로는 OAuth 강제 불가 — 프로세스 환경에서 직접 제거한다
 (이 백엔드는 ANTHROPIC_API_KEY를 쓰는 코드가 없음: judge.py도 claude CLI OAuth).
-도구 11개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
-tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 11개만 가용.
+도구 12개는 in-process MCP 서버로 노출. 내장 Bash/Read/Write/Edit 등은
+tools=[] + strict_mcp_config=True 로 전면 비활성화 — MCP 12개만 가용.
 도구 실행의 행동 이벤트(on_action)는 ChatToolService 콜백 →
 _pending_actions 큐 → 이벤트 스트림으로 인터리브.
 
@@ -27,12 +27,12 @@ options.env 사본에서 키를 제거해도 os.environ의 ANTHROPIC_API_KEY가 
 따라서 __init__에서 os.environ.pop("ANTHROPIC_API_KEY", None)으로 프로세스 환경
 자체에서 제거한다. 이 백엔드는 해당 키를 쓰는 코드가 없으므로 부작용 없음.
 
-## 내장 도구 차단 — '도구 11개뿐' 가드의 실체
+## 내장 도구 차단 — '도구 12개뿐' 가드의 실체
 
 SDK에서 allowed_tools는 자동 승인 목록이지 가용 도구 제한이 아니다.
 내장 Bash/Read/Write/Edit 등을 비활성화하려면 tools=[] 옵션이 필요하다.
 strict_mcp_config=True는 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것을 차단.
-결과: MCP 11개(mcp__st__*)만 가용.
+결과: MCP 12개(mcp__st__*)만 가용.
 """
 
 from __future__ import annotations
@@ -91,10 +91,10 @@ def _error_result(e: Exception) -> dict:
 class ClaudeAgentAdapter:
     """Claude Agent SDK를 감싸는 어댑터 — AgentAdapter Protocol 구현.
 
-    키 0원 = OAuth 강제. in-process MCP 서버 11개 도구.
+    키 0원 = OAuth 강제. in-process MCP 서버 12개 도구.
     타임아웃·모델은 settings 매 턴 재조회(핫 반영), 세션 파일은 캔버스 키별
     ``{state_dir}/{dir_key}/agent_session.json``.
-    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 11개만 가용.
+    내장 도구(Bash/Read/Write/Edit 등) 전면 차단 — MCP 12개만 가용.
     """
 
     def __init__(
@@ -220,7 +220,7 @@ class ClaudeAgentAdapter:
         return events
 
     def _build_mcp_server(self):
-        """도구 11개를 in-process MCP 서버로 등록."""
+        """도구 12개를 in-process MCP 서버로 등록."""
         svc = self._tools
 
         @tool(
@@ -475,6 +475,37 @@ class ClaudeAgentAdapter:
                 return _error_result(e)
 
         @tool(
+            name="request_node_build",
+            description=(
+                "매매법에 꼭 필요한데 카탈로그에 없는 노드의 **빌드를 요청**한다 — "
+                "개발 에이전트가 실제로 구현한다(ADR 0015). 즉시 만들어지지 않는다: "
+                "사용자가 채팅의 승인 카드를 눌러야 시작되고, 수 분 걸린다. 완료 후 "
+                "사용자가 [적용(재시작)]을 눌러야 카탈로그에 나타난다 — 그때까지 "
+                "결과를 지어내지 마라. requirement_md에는 노드의 역할(발굴/타점/퇴출/"
+                "청산)·입출력 컬럼·파라미터·데이터 소스(외부 API면 명시)를 구체적으로 "
+                "쓰라. 단순 아이디어 기록이나 노드 외 기능 요구는 create_dev_issue를 쓰라."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "노드 이름/제목"},
+                    "requirement_md": {
+                        "type": "string",
+                        "description": "요구사항 상세 (마크다운) — 역할·입출력·파라미터·데이터 소스",
+                    },
+                },
+                "required": ["title", "requirement_md"],
+            },
+        )
+        async def _request_node_build(args: dict) -> dict:
+            try:
+                return _text_result(
+                    svc.request_node_build(args["title"], args["requirement_md"])
+                )
+            except Exception as e:  # noqa: BLE001
+                return _error_result(e)
+
+        @tool(
             name="compare_runs",
             description=(
                 "두 런을 나란히 놓는다 — 지표 차이와 **스펙 차이**를 함께 본다. "
@@ -511,6 +542,7 @@ class ClaudeAgentAdapter:
                 _list_runs,
                 _compare_runs,
                 _read_verified_findings,
+                _request_node_build,
             ],
         )
 
@@ -535,8 +567,8 @@ class ClaudeAgentAdapter:
     def _build_options(self, workspace: str, conversation: str) -> ClaudeAgentOptions:
         """ClaudeAgentOptions 조립.
 
-        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 11개만 가용.
-          이것이 '도구 11개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
+        - tools=[]: 내장 도구(Bash/Read/Write/Edit 등) 전면 비활성 — MCP 12개만 가용.
+          이것이 '도구 12개뿐' 가드의 실체 (allowed_tools는 자동 승인 목록, 제한 아님).
         - strict_mcp_config=True: 이 머신의 글로벌 MCP 서버가 세션에 로드되는 것 차단.
         - setting_sources=[]: 글로벌/프로젝트 CLAUDE.md 미로딩 → system_prompt 오염 방지.
         - model: settings 매 턴 재조회 — chat_model 핫 반영.
@@ -548,7 +580,7 @@ class ClaudeAgentAdapter:
             system_prompt=build_system_prompt(),
             mcp_servers={_MCP_SERVER_ALIAS: self._mcp_server},
             allowed_tools=[f"mcp__{_MCP_SERVER_ALIAS}__{n}" for n in TOOL_NAMES],
-            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 11개만
+            tools=[],                        # 내장 도구 전부 비활성 + 우리 MCP 12개만
             strict_mcp_config=True,          # 글로벌 MCP 서버 세션 로드 차단
             permission_mode="bypassPermissions",
             cwd=str(self._state_dir),
