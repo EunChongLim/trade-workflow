@@ -79,8 +79,10 @@ class GitWorktree:
             changes[path] = status
             if status == "R" and len(parts) > 2:
                 changes[parts[2]] = "R"
-        # 미커밋분: porcelain ("?? path" = untracked → A, " M path" 등)
-        out = self._git(self._path, "status", "--porcelain")
+        # 미커밋분: porcelain ("?? path" = untracked → A, " M path" 등).
+        # -uall 필수 — 없으면 통째로 untracked인 디렉토리가 "?? dir/"로 접혀
+        # 파일 경로가 뭉개지고, 경계 검사가 디렉토리 문자열로 오판한다(실측).
+        out = self._git(self._path, "status", "--porcelain", "-uall")
         for line in out.splitlines():
             if len(line) < 4:
                 continue

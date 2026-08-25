@@ -53,9 +53,14 @@ def test_changed_files_committed_and_uncommitted(repo):
         _git(path, "add", "-A")
         _git(path, "commit", "-m", "feat: node")
         (path / "uncommitted.py").write_text("y = 2\n", encoding="utf-8")
+        # 통째로 untracked인 하위 디렉토리 — "?? dir/"로 접히면 안 된다 (-uall)
+        nested = path / "pkg" / "sub"
+        nested.mkdir(parents=True)
+        (nested / "deep.py").write_text("z = 3\n", encoding="utf-8")
         changes = wt.changed_files()
         assert ("A", "new_node.py") in changes
         assert ("A", "uncommitted.py") in changes  # 미커밋도 경계 검사 대상
+        assert ("A", "pkg/sub/deep.py") in changes
         # 수정도 잡힌다
         (path / "README.md").write_text("changed\n", encoding="utf-8")
         assert ("M", "README.md") in wt.changed_files()
