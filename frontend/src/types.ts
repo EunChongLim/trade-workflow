@@ -12,6 +12,8 @@ export interface NodeMeta {
   /** 노드 역할 설명 (백엔드 클래스 docstring). 없으면 빈 문자열. */
   description: string;
   params_schema: JsonSchema;
+  /** 지원 봉 단위 (ADR 0013). 예: ["D"] = 일봉 전용. 구버전 응답 대비 optional. */
+  timeframes?: string[];
 }
 
 export interface NodeSpec {
@@ -28,13 +30,31 @@ export interface NodeSpec {
 export interface EdgeSpec {
   source: string;
   target: string;
+  /** 메타노드 진입 엣지의 역할 포트 (발굴/퇴출/타점/청산). 없음 = 발굴.
+   *  캔버스는 React Flow targetHandle과 왕복 매핑한다 (ADR 0008/0013). */
+  target_port?: string;
 }
+
+/** 백엔드 RoleName Literal과 1:1 — targetHandle → target_port 직렬화 화이트리스트. */
+export const ROLE_PORTS = ["발굴", "퇴출", "타점", "청산"] as const;
+
+/** 백엔드 TIMEFRAME_LABELS와 1:1 — 배지·카탈로그 표시용. */
+export const TIMEFRAME_LABELS: Record<string, string> = {
+  D: "일봉",
+  "60m": "60분봉",
+  "30m": "30분봉",
+  "15m": "15분봉",
+  "5m": "5분봉",
+};
 
 export interface PipelineSpec {
   nodes: NodeSpec[];
   edges: EdgeSpec[];
   /** ISO date (YYYY-MM-DD). Live 모드는 생략 — 백엔드가 ``date.today()`` 사용. */
   reference_time?: string;
+  /** 실행 봉 단위 (ADR 0013). 생략 = "D"(일봉). 기본값이면 키를 생략해
+   *  기존 스펙과 바이트 동일을 유지한다 (disabled 규약과 동일). */
+  timeframe?: string;
 }
 
 export interface PipelineResult {

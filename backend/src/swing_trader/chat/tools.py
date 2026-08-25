@@ -31,7 +31,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..nodes import Pipeline, PipelineSpec, ai_run_violation_message
+from ..nodes import (
+    Pipeline,
+    PipelineSpec,
+    ai_run_violation_message,
+    timeframe_label_warning,
+)
 from ..nodes.registry import list_nodes
 from ..run_history import RunHistory, backtest_period
 from ..workspaces import WorkspaceMeta, WorkspaceStore
@@ -209,6 +214,11 @@ class ChatToolService:
             "created": existing is None,
             "snapshot_saved": snapshot_saved,
         }
+        # 라벨 정직성 (ADR 0013 규칙 5) — 초단타류 이름/라벨 + 일봉 스펙이면
+        # 저장은 하되 사실을 되돌려 준다. 경고 없는 저장은 payload 불변(잡음 방지).
+        label_warning = timeframe_label_warning(parsed, name, label, description)
+        if label_warning is not None:
+            action["warnings"] = [label_warning]
         self._on_action(action)
         return action | {"ok": True}
 

@@ -19,9 +19,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   disabled?: boolean;
 }
 
+/** 메타(Trade) 노드의 역할 입력 포트 — 백엔드 EdgeSpec.target_port와 1:1.
+ *  순서 = 세로 배치 순서. 발굴이 기본 포트(핸들 없이 붙은 옛 엣지도 발굴). */
+const ROLE_HANDLES = ["발굴", "타점", "퇴출", "청산"] as const;
+
 export function CanvasNode({ data, selected }: NodeProps) {
   const d = data as CanvasNodeData;
-  const showTarget = d.category !== "source";
+  const showTarget = d.category !== "source" && d.category !== "meta";
   const showSource = d.category !== "output" && d.category !== "meta";
   const status = d.status;
   const bypassed = d.disabled === true;
@@ -46,6 +50,34 @@ export function CanvasNode({ data, selected }: NodeProps) {
       {showTarget && (
         <Handle type="target" position={Position.Left} className={styles.handle} />
       )}
+      {d.category === "meta" &&
+        ROLE_HANDLES.map((role, i) => {
+          const top = `${(100 * (i + 1)) / (ROLE_HANDLES.length + 1)}%`;
+          return (
+            <Handle
+              key={role}
+              id={role}
+              type="target"
+              position={Position.Left}
+              className={styles.handle}
+              style={{ top }}
+              title={`${role} 역할 입력`}
+            />
+          );
+        })}
+      {d.category === "meta" &&
+        ROLE_HANDLES.map((role, i) => (
+          <span
+            key={`label-${role}`}
+            className={styles.roleLabel}
+            style={{
+              top: `calc(${(100 * (i + 1)) / (ROLE_HANDLES.length + 1)}% - 5px)`,
+            }}
+            aria-hidden
+          >
+            {role}
+          </span>
+        ))}
       {orderPlacing && (
         <div className={styles.orderBanner} aria-label="실주문 노드">
           ⚠ 실주문 · {String(d.params?.["mode"] ?? "")}

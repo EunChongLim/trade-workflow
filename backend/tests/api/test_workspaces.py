@@ -57,6 +57,55 @@ def test_put_then_get_round_trips(tmp_path):
     assert r.json()["label"] == "test"
 
 
+def test_put_rejects_unsupported_timeframe(tmp_path):
+    """timeframe 정직 가드 (ADR 0013) — 엔진이 못 돌리는 봉 단위는 저장 거부.
+
+    거부 문구에 현재 지원 범위가 담긴다 — 저장이 조용히 성공해 일봉으로
+    실행되는 것(조용한 오해)이 이 가드가 막는 결함이다.
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    r = c.put(
+        "/workspaces/user/scalp",
+        json={"spec": {"nodes": [], "edges": [], "timeframe": "15m"}},
+    )
+    assert r.status_code == 400
+    detail = r.json()["detail"]
+    assert "15m" in detail
+    assert "D(일봉)" in detail
+
+
+def test_put_invalid_timeframe_is_schema_422(tmp_path):
+    app = _app(tmp_path)
+    c = TestClient(app)
+    r = c.put(
+        "/workspaces/user/x",
+        json={"spec": {"nodes": [], "edges": [], "timeframe": "3m"}},
+    )
+    assert r.status_code == 422  # Literal 밖 값은 pydantic 층에서 거른다
+
+
+def test_put_without_timeframe_defaults_to_daily(tmp_path):
+    """하위호환 — timeframe 없는 기존 페이로드는 D(일봉)로 해석돼 그대로 저장."""
+    app = _app(tmp_path)
+    c = TestClient(app)
+    r = c.put("/workspaces/user/legacy", json={"spec": {"nodes": [], "edges": []}})
+    assert r.status_code == 200
+    assert r.json()["spec"]["timeframe"] == "D"
+
+
+def test_draft_mirror_stays_lenient_for_timeframe(tmp_path):
+    """draft 미러는 작업 중 그래프 관용(스키마 검증만) — timeframe도 안 막는다.
+
+    실행(run)과 저장(PUT /workspaces·write_workspace)이 막는 것으로 충분하고,
+    편집 중 상태를 막으면 "골라 보기"가 불가능해진다.
+    """
+    app = _app(tmp_path)
+    c = TestClient(app)
+    r = c.put("/draft", json={"spec": {"nodes": [], "edges": [], "timeframe": "15m"}})
+    assert r.status_code == 200
+
+
 def test_get_missing_returns_404(tmp_path):
     app = _app(tmp_path)
     c = TestClient(app)

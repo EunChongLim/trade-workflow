@@ -1,27 +1,50 @@
 import type { Edge, Node } from "@xyflow/react";
 
 import type { CanvasNodeData } from "./CanvasNode";
-import type { NodeMeta, PipelineSpec } from "./types";
+import { ROLE_PORTS, type NodeMeta, type PipelineSpec } from "./types";
 
-export function buildPipelineSpec(nodes: Node[], edges: Edge[]): PipelineSpec {
-  return {
+export function buildPipelineSpec(
+  nodes: Node[],
+  edges: Edge[],
+  timeframe?: string,
+): PipelineSpec {
+  const spec: PipelineSpec = {
     nodes: nodes.map((n) => {
       const data = n.data as CanvasNodeData;
-      const spec: PipelineSpec["nodes"][number] = {
+      const nodeSpec: PipelineSpec["nodes"][number] = {
         id: n.id,
         type: data.type,
         params: data.params,
       };
       // 우회일 때만 키를 싣는다 — 우회 없는 스펙은 이 기능 도입 전과
       // 바이트 단위로 같아야 (드래프트 미러·이력 diff의 잡음 방지).
-      if (data.disabled) spec.disabled = true;
-      return spec;
+      if (data.disabled) nodeSpec.disabled = true;
+      return nodeSpec;
     }),
-    edges: edges.map((e) => ({
-      source: e.source,
-      target: e.target,
-    })),
+    edges: edges.map((e) => {
+      const edgeSpec: PipelineSpec["edges"][number] = {
+        source: e.source,
+        target: e.target,
+      };
+      // 역할 포트 배선 보존 (ADR 0008/0013) — targetHandle이 역할 이름일 때만
+      // target_port로 직렬화. 그 외 핸들·핸들 없음은 도입 전과 같은 형태.
+      // 이 매핑이 없으면 AI가 만든 4역할 스펙을 캔버스에서 열고 저장하는
+      // 순간 역할 배선이 조용히 발굴로 납작해졌다 (기존 갭).
+      // "발굴"은 생략이 정준형 — 백엔드가 target_port=None을 발굴로 해석하므로
+      // 키를 안 실어야 옛 스펙과 바이트 동일이 유지된다.
+      if (
+        e.targetHandle &&
+        e.targetHandle !== "발굴" &&
+        (ROLE_PORTS as readonly string[]).includes(e.targetHandle)
+      ) {
+        edgeSpec.target_port = e.targetHandle;
+      }
+      return edgeSpec;
+    }),
   };
+  // 기본값 "D"면 키 생략 — 기존 스펙과 바이트 동일 (disabled 규약).
+  if (timeframe && timeframe !== "D") spec.timeframe = timeframe;
+  return spec;
 }
 
 /** 위상정렬 깊이별 x 좌표 — 같은 깊이 노드는 세로로 쌓는다. dagre 같은 정밀
@@ -104,7 +127,7 @@ export function computeCanvasPositions(
 export function pipelineSpecToCanvas(
   spec: PipelineSpec,
   library: NodeMeta[],
-): { nodes: Node[]; edges: Edge[] } {
+): { nodes: Node[]; edges: Edge[]; timeframe: string } {
   const metaByType = new Map(library.map((m) => [m.type, m]));
   const positions = computePositions(spec);
 
@@ -126,11 +149,29 @@ export function pipelineSpecToCanvas(
     };
   });
 
-  const edges: Edge[] = spec.edges.map((e, i) => ({
-    id: `e${i}-${e.source}-${e.target}`,
-    source: e.source,
-    target: e.target,
-  }));
+  const categoryById = new Map(
+    spec.nodes.map((n) => [n.id, metaByType.get(n.type)?.category]),
+  );
+  const edges: Edge[] = spec.edges.map((e, i) => {
+    const edge: Edge = {
+      id: `e${i}-${e.source}-${e.target}`,
+      source: e.source,
+      target: e.target,
+    };
+    // 역할 포트 → targetHandle (buildPipelineSpec의 역방향). 메타 노드는 이제
+    // 무명 핸들 없이 역할 핸들 4개만 가지므로, 키 없는 엣지(=발굴)도 메타가
+    // 대상이면 "발굴" 핸들에 명시적으로 붙인다 — 안 붙이면 React Flow가 엣지를
+    // 그리지 못한다 (하위호환의 핵심).
+    const port =
+      e.target_port ??
+      (categoryById.get(e.target) === "meta" ? "발굴" : undefined);
+    if (port) {
+      edge.targetHandle = port;
+      edge.id = `e${i}-${e.source}-${e.target}:${port}`;
+    }
+    return edge;
+  });
 
-  return { nodes, edges };
+  // 키 없는 옛 스펙 = "D"(일봉). 캔버스 상태는 항상 명시 문자열로 정규화.
+  return { nodes, edges, timeframe: spec.timeframe ?? "D" };
 }

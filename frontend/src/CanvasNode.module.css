@@ -61,6 +61,24 @@
 }
 .category-meta {
   border-top: 4px solid var(--cat-meta);
+  /* 4역할 핸들(발굴/타점/퇴출/청산)이 왼쪽에 세로로 붙는다 — 핸들 간격 확보 +
+     역할 라벨 자리. (ADR 0008 4핸들 UI — ADR 0013 S1에서 배선) */
+  min-height: 104px;
+  padding-left: 38px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* 메타 노드 왼쪽의 역할 이름 — 핸들 위치와 같은 수식으로 정렬 (인라인 top). */
+.roleLabel {
+  position: absolute;
+  left: 7px;
+  font-size: 8px;
+  line-height: 1;
+  color: var(--text-faint);
+  pointer-events: none;
+  white-space: nowrap;
 }
 .category-liquidation {
   border-top: 4px solid var(--cat-liquidation);

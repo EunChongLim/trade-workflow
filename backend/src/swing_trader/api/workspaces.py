@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, WebSocket, WebS
 from pydantic import BaseModel
 
 from ..dependencies import get_snapshots, get_workspaces, user_stores_of
-from ..nodes import PipelineSpec
+from ..nodes import PipelineSpec, format_timeframe_violations, timeframe_violations
 from ..workspaces import (
     ALLOWED_NAMESPACES,
     RESERVED_NAMES,
@@ -81,6 +81,15 @@ def put_workspace(
 ) -> Workspace:
     validate_namespace(namespace)
     validate_name(name)
+    # timeframe 정직 가드 (ADR 0013) — 엔진이 못 돌리는 봉 단위의 스펙을
+    # 조용히 저장하면 "일봉으로 실행되는 초단타"라는 오해가 영속된다. 그래프
+    # 전체 검증(Pipeline)은 작업 중 관용을 위해 여기서 안 하지만, timeframe은
+    # 스펙 단위 속성이라 저장 시점에 판정 가능하고 지금 막는 것이 정직하다.
+    violations = timeframe_violations(body.spec)
+    if violations:
+        raise HTTPException(
+            status_code=400, detail=format_timeframe_violations(violations)
+        )
     # 비파괴 덮어쓰기 — 기존 워크스페이스가 있으면 put 직전 스냅샷 백업.
     # AI 쓰기(chat tools)와 동일한 복구 경로(restore=단계별 undo)를 사용자
     # 저장에도 부여한다. 신규 생성은 save() 호출자 계약대로 백업 제외.

@@ -95,6 +95,29 @@ class NodeSpec(BaseModel):
 
 RoleName = Literal["발굴", "퇴출", "타점", "청산"]
 
+# ── timeframe 계약 (ADR 0013) ───────────────────────────────────────────────
+#
+# 스키마는 넓게 선언하고(어떤 전략이든 담는 그릇), 런타임 지원은 좁게 판정한다.
+# "1m"은 의도적 제외 — 종목당 ~800콜/년이라 관심종목 한정으로도 볼륨이 성립하지
+# 않는다(설계문서 2026-08-25 §2-1). 30/60/5m은 1m이 아니라 15m 원본이 아닌
+# **1m 원본 리샘플 파생**이라 15m 지원 이후 저비용.
+Timeframe = Literal["D", "60m", "30m", "15m", "5m"]
+
+#: 백테스트 엔진이 **실제로 실행할 수 있는** timeframe. 스키마 선언(Timeframe)과
+#: 분리한 이유가 이 가드의 존재 이유다 — 엔진 없이 스키마만 열어 두면 "일봉
+#: 조합을 초단타로 포장해도 아무도 거부하지 않는" 조용한 오해가 생긴다.
+#: S5(15m 백테스트 E2E)에서 "15m"을 추가한다.
+SUPPORTED_TIMEFRAMES: frozenset[str] = frozenset({"D"})
+
+#: 사람이 읽는 timeframe 이름 — 에러·경고 문구용.
+TIMEFRAME_LABELS: dict[str, str] = {
+    "D": "일봉",
+    "60m": "60분봉",
+    "30m": "30분봉",
+    "15m": "15분봉",
+    "5m": "5분봉",
+}
+
 
 class EdgeSpec(BaseModel):
     source: str = Field(min_length=1)
@@ -110,6 +133,10 @@ class PipelineSpec(BaseModel):
     reference_time: date | None = None
     """Live 모드는 ``None``(``date.today()``로 해석). Backtest 모드 외에도 클라이언트가
     명시적 시점 분석을 원할 때 사용 가능."""
+    timeframe: Timeframe = "D"
+    """이 파이프라인의 실행 봉 단위 (ADR 0013). 필드 부재 = "D"(일봉) — 기존
+    저장 워크스페이스·시드·런 스냅샷과 완전 하위호환(``disabled`` 선례).
+    직렬화 규약: 기본값 "D"면 클라이언트가 키를 생략한다(바이트 동일 유지)."""
 
 
 class PipelineResult(BaseModel):
@@ -365,6 +392,170 @@ def format_unrun_role_wiring(violations: list[UnrunRoleWiring]) -> str:
     )
 
 
+# ── timeframe 정직 가드 (ADR 0013) ──────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class TimeframeViolation:
+    """스펙 timeframe과 실행 능력·노드 계약의 불일치.
+
+    kind:
+      - ``unsupported_timeframe``: 엔진이 그 봉 단위를 아직 못 돌린다 (규칙 1)
+      - ``node_timeframe``: 노드가 스펙 timeframe을 지원하지 않는다 (규칙 2)
+      - ``timing_port``: intraday 스펙인데 타점 역할에 intraday-capable 노드가
+        없다 — 일봉 노드만으로 "초단타"를 흉내내는 경로의 차단 (규칙 3)
+    """
+
+    kind: Literal["unsupported_timeframe", "node_timeframe", "timing_port"]
+    message: str
+    node_id: str | None = None
+    node_type: str | None = None
+
+
+def timeframe_violations(
+    spec: PipelineSpec, *, supported: frozenset[str] = SUPPORTED_TIMEFRAMES
+) -> list[TimeframeViolation]:
+    """스펙의 timeframe 계약 위반 목록. 비어 있으면 통과.
+
+    미등록 노드 타입은 기존 "Unknown node type" 검증에 맡기고 건너뛴다
+    (``forbidden_bypass_nodes``와 같은 규약 — 에러 사유가 뒤바뀌지 않도록).
+    ``disabled``(우회) 노드도 건너뛴다 — 실행되지 않는 노드의 시간축은 물을
+    것이 없고, 우회를 풀면 저장·실행 경로가 다시 검증한다.
+
+    ``supported``를 주입받는 이유: SUPPORTED_TIMEFRAMES가 넓어지는 S5 시점의
+    규칙 2·3 동작을 지금 테스트로 고정해 두기 위함 (기본값이 프로덕션 값).
+    """
+    tf = spec.timeframe
+    label = TIMEFRAME_LABELS.get(tf, tf)
+    if tf not in supported:
+        supported_listed = ", ".join(
+            f"{t}({TIMEFRAME_LABELS.get(t, t)})" for t in sorted(supported)
+        )
+        return [
+            TimeframeViolation(
+                kind="unsupported_timeframe",
+                message=(
+                    f"timeframe '{tf}'({label})은 아직 백테스트 엔진이 지원하지 "
+                    f"않습니다. 현재 지원: {supported_listed}. 분봉 실행은 로드맵 "
+                    "단계입니다(ADR 0013) — 이 전략이 필요하면 create_dev_issue로 "
+                    "개발 백로그에 기안하고, 지금은 일봉으로 표현 가능한 대안"
+                    "(예: 짧은 hold_days 스윙)을 초단타와 구분해 검토하세요."
+                ),
+            )
+        ]
+
+    out: list[TimeframeViolation] = []
+    classes: dict[str, type] = {}
+    for n in spec.nodes:
+        if n.disabled:
+            continue
+        try:
+            cls = get_node_class(n.type)
+        except KeyError:
+            continue
+        classes[n.id] = cls
+        if tf not in cls.supported_timeframes:
+            out.append(
+                TimeframeViolation(
+                    kind="node_timeframe",
+                    message=f"{n.id}({n.type})",
+                    node_id=n.id,
+                    node_type=n.type,
+                )
+            )
+
+    if tf != "D":
+        # 규칙 3 — intraday 스펙의 메타(Trade) 노드는 타점 역할 서브그래프에
+        # spec.timeframe을 지원하는 노드가 최소 1개 있어야 한다. 타점이 빈
+        # 통과(전부 진입)면 "발굴 즉시진입"이라 봉 단위가 사실상 일봉과 같다 —
+        # 그 스펙을 intraday라 부르는 것 자체가 이 가드가 막는 오해다.
+        meta_ids = {
+            nid for nid, cls in classes.items() if cls.category is NodeCategory.META
+        }
+        for mid in sorted(meta_ids):
+            timing_sources = {
+                e.source for e in spec.edges if e.target == mid and e.target_port == "타점"
+            }
+            subgraph = timing_sources | _ancestor_ids(spec, timing_sources)
+            capable = any(
+                tf in classes[nid].supported_timeframes
+                for nid in subgraph
+                if nid in classes
+            )
+            if not capable:
+                out.append(
+                    TimeframeViolation(
+                        kind="timing_port",
+                        message=(
+                            f"{mid}: timeframe '{tf}'({label}) 스펙은 타점 역할에 "
+                            f"{label}을 이해하는 노드가 최소 1개 필요합니다 — "
+                            "일봉 전용 노드만으로는 하루 안의 매수 시점을 판정할 "
+                            "수 없습니다. read_node_catalog의 timeframes 필드로 "
+                            "지원 노드를 확인하세요."
+                        ),
+                        node_id=mid,
+                    )
+                )
+    return out
+
+
+def format_timeframe_violations(violations: list[TimeframeViolation]) -> str:
+    parts: list[str] = []
+    for v in violations:
+        if v.kind == "unsupported_timeframe":
+            parts.append(v.message)
+    node_violations = [v for v in violations if v.kind == "node_timeframe"]
+    if node_violations:
+        listed = ", ".join(v.message for v in node_violations)
+        parts.append(
+            f"다음 노드는 이 스펙의 timeframe을 지원하지 않습니다: {listed}. "
+            "노드별 지원 봉 단위는 노드 카탈로그의 timeframes 필드에 있습니다."
+        )
+    for v in violations:
+        if v.kind == "timing_port":
+            parts.append(v.message)
+    return " / ".join(parts)
+
+
+#: 초단타류 자연어 라벨 — timeframe="D" 스펙에 붙으면 오해 신호 (규칙 5).
+#: 자연어라 하드 차단은 불가능하다(검증할 수 없는 표면) — 소프트 경고가 상한이고
+#: 이 잔여 한계는 ADR 0013에 명기돼 있다.
+INTRADAY_LABEL_KEYWORDS: tuple[str, ...] = (
+    "초단타",
+    "단타",
+    "스캘핑",
+    "스켈핑",
+    "분봉",
+    "데이트레이딩",
+    "데이 트레이딩",
+    "scalping",
+    "scalp",
+    "intraday",
+    "day trading",
+    "daytrading",
+)
+
+
+def timeframe_label_warning(spec: PipelineSpec, *texts: str | None) -> str | None:
+    """이름/라벨/설명에 초단타류 표현 + timeframe="D"면 경고 문구, 아니면 None.
+
+    저장을 막지 않는다 — 라벨은 사용자의 언어라 강제할 수 없다. 대신 "이
+    스펙은 일봉으로 실행된다"는 사실을 저장 시점에 정직하게 되돌려 준다.
+    """
+    if spec.timeframe != "D":
+        return None
+    lowered = [t.casefold() for t in texts if t]
+    for kw in INTRADAY_LABEL_KEYWORDS:
+        if any(kw in t for t in lowered):
+            return (
+                f"이름/설명에 초단타류 표현({kw!r})이 있지만 이 스펙의 timeframe은 "
+                "D(일봉)입니다 — 하루 안의 여러 매매가 아니라 하루 1스텝(발굴→익일 "
+                "진입)으로 실행됩니다. 분봉 실행은 아직 미지원(ADR 0013)이므로 이 "
+                "라벨은 백테스트 결과를 초단타 성과로 오독하게 만들 수 있습니다."
+            )
+    return None
+
+
 class Pipeline:
     def __init__(self, spec: PipelineSpec):
         self.spec = spec
@@ -386,6 +577,10 @@ class Pipeline:
                 raise PipelineValidationError(f"Edge source not found: {edge.source}")
             if edge.target not in node_ids:
                 raise PipelineValidationError(f"Edge target not found: {edge.target}")
+
+        tf_violations = timeframe_violations(self.spec)
+        if tf_violations:
+            raise PipelineValidationError(format_timeframe_violations(tf_violations))
 
         for edge in self.spec.edges:
             self._adjacency[edge.source].append(edge.target)

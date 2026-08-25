@@ -17,6 +17,7 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 시각 매매 분석 
 - [ADR 0010](docs/adr/0010-in-app-ai-panel.md) — 앱 내 AI 패널 — 에이전트 권한·스냅샷·OAuth 강제·활성 스펙 가드
 - [ADR 0011](docs/adr/0011-backtest-metrics-v2-daily-mtm.md) — 백테스트 지표 v2 — 일별 MTM 자산곡선을 진실원본으로
 - [ADR 0012](docs/adr/0012-two-plane-multi-user-boundary.md) — 두 평면 경계 — 분석 평면은 사용자별, 거래 평면은 소유자 전용
+- [ADR 0013](docs/adr/0013-timeframe-contract-and-honesty-guard.md) — timeframe 계약과 정직 가드 — 능력보다 가드를 먼저
 
 ## Language
 
@@ -137,6 +138,12 @@ _Avoid_: 셋을 뭉뚱그리기, watchlist를 포지션으로 취급
 **매매법의 4역할 (발굴 / 퇴출 / 타점 / 청산)**:
 한 매매법을 이루는 네 규칙 묶음 — **발굴**(입장조건) · **퇴출**(퇴출조건) · **타점**(watchlist→보유 진입 시점) · **청산**(보유 매도 조건). 각 역할은 **노드 파이프라인으로 표현(교체 가능)**되고, watchlist/positions의 **상태 이월은 엔진(Trade 노드)**이 맡는다. 4역할을 다 갖추면 전황식, 발굴만 갖추면 기존 즉시진입(특수 케이스). ([ADR 0008](docs/adr/0008-rule-pipelines-and-watchlist-state.md))
 _Avoid_: 진입/청산 2분법(이제 4역할), 역할을 엔진에 박기
+
+### 시간축 (timeframe)
+
+**timeframe (실행 봉 단위)**:
+파이프라인이 어떤 봉 단위로 판단·실행되는가 — `PipelineSpec.timeframe`, 기본 `"D"`(일봉, 하루 1스텝: 장마감 확정 일봉 판정 → 익일 진입). 스키마는 `D/60m/30m/15m/5m`을 선언하지만(그릇은 넓게) 엔진이 실제 실행 가능한 것은 `SUPPORTED_TIMEFRAMES`(현재 `{"D"}`)가 판정한다 — 이 이중화가 "일봉 조합을 초단타로 포장해도 아무도 거부하지 않는" 조용한 오해를 막는 가드다. 노드는 `supported_timeframes`로 자기 시간축을 선언하고 카탈로그가 노출한다. 초단타류 라벨 + 일봉 스펙은 소프트 경고(자연어는 하드 차단 불가 — 정직하게 인정된 상한). ([ADR 0013](docs/adr/0013-timeframe-contract-and-honesty-guard.md), 로드맵 S2~S6 = 15분봉 관심종목 백테스트→AI 패널 E2E)
+_Avoid_: 주기(발굴 interval과 혼동), 해상도(데이터 속성으로 좁혀 읽기), 캔들 종류
 
 ### 섹터 (업종)
 

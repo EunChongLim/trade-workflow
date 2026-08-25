@@ -448,6 +448,20 @@
   color: var(--text-muted);
 }
 
+/* 실행 봉 단위 배지 (ADR 0013) — 표시 전용, 셀렉터는 지원 확대(S5) 때. */
+.timeframeBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-hover);
+  white-space: nowrap;
+}
+
 .refTimeLabel {
   font-weight: 500;
 }

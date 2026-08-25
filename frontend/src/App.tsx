@@ -94,13 +94,14 @@ import {
 import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import { scopedKey } from "./user-scope";
-import type {
-  AutotradeStatus,
-  DailyNodeCountsEntry,
-  NodeMeta,
-  NodeRunStatus,
-  PipelineResult,
-  TradeRow,
+import {
+  TIMEFRAME_LABELS,
+  type AutotradeStatus,
+  type DailyNodeCountsEntry,
+  type NodeMeta,
+  type NodeRunStatus,
+  type PipelineResult,
+  type TradeRow,
 } from "./types";
 import { validatePipelineForRun } from "./validate";
 import { WorkspaceMenu, type WorkspaceRef } from "./WorkspaceMenu";
@@ -279,6 +280,10 @@ export default function App() {
   const [initialDraft] = useState(loadDraftCanvas);
   const [nodes, setNodes] = useState<Node[]>(() => initialDraft?.nodes ?? []);
   const [edges, setEdges] = useState<Edge[]>(() => initialDraft?.edges ?? []);
+  // 실행 봉 단위 (ADR 0013). 현재 엔진 지원은 "D"(일봉)뿐 — 로드한 스펙의
+  // 값을 따라가고, 새/삭제 캔버스는 "D"로 리셋. 선택 UI는 지원 timeframe이
+  // 늘어나는 S5에서 — 지금 셀렉터를 주면 저장이 거부될 값만 고르게 된다.
+  const [timeframe, setTimeframe] = useState<string>("D");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
@@ -595,8 +600,8 @@ export default function App() {
       pushDraftMirror.cancel();
       return;
     }
-    pushDraftMirror(buildPipelineSpec(nodes, edges));
-  }, [nodes, edges, pushDraftMirror, currentWorkspace, aiModifiedBadge]);
+    pushDraftMirror(buildPipelineSpec(nodes, edges, timeframe));
+  }, [nodes, edges, timeframe, pushDraftMirror, currentWorkspace, aiModifiedBadge]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node>[]) =>
@@ -724,7 +729,7 @@ export default function App() {
       return;
     }
 
-    const spec = buildPipelineSpec(nodes, edges);
+    const spec = buildPipelineSpec(nodes, edges, timeframe);
     if (referenceTime) spec.reference_time = referenceTime;
 
     // 실주문 실행 확인 (감사 마찰 #3) — **네트워크 왕복 앞**에 둔다.
@@ -868,6 +873,7 @@ export default function App() {
   }, [
     nodes,
     edges,
+    timeframe,
     library,
     focusAndSelect,
     referenceTime,
@@ -886,8 +892,8 @@ export default function App() {
         issues: issues.map((i) => `[${i.nodeId}] ${i.reason}`),
       };
     }
-    return { spec: buildPipelineSpec(nodes, edges) };
-  }, [nodes, edges, library, owner]);
+    return { spec: buildPipelineSpec(nodes, edges, timeframe) };
+  }, [nodes, edges, timeframe, library, owner]);
 
   const onCancel = useCallback(() => {
     runHandleRef.current?.cancel();
@@ -1382,13 +1388,15 @@ export default function App() {
       }
       try {
         const ws = await getWorkspace(ref.namespace, ref.name);
-        const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
-          ws.spec,
-          library,
-        );
+        const {
+          nodes: newNodes,
+          edges: newEdges,
+          timeframe: newTimeframe,
+        } = pipelineSpecToCanvas(ws.spec, library);
         resetHistory(); // 다른 캔버스로 교체 — 이전 캔버스로 되돌아가는 undo 방지
         setNodes(newNodes);
         setEdges(newEdges);
+        setTimeframe(newTimeframe);
         setSelectedId(null);
         setRunResult(null); // stale
         setNodeStatus({});
@@ -1413,7 +1421,7 @@ export default function App() {
         return;
       }
       try {
-        const spec = buildPipelineSpec(nodes, edges);
+        const spec = buildPipelineSpec(nodes, edges, timeframe);
         await putWorkspace("user", name, { spec });
         setCurrentWorkspace({ namespace: "user", name });
         setWorkspaceRefreshKey((k) => k + 1);
@@ -1421,7 +1429,7 @@ export default function App() {
         setRunError(`워크스페이스 저장 실패: ${(e as Error).message}`);
       }
     },
-    [running, nodes, edges],
+    [running, nodes, edges, timeframe],
   );
 
   // 워크스페이스 삭제 (감사 D2 — 백엔드 DELETE는 있었는데 호출부가 없었다).
@@ -1457,6 +1465,7 @@ export default function App() {
         resetHistory();
         setNodes([]);
         setEdges([]);
+        setTimeframe("D");
         setSelectedId(null);
         setRunResult(null);
         setNodeStatus({});
@@ -1479,13 +1488,15 @@ export default function App() {
     async (ref: WorkspaceRef) => {
       try {
         const ws = await getWorkspace(ref.namespace, ref.name);
-        const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
-          ws.spec,
-          library,
-        );
+        const {
+          nodes: newNodes,
+          edges: newEdges,
+          timeframe: newTimeframe,
+        } = pipelineSpecToCanvas(ws.spec, library);
         resetHistory();
         setNodes(newNodes);
         setEdges(newEdges);
+        setTimeframe(newTimeframe);
         setRunResult(null);
         setNodeStatus({});
         setNodeRows({});
@@ -1513,6 +1524,7 @@ export default function App() {
           resetHistory();
           setNodes([]);
           setEdges([]);
+          setTimeframe("D");
           setRunResult(null);
           setCurrentWorkspace(null);
         }
@@ -1564,7 +1576,7 @@ export default function App() {
       const userEntries = await listWorkspaces("user");
       const userNames = userEntries.map((w) => w.name);
       const newName = nextAvailableName(currentWorkspace.name, userNames);
-      const spec = buildPipelineSpec(nodes, edges);
+      const spec = buildPipelineSpec(nodes, edges, timeframe);
       await putWorkspace("user", newName, { spec });
       setCurrentWorkspace({ namespace: "user", name: newName });
       setWorkspaceRefreshKey((k) => k + 1);
@@ -1572,7 +1584,7 @@ export default function App() {
     } catch (e) {
       setRunError(`복제 실패: ${(e as Error).message}`);
     }
-  }, [running, currentWorkspace, nodes, edges]);
+  }, [running, currentWorkspace, nodes, edges, timeframe]);
 
   // ── ChatPanel 콜백 ──────────────────────────────────────────────────────────
 
@@ -1581,13 +1593,15 @@ export default function App() {
     try {
       const mirror = await getDraft();
       if (mirror === null) return; // 미러 없음 — 반영할 것 없음
-      const { nodes: newNodes, edges: newEdges } = pipelineSpecToCanvas(
-        mirror.spec,
-        library,
-      );
+      const {
+        nodes: newNodes,
+        edges: newEdges,
+        timeframe: newTimeframe,
+      } = pipelineSpecToCanvas(mirror.spec, library);
       resetHistory();
       setNodes(newNodes);
       setEdges(newEdges);
+      setTimeframe(newTimeframe);
       setSelectedId(null);
       setRunResult(null);
       setNodeStatus({});
@@ -2006,6 +2020,14 @@ export default function App() {
               </button>
             </>
           )}
+          {/* 실행 봉 단위 배지 (ADR 0013) — 지금은 D(일봉)뿐이라 표시 전용.
+              선택 UI는 SUPPORTED_TIMEFRAMES가 넓어지는 S5에서. */}
+          <span
+            className={`${styles.timeframeBadge}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
+            title="이 캔버스의 실행 봉 단위 — 하루 1스텝(장마감 확정 일봉 판정, 익일 진입). 분봉 실행은 로드맵 단계입니다."
+          >
+            {TIMEFRAME_LABELS[timeframe] ?? timeframe}
+          </span>
           <label
             className={`${styles.refTime}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
           >

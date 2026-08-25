@@ -47,6 +47,9 @@ def list_nodes() -> list[dict]:
             "display_name": cls.display_name,
             "description": _own_docstring(cls),
             "params_schema": cls.Params.model_json_schema(),
+            # 지원 봉 단위 (ADR 0013) — AI 패널·캔버스가 "이 노드는 일봉
+            # 전용"을 카탈로그에서 바로 읽는다.
+            "timeframes": sorted(cls.supported_timeframes),
         }
         for cls in _REGISTRY.values()
     ]

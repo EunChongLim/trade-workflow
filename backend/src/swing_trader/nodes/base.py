@@ -129,6 +129,10 @@ class Node(ABC):
     Params: ClassVar[type[ParamsBase]] = ParamsBase
     min_inputs: ClassVar[int]
     max_inputs: ClassVar[int | None]
+    #: 이 노드가 실행될 수 있는 스펙 timeframe 집합 (ADR 0013). 기본 = 일봉
+    #: 전용 — 기존 노드 전부가 일봉 파생 지표라 선언 없이 정확하다. 분봉을
+    #: 이해하는 노드만 명시적으로 넓힌다(S4 timeframe-generic 재해석).
+    supported_timeframes: ClassVar[frozenset[str]] = frozenset({"D"})
 
     def __init__(self, params: ParamsBase):
         self.params = params
