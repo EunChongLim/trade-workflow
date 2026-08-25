@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 
 from swing_trader.data_sources.cached_intraday import CachedIntradayStore
 from swing_trader.data_sources.intraday import INTRADAY_COLUMNS
@@ -162,3 +163,31 @@ def test_cached_datasource_delegates_intraday(tmp_path):
     n = len(base.calls)
     ds.get_intraday_ohlcv(["005930"], _START, _END, "1m")
     assert len(base.calls) == n  # 캐시 히트
+
+
+def test_volume_guard_rejects_full_market_scale_request(tmp_path):
+    """전시장 규모(수백 종목 × 수 주) 분봉 요청은 fetch 전에 명시 거부.
+
+    스펙 검증(규칙 4)이 구조를 막지만, 데이터 계층도 자체 방어선을 가진다 —
+    KIS 콜 예산을 조용히 태우는 대신 축소 안내가 담긴 에러로 멈춘다.
+    """
+    base = _FakeBase([])
+    store = _store(tmp_path, base)
+    tickers = [f"{i:06d}" for i in range(900)]
+    with pytest.raises(Exception) as e:
+        store.get(
+            tickers,
+            datetime(2026, 7, 20, 9, 0),
+            datetime(2026, 8, 21, 15, 30),
+            "15m",
+        )
+    assert "관심종목" in str(e.value)
+    assert base.calls == []  # 예산을 태우기 전에 멈췄다
+
+
+def test_volume_guard_allows_watchlist_scale(tmp_path):
+    base = _FakeBase([_day_bars("2026-08-21")])
+    store = _store(tmp_path, base)
+    tickers = [f"{i:06d}" for i in range(30)] + ["005930"]
+    out = store.get(tickers, _START, _END, "1m")
+    assert len(out) == 4  # 관심종목 규모(31종목×1일)는 통과

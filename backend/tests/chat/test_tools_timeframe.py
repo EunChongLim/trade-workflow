@@ -29,11 +29,18 @@ def _spec_dict(timeframe: str | None = None) -> dict:
 
 
 def test_write_workspace_rejects_unsupported_timeframe(svc):
+    # 15m은 S5에서 개방 — 아직 안 열린 5m으로 가드 자체를 검증한다.
     with pytest.raises(ValueError) as e:
-        svc.write_workspace("ai", "scalp-1", _spec_dict(timeframe="15m"))
+        svc.write_workspace("ai", "scalp-1", _spec_dict(timeframe="5m"))
     msg = str(e.value)
-    assert "15m" in msg
+    assert "5m" in msg
     assert "create_dev_issue" in msg  # self-heal 다음 행동
+
+
+def test_write_workspace_accepts_15m_after_s5(svc):
+    # S5 개방의 관측면 — 15m 스펙(관심종목 소스만)은 이제 저장된다.
+    result = svc.write_workspace("ai", "intraday-1", _spec_dict(timeframe="15m"))
+    assert result["ok"] is True
 
 
 def test_write_workspace_warns_on_intraday_label_over_daily_spec(svc):

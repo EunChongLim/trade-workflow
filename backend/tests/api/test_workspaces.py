@@ -67,12 +67,24 @@ def test_put_rejects_unsupported_timeframe(tmp_path):
     c = TestClient(app)
     r = c.put(
         "/workspaces/user/scalp",
-        json={"spec": {"nodes": [], "edges": [], "timeframe": "15m"}},
+        json={"spec": {"nodes": [], "edges": [], "timeframe": "5m"}},
     )
     assert r.status_code == 400
     detail = r.json()["detail"]
-    assert "15m" in detail
+    assert "5m" in detail
     assert "D(일봉)" in detail
+
+
+def test_put_accepts_15m_after_s5(tmp_path):
+    # S5 개방의 관측면 — 15m 스펙 저장이 이제 성공한다.
+    app = _app(tmp_path)
+    c = TestClient(app)
+    r = c.put(
+        "/workspaces/user/intraday",
+        json={"spec": {"nodes": [], "edges": [], "timeframe": "15m"}},
+    )
+    assert r.status_code == 200
+    assert r.json()["spec"]["timeframe"] == "15m"
 
 
 def test_put_invalid_timeframe_is_schema_422(tmp_path):

@@ -50,6 +50,10 @@ export const TIMEFRAME_LABELS: Record<string, string> = {
   "5m": "5분봉",
 };
 
+/** 백엔드 SUPPORTED_TIMEFRAMES와 1:1 — 셀렉터에 노출할 실행 가능 봉 단위.
+ *  미지원 값은 서버 검증이 거부하므로 여기서부터 고를 수 없어야 정직하다. */
+export const SUPPORTED_TIMEFRAMES = ["D", "15m"] as const;
+
 export interface PipelineSpec {
   nodes: NodeSpec[];
   edges: EdgeSpec[];

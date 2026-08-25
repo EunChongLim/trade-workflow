@@ -22,6 +22,9 @@ ExitReason = Literal[
     "stop_loss",
     "take_profit",
     "end_of_data",
+    # intraday(ADR 0014 S5): overnight=False의 세션 마감 강제청산 — 실제 마지막
+    # 봉 종가 체결이라 정직. 창 끝(end_of_data)과 구분해 계측된다.
+    "end_of_session",
     "account_block",
     "ma_break",
     "volatility_exit",

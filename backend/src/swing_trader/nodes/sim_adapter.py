@@ -530,11 +530,17 @@ class _BacktestEngine:
         if not business_days:
             return _empty_trades_df()
 
-        # 봉 단위 파라미터 (S3b) — ``params``는 BacktestParams 또는 TradeParams
-        # duck-type이다. TradeParams에는 아직 이 필드들이 없다(노드 표면 불리지
-        # 않기 — timeframe의 원천은 PipelineSpec이고 S5에서 엔진으로 주입된다).
-        self._timeframe: str = getattr(params, "timeframe", "D") or "D"
+        # 봉 단위 파라미터 (S3b·S5) — ``params``는 BacktestParams 또는
+        # TradeParams duck-type이다. TradeParams에는 이 필드들이 없다(노드
+        # 표면 불리지 않기): **timeframe의 원천은 PipelineSpec**이고 Pipeline이
+        # 컨텍스트로 전파한 값을 여기서 읽는다. BacktestParams(엔진 직접
+        # 사용·테스트)의 비-D 명시는 그것을 우선한다.
+        tf_param = getattr(params, "timeframe", None)
+        self._timeframe: str = (
+            tf_param if tf_param not in (None, "D") else (context.timeframe or "D")
+        )
         self._hold_bars: int | None = getattr(params, "hold_bars", None)
+        self._overnight: bool = bool(getattr(params, "overnight", False))
 
         # 실행 가능 timeframe 가드 (ADR 0013) — 엔진 격자는 준비돼 있어도
         # SUPPORTED_TIMEFRAMES가 열리기 전엔 실행하지 않는다 (가드가 능력보다
@@ -566,6 +572,8 @@ class _BacktestEngine:
         bars = session_bars(business_days, self._timeframe)
         bar_index = {b: i for i, b in enumerate(bars)}
         bars_per_day = len(bars) // len(business_days)
+        self._bar_index = bar_index
+        self._bars_per_day = bars_per_day
 
         positions: list[_Position] = []
         pending: list[_PendingEntry] = []
@@ -635,11 +643,32 @@ class _BacktestEngine:
             # 봉 1스텝 4역할 순서 (ADR 0008 §2.2의 봉 일반화): 진입(예약 체결) →
             # 청산 → [세션 마지막 봉: 차단기·MTM·퇴출·발굴] → 타점.
 
-            # (A) 진입 처리 — 타점으로 예약된 pending 중 entry_bar == 이번 봉 진입
+            # (A) 진입 처리 — 타점으로 예약된 pending 중 entry_bar == 이번 봉 진입.
+            # intraday·overnight=False의 세션 마지막 봉 진입은 skip — 같은 봉에
+            # 강제청산될 자리라 비용만 내는 왕복이고, 같은 봉 진입·청산 금지
+            # 불변식과도 충돌한다 (ADR 0014 S5).
+            skip_entries = (
+                self._timeframe != "D" and not self._overnight and is_session_last
+            )
             remaining_pending: list[_PendingEntry] = []
             for entry in pending:
                 if entry.entry_bar != bar:
                     remaining_pending.append(entry)
+                    continue
+                if skip_entries:
+                    report_partial_trades(
+                        [
+                            {
+                                "action": "진입_skip",
+                                "ticker": entry.ticker,
+                                "name": _lookup_name(ds, entry.ticker),
+                                "date": d.isoformat(),
+                                "price": 0.0,
+                                "qty": 0,
+                                "reason": "end_of_session",
+                            }
+                        ]
+                    )
                     continue
                 pos = self._open_position(
                     entry, bar, ds, params, book, positions
@@ -688,6 +717,21 @@ class _BacktestEngine:
                 trades.extend(breaker_trades)
                 _realize(breaker_trades)
 
+            # 세션 마감 강제청산 (ADR 0014 S5) — intraday·overnight=False면
+            # 하룻밤을 넘기지 않는다. 실제 마지막 봉 종가 체결이라 정직하고,
+            # exit_reason=end_of_session으로 창 끝(end_of_data)과 구분 계측된다.
+            if (
+                is_session_last
+                and self._timeframe != "D"
+                and not self._overnight
+                and positions
+            ):
+                positions, eos_trades = self._close_end_of_session(
+                    bar, positions, ds, bday_index, params, book
+                )
+                trades.extend(eos_trades)
+                _realize(eos_trades)
+
             if is_session_last:
                 # 일별 MTM — 자본금 레이어면 현금계좌 평가, 아니면 슬롯 평가.
                 # 곡선 진실원본은 봉 단위가 아니라 **일별**(ADR 0011 불변).
@@ -700,6 +744,8 @@ class _BacktestEngine:
 
             # (C)(D) 발굴·퇴출 역할 = 세션 마지막 봉 (EOD 확정 일봉 판정 의미 —
             # 역할별 이중 시간축, 설계문서 §2-3).
+            self._discover_ref_ts = self._ref_ts(bar) if is_session_last else None
+            self._exit_ref_ts = self._discover_ref_ts
             evicted_today: set[str] = set()
             if is_session_last and sub_runner.has_role("퇴출"):
                 evicted_today = self._apply_exit_role(d, sub_runner, watchlist)
@@ -746,13 +792,32 @@ class _BacktestEngine:
         equity_basis = "capital" if book is not None else "slot"
         _attach_benchmark(equity_curve, ds, params.benchmark_ticker)
 
+        assumptions = _build_assumptions(params)
+        intraday_diag: dict[str, Any] | None = None
+        if self._timeframe != "D":
+            # intraday 계측 (ADR 0014 S5) — 제품 목표의 직접 계기판. D 런은
+            # 이 블록을 안 타 결과 스키마가 바이트 불변(골든 보존).
+            assumptions["timeframe"] = self._timeframe
+            held = [t["hold_bars"] for t in trades if "hold_bars" in t]
+            intraday_diag = {
+                "trades_per_day": (
+                    len(trades) / len(business_days) if business_days else 0.0
+                ),
+                "avg_hold_bars": (
+                    sum(held) / len(held) if held else None
+                ),
+                "session_close_exits": sum(
+                    1 for t in trades if t["exit_reason"] == "end_of_session"
+                ),
+            }
         return _build_trades_df(
             trades, params.max_positions, book, self._funnel,
             daily_counts=self._daily_counts_log,
             equity_curve=equity_curve,
             equity_basis=equity_basis,
             exposure_samples=exposure_samples,
-            assumptions=_build_assumptions(params),
+            assumptions=assumptions,
+            intraday_diag=intraday_diag,
         )
 
     # ------------------------------------------------------------------
@@ -777,7 +842,10 @@ class _BacktestEngine:
         if not watchlist:
             return set()
         before = {w["ticker"] for w in watchlist}
-        result = sub_runner.run_role_at("퇴출", d, watchlist=tuple(watchlist))
+        result = sub_runner.run_role_at(
+            "퇴출", d,
+            **self._with_ref_ts({"watchlist": tuple(watchlist)}, self._exit_ref_ts),
+        )
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
             if result.terminal_node_ids
@@ -824,7 +892,10 @@ class _BacktestEngine:
             }
             for p in eligible
         )
-        result = sub_runner.run_role_at("청산", d, positions=injected)
+        result = sub_runner.run_role_at(
+            "청산", d,
+            **self._with_ref_ts({"positions": injected}, self._ref_ts(bar)),
+        )
         rows = (
             result.node_results.get(result.terminal_node_ids[0], [])
             if result.terminal_node_ids
@@ -844,6 +915,7 @@ class _BacktestEngine:
                 _trade_dict(
                     p, d, exit_price, ex["exit_reason"], bday_index,
                     params.commission_pct, params.tax_pct,
+                    hold_bars=self._maybe_hold_bars(bar, p),
                 ),
                 p, exit_price, book,
             )
@@ -862,7 +934,9 @@ class _BacktestEngine:
         watchlist에 등록한다. 이미 있으면 register_date를 유지(갈래B 이월).
         ``exclude``: 당일 퇴출돼 같은 날 재등록 금지할 ticker(20-A).
         """
-        result = sub_runner.run_role_at("발굴", visit_t)
+        result = sub_runner.run_role_at(
+            "발굴", visit_t, **self._with_ref_ts({}, self._discover_ref_ts)
+        )
         # 라이브 깔때기 — 그 영업일 sub-pipeline 노드별 통과 행 수
         # (이력·모니터 통합 모달 "노드 카운트" 탭). 이벤트(라이브)와 결과
         # 컬럼(재열람) 양쪽에 같은 payload를 싣는다.
@@ -927,7 +1001,12 @@ class _BacktestEngine:
             return
         if sub_runner.has_role("타점"):
             # 타점 역할 sub-pipeline — 현재 watchlist 주입(WatchlistSource가 방출)
-            result = sub_runner.run_role_at("타점", d, watchlist=tuple(watchlist))
+            result = sub_runner.run_role_at(
+                "타점", d,
+                **self._with_ref_ts(
+                    {"watchlist": tuple(watchlist)}, self._ref_ts(bar)
+                ),
+            )
             candidates = (
                 result.node_results.get(result.terminal_node_ids[0], [])
                 if result.terminal_node_ids
@@ -1070,6 +1149,32 @@ class _BacktestEngine:
         return pos
 
     @staticmethod
+    def _with_ref_ts(kw: dict, ref_ts) -> dict:
+        """reference_ts가 있을 때만 kwarg로 싣는다 — D 실행은 예전 호출 형태
+        그대로라 reference_ts를 모르는 기존 sub_runner fake·구현이 안 깨진다."""
+        if ref_ts is not None:
+            kw["reference_ts"] = ref_ts
+        return kw
+
+    def _ref_ts(self, bar: BarKey):
+        """이번 봉의 기준 봉 종료 시각 — intraday일 때만 (D=None, 기존 그대로).
+
+        역할 sub-pipeline(run_role_at)과 노드 load_bars가 이 시각으로 "어디까지
+        완결 봉인가"를 판정한다 (ADR 0014 S5).
+        """
+        if self._timeframe == "D":
+            return None
+        from .bars import bar_ts
+
+        return bar_ts(bar, self._timeframe)
+
+    def _maybe_hold_bars(self, exit_bar: BarKey, pos: _Position) -> int | None:
+        """intraday 런의 보유 봉 수 (D=None — 거래 스키마 불변, 골든 보존)."""
+        if self._timeframe == "D":
+            return None
+        return self._bar_index[exit_bar] - self._bar_index[pos.entry_bar]
+
+    @staticmethod
     def _bar_ohlcv(ds, ticker: str, bar: BarKey, timeframe: str) -> pd.DataFrame:
         """이번 봉의 OHLCV 1행 — 진입 체결·청산 판정의 데이터 seam.
 
@@ -1139,6 +1244,7 @@ class _BacktestEngine:
                 bday_index,
                 params.commission_pct,
                 params.tax_pct,
+                hold_bars=self._maybe_hold_bars(bar_key, pos),
             ),
             pos,
             exit_price,
@@ -1166,6 +1272,7 @@ class _BacktestEngine:
         exit_price = _sell_fill_price(
             float(last_row["close"]), params.slippage_pct
         )
+        eod_bar = BarKey(exit_date, self._bars_per_day - 1)
         return _finalize_trade(
             _trade_dict(
                 pos,
@@ -1175,11 +1282,49 @@ class _BacktestEngine:
                 bday_index,
                 params.commission_pct,
                 params.tax_pct,
+                hold_bars=self._maybe_hold_bars(eod_bar, pos),
             ),
             pos,
             exit_price,
             book,
         )
+
+    def _close_end_of_session(
+        self,
+        bar: BarKey,
+        positions: list[_Position],
+        ds,
+        bday_index: dict[date, int],
+        params: BacktestParams,
+        book: _CapitalBook | None,
+    ) -> tuple[list[_Position], list[dict[str, Any]]]:
+        """세션 마지막 봉 종가로 잔여 보유 전량 청산 (intraday·overnight=False).
+
+        같은 봉 진입분은 없다 — (A)가 세션 마지막 봉 진입을 skip한다. 마지막
+        봉 데이터 결손(거래정지 등) 종목은 청산 불가로 잔류(다음 세션 재시도)
+        — 없는 봉에 체결가를 지어내지 않는다.
+        """
+        survivors: list[_Position] = []
+        trades: list[dict[str, Any]] = []
+        for pos in positions:
+            ohlcv = self._bar_ohlcv(ds, pos.ticker, bar, self._timeframe)
+            if len(ohlcv) == 0:
+                survivors.append(pos)
+                continue
+            fill = _sell_fill_price(
+                float(ohlcv.iloc[0]["close"]), params.slippage_pct
+            )
+            trade = _finalize_trade(
+                _trade_dict(
+                    pos, bar.day, fill, "end_of_session", bday_index,
+                    params.commission_pct, params.tax_pct,
+                    hold_bars=self._maybe_hold_bars(bar, pos),
+                ),
+                pos, fill, book,
+            )
+            trades.append(trade)
+            report_partial_trades([_trade_to_partial(trade, "청산")])
+        return survivors, trades
 
     def _apply_account_breaker(
         self,
@@ -1227,6 +1372,7 @@ class _BacktestEngine:
                     _trade_dict(
                         p, d, fill, "account_block", bday_index,
                         params.commission_pct, params.tax_pct,
+                        hold_bars=self._maybe_hold_bars(bar, p),
                     ),
                     p, fill, book,
                 )
@@ -1427,12 +1573,14 @@ def _trade_dict(
     bday_index: dict[date, int],
     commission_pct: float,
     tax_pct: float,
+    *,
+    hold_bars: int | None = None,
 ) -> dict[str, Any]:
     days_held = bday_index[exit_date] - bday_index[pos.entry_date]
     return_pct = _net_return(
         pos.entry_price, exit_price, commission_pct, tax_pct
     )
-    return {
+    out = {
         "ticker": pos.ticker,
         "name": pos.name,
         "entry_date": pos.entry_date,
@@ -1444,6 +1592,10 @@ def _trade_dict(
         "exit_reason": exit_reason,
         **pos.score_cols,
     }
+    # intraday 전용 (ADR 0014 S5) — D 런은 키 자체가 없다(스키마·골든 불변).
+    if hold_bars is not None:
+        out["hold_bars"] = hold_bars
+    return out
 
 
 def _build_assumptions(params: BacktestParams) -> dict[str, Any]:
@@ -1478,6 +1630,7 @@ def _build_trades_df(
     equity_basis: str = "slot",
     exposure_samples: list[float] | None = None,
     assumptions: dict[str, Any] | None = None,
+    intraday_diag: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     if not trades:
         return _empty_trades_df()
@@ -1523,6 +1676,8 @@ def _build_trades_df(
     diagnostics = _compute_diagnostics(trades)
     if funnel is not None:
         diagnostics["funnel"] = _summarize_funnel(funnel, entry_count=len(trades))
+    if intraday_diag is not None:
+        diagnostics["intraday"] = dict(intraday_diag)
     df["diagnostics"] = [dict(diagnostics) for _ in range(len(df))]
     if daily_counts is not None:
         df["daily_node_counts"] = [list(daily_counts) for _ in range(len(df))]

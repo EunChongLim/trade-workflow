@@ -168,15 +168,121 @@ def test_daily_equity_curve_stays_daily_for_intraday(open_15m):
     assert [p["date"] for p in curve] == [D1.isoformat(), D2.isoformat()]
 
 
-def test_engine_refuses_unsupported_timeframe_without_patch():
+def test_engine_refuses_unsupported_timeframe():
+    # 15m은 S5에서 개방 — 아직 닫힌 5m으로 엔진 자체 가드를 검증한다.
     with pytest.raises(ValueError) as e:
         run_backtest(
-            _params(),
+            _params(timeframe="5m"),
             _FakeSubRunner(),
             ExecutionContext(data_source=_FakeIntradayDS()),
         )
-    assert "15m" in str(e.value)
+    assert "5m" in str(e.value)
     assert "ADR 0013" in str(e.value)
+
+
+# ── S5 — spec/context 주입·세션 마감 청산·intraday 계측 ─────────────────────
+
+
+class _ParamsNoTimeframe:
+    """TradeParams처럼 timeframe 속성이 없는 duck-type — context 폴백 검증."""
+
+    def __init__(self, **kw):
+        base = dict(
+            start_date=D1, end_date=D2, max_positions=1,
+            interval=1, entry_rule="next_day_open", entry_limit_pct=None,
+            hold_days=None, stop_loss_pct=None, take_profit_pct=0.05,
+            initial_capital=None, compounding=True, commission_pct=0.0,
+            tax_pct=0.0, slippage_pct=0.0, sort_by_column=None,
+            account_stop_pct=None, block_readd_same_day=False,
+            benchmark_ticker=None,
+        )
+        base.update(kw)
+        for k, v in base.items():
+            setattr(self, k, v)
+
+
+def test_engine_falls_back_to_context_timeframe(open_15m):
+    # TradeParams(노드 표면)에는 timeframe이 없다 — spec.timeframe이 컨텍스트로
+    # 전파되고 엔진이 그것을 따른다 (ADR 0014 S5의 핵심 배선).
+    ctx = ExecutionContext(data_source=_FakeIntradayDS(), timeframe="15m")
+    df = run_backtest(_ParamsNoTimeframe(), _FakeSubRunner(), ctx)
+    assert len(df) == 1
+    assert df.iloc[0]["exit_reason"] == "take_profit"
+    assert df.iloc[0]["entry_date"] == D2 and df.iloc[0]["exit_date"] == D2
+
+
+class _TsRecordingRunner(_FakeSubRunner):
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def run_role_at(self, role, reference_time, **kw):
+        self.calls.append((role, reference_time, kw.get("reference_ts")))
+        return super().run_role_at(role, reference_time, **kw)
+
+
+def test_engine_injects_reference_ts_per_bar(open_15m):
+    runner = _TsRecordingRunner()
+    run_backtest(
+        _params(), runner, ExecutionContext(data_source=_FakeIntradayDS())
+    )
+    discover = [c for c in runner.calls if c[0] == "발굴"]
+    # 발굴은 세션 마지막 봉 — reference_ts = 그날 15:30
+    assert discover[0][1] == D1
+    assert discover[0][2] == datetime.combine(D1, time(15, 30))
+
+
+def test_no_overnight_by_default_closes_at_session_end(open_15m):
+    # 손익 규칙이 안 걸려도(넓은 take) 세션 마감에 강제청산 — 하룻밤 미보유.
+    df = run_backtest(
+        _params(take_profit_pct=9.99),
+        _FakeSubRunner(),
+        ExecutionContext(data_source=_FakeIntradayDS()),
+    )
+    assert len(df) == 1
+    t = df.iloc[0]
+    assert t["exit_reason"] == "end_of_session"
+    assert t["entry_date"] == D2 and t["exit_date"] == D2
+    assert t["exit_price"] == pytest.approx(100.0)  # 마지막 봉 종가
+
+
+def test_overnight_true_carries_to_window_end(open_15m):
+    df = run_backtest(
+        _params(take_profit_pct=9.99, overnight=True),
+        _FakeSubRunner(),
+        ExecutionContext(data_source=_FakeIntradayDS()),
+    )
+    assert len(df) == 1
+    assert df.iloc[0]["exit_reason"] == "end_of_data"  # 창 끝 강제청산
+
+
+def test_intraday_trades_carry_hold_bars_and_diagnostics(open_15m):
+    df = run_backtest(
+        _params(), _FakeSubRunner(), ExecutionContext(data_source=_FakeIntradayDS())
+    )
+    t = df.iloc[0]
+    assert t["hold_bars"] == 1  # 차봉 진입 → 다음 봉 take
+    m = t["metrics"]
+    assert m["assumptions"]["timeframe"] == "15m"
+    intr = t["diagnostics"]["intraday"]
+    assert intr["trades_per_day"] == pytest.approx(0.5)  # 2영업일 1거래
+    assert intr["avg_hold_bars"] == pytest.approx(1.0)
+    assert intr["session_close_exits"] == 0
+
+
+def test_daily_run_output_shape_unchanged():
+    # D 런의 거래·가정에는 intraday 필드가 없다 — 골든 비트 동일의 관측면.
+    ds = _FakeIntradayDS()
+    df = run_backtest(
+        BacktestParams(
+            start_date=D1, end_date=D2, max_positions=1, take_profit_pct=9.99
+        ),
+        _FakeSubRunner(),
+        ExecutionContext(data_source=ds),
+    )
+    t = df.iloc[0]
+    assert "hold_bars" not in df.columns
+    assert "timeframe" not in t["metrics"]["assumptions"]
+    assert "intraday" not in t["diagnostics"]
 
 
 def test_hold_bars_and_hold_days_are_mutually_exclusive():

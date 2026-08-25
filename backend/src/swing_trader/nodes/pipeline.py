@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal, get_args
 
 import pandas as pd
@@ -106,8 +106,9 @@ Timeframe = Literal["D", "60m", "30m", "15m", "5m"]
 #: 백테스트 엔진이 **실제로 실행할 수 있는** timeframe. 스키마 선언(Timeframe)과
 #: 분리한 이유가 이 가드의 존재 이유다 — 엔진 없이 스키마만 열어 두면 "일봉
 #: 조합을 초단타로 포장해도 아무도 거부하지 않는" 조용한 오해가 생긴다.
-#: S5(15m 백테스트 E2E)에서 "15m"을 추가한다.
-SUPPORTED_TIMEFRAMES: frozenset[str] = frozenset({"D"})
+#: "15m"은 S5(2026-08-25)에서 개방 — 데이터(S2)·엔진(S3)·어휘(S4)·배선(S5)이
+#: 갖춰진 뒤에야 열렸다. 5/30/60m은 리샘플 파생이라 검증 후 저비용 개방 가능.
+SUPPORTED_TIMEFRAMES: frozenset[str] = frozenset({"D", "15m"})
 
 #: 사람이 읽는 timeframe 이름 — 에러·경고 문구용.
 TIMEFRAME_LABELS: dict[str, str] = {
@@ -425,8 +426,8 @@ FULL_MARKET_SOURCE_TYPES: frozenset[str] = frozenset({"all_market"})
 def timeframe_violations(
     spec: PipelineSpec,
     *,
-    supported: frozenset[str] = SUPPORTED_TIMEFRAMES,
-    full_market_types: frozenset[str] = FULL_MARKET_SOURCE_TYPES,
+    supported: frozenset[str] | None = None,
+    full_market_types: frozenset[str] | None = None,
 ) -> list[TimeframeViolation]:
     """스펙의 timeframe 계약 위반 목록. 비어 있으면 통과.
 
@@ -438,6 +439,12 @@ def timeframe_violations(
     ``supported``를 주입받는 이유: SUPPORTED_TIMEFRAMES가 넓어지는 S5 시점의
     규칙 2·3 동작을 지금 테스트로 고정해 두기 위함 (기본값이 프로덕션 값).
     """
+    # 기본값을 호출 시점에 해석 — 모듈 상수를 교체(테스트 monkeypatch·S5
+    # 개방)하면 모든 경로(Pipeline 검증 포함)가 즉시 따라온다.
+    if supported is None:
+        supported = SUPPORTED_TIMEFRAMES
+    if full_market_types is None:
+        full_market_types = FULL_MARKET_SOURCE_TYPES
     tf = spec.timeframe
     label = TIMEFRAME_LABELS.get(tf, tf)
     if tf not in supported:
@@ -768,6 +775,10 @@ class Pipeline:
         if context is None:
             context = ExecutionContext()
         context = context.with_cancel_event(cancel_event)
+        # spec.timeframe → 실행 컨텍스트 전파 (ADR 0014 S5) — 노드·엔진이
+        # "이 실행이 어떤 봉 단위인가"를 컨텍스트에서 읽는다. 기본 D면 무변.
+        if context.timeframe != self.spec.timeframe:
+            context = replace(context, timeframe=self.spec.timeframe)
         results: dict[str, pd.DataFrame] = {}
 
         emit_lock = threading.Lock()
@@ -950,7 +961,11 @@ class Pipeline:
                 for e in self.spec.edges
                 if e.source in ancestors and e.target in ancestors
             ]
-            sub_specs[role] = PipelineSpec(nodes=sub_nodes, edges=sub_edges)
+            # 부모 timeframe 상속 — 안 하면 intraday 전용 노드가 담긴 sub-spec이
+            # 기본값 "D"로 만들어져 서브 검증(규칙 2)에서 깨진다 (ADR 0014 S5).
+            sub_specs[role] = PipelineSpec(
+                nodes=sub_nodes, edges=sub_edges, timeframe=self.spec.timeframe
+            )
         return sub_specs
 
 
@@ -984,19 +999,24 @@ class SubPipelineRunner:
         *,
         watchlist: tuple[dict, ...] | None = None,
         positions: tuple[dict, ...] | None = None,
+        reference_ts: datetime | None = None,
     ) -> PipelineResult:
         """역할 sub-pipeline을 시점 ``reference_time``으로 실행. 엔진이 현재
         watchlist/positions를 넘기면 ExecutionContext로 주입돼 Watchlist/
-        PositionsSourceNode가 방출한다 (ADR 0008 슬라이스 2)."""
+        PositionsSourceNode가 방출한다 (ADR 0008 슬라이스 2).
+
+        ``reference_ts``: intraday 실행의 기준 **봉 종료 시각** (ADR 0014 S5) —
+        엔진이 봉 스텝마다 넘긴다. None(기본) = 일봉 실행 그대로."""
         sub_spec = self._role_sub_specs.get(role)
         if sub_spec is None or not sub_spec.nodes:
             return PipelineResult(node_results={}, terminal_node_ids=[])
         # base_context를 replace — data_source/trade_client/ledger/disclosure_source/
         # issue_judge 등 모든 주입 채널을 자동 보존(화이트리스트 누락 방지, ADR 0009).
-        # 역할별로 reference_time·watchlist·positions만 덮어쓴다.
+        # 역할별로 reference_time(+ts)·watchlist·positions만 덮어쓴다.
         ctx = replace(
             self._base_context,
             reference_time=reference_time,
+            reference_ts=reference_ts,
             watchlist=tuple(watchlist) if watchlist is not None else None,
             positions=tuple(positions) if positions is not None else None,
         )

@@ -103,24 +103,24 @@ def test_invalid_timeframe_string_rejected_by_schema():
 # ── 계약 2: 미지원 timeframe 거부 + 안내 문구 ───────────────────────────────
 
 
-def test_daily_is_the_only_supported_timeframe_today():
-    # S5(15m 백테스트 E2E)에서 이 테스트를 갱신하며 "15m"을 추가한다 —
-    # 그 전에 이 집합이 넓어지면 엔진 없이 문이 열린 것이다.
-    assert SUPPORTED_TIMEFRAMES == frozenset({"D"})
+def test_supported_timeframes_are_daily_and_15m():
+    # S5(2026-08-25)에서 "15m" 개방 — 데이터·엔진·어휘·배선이 갖춰진 뒤에야
+    # 열렸다. 다음 확대(5/30/60m)도 같은 규율: 검증 없이 이 집합만 넓히지 말 것.
+    assert SUPPORTED_TIMEFRAMES == frozenset({"D", "15m"})
 
 
 def test_unsupported_timeframe_rejected_with_next_action(registered):
     with pytest.raises(PipelineValidationError) as e:
-        Pipeline(_spec(timeframe="15m"))
+        Pipeline(_spec(timeframe="5m"))
     msg = str(e.value)
-    assert "15m" in msg
+    assert "5m" in msg
     assert "지원" in msg  # 무엇이 문제인지
     assert "D(일봉)" in msg  # 현재 지원 범위
     assert "create_dev_issue" in msg  # 다음 행동 (AI self-heal 입력)
 
 
 def test_unsupported_timeframe_violation_kind(registered):
-    v = timeframe_violations(_spec(timeframe="15m"))
+    v = timeframe_violations(_spec(timeframe="5m"))
     assert len(v) == 1
     assert v[0].kind == "unsupported_timeframe"
 

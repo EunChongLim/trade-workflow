@@ -5,6 +5,8 @@ import { scopedKey } from "./user-scope";
 export interface DraftCanvas {
   nodes: Node[];
   edges: Edge[];
+  /** 실행 봉 단위 (ADR 0013/0014). 옛 저장분 부재 = "D". */
+  timeframe?: string;
 }
 
 /** 사용자별로 갈린다 (이슈 14 E항) — 미저장 작업 데이터라 계정이 바뀌면 남으면 안 된다. */
@@ -54,6 +56,9 @@ export function persistDraftCanvas(graph: DraftCanvas | null): void {
     nodes: graph.nodes.map(sanitizeNode),
     edges: graph.edges.map(sanitizeEdge),
   };
+  if (graph.timeframe && graph.timeframe !== "D") {
+    semantic.timeframe = graph.timeframe; // 기본값 생략 규약 (스펙 직렬화와 동일)
+  }
   localStorage.setItem(storageKey(), JSON.stringify(semantic));
 }
 

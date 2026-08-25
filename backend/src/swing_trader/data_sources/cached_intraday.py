@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -30,6 +31,26 @@ from .settle import last_settled_intraday_ts, now_kst
 _DIR_NAME = "ohlcv_intraday_v1"
 _META_NAME = "meta.json"
 _MINUTE = timedelta(minutes=1)
+
+# ── 볼륨 가드 (ADR 0014 S5) ─────────────────────────────────────────────────
+# KIS 일별분봉은 1콜 120분치 — 미커버 gap의 예상 콜 수가 이 상한을 넘는 요청은
+# fetch 전에 명시 거부한다. 스펙 검증(규칙 4 full_market_intraday)이 구조를
+# 막는 1차 방어선이고, 이것은 데이터 계층의 2차 방어선 — 어떤 경로로 오든
+# KIS 콜 예산을 조용히 태우지 않는다. 관심종목 규모(30종목 × 1개월 15m ≈
+# 200콜)는 넉넉히 통과한다.
+MAX_ESTIMATED_FETCH_CALLS = 2_500
+_SESSION_MINUTES = 381  # 1m 봉/세션 (09:01~15:20 + 동시호가)
+_BARS_PER_CALL = 120
+
+
+def _estimate_calls(gaps_by_ticker: list[tuple[datetime, datetime]]) -> int:
+    """미커버 gap들의 예상 KIS 콜 수 — 달력일→세션 근사(주 5일)."""
+    total = 0
+    for gs, ge in gaps_by_ticker:
+        days = (ge.date() - gs.date()).days + 1
+        sessions = max(1, math.ceil(days * 5 / 7))
+        total += math.ceil(sessions * _SESSION_MINUTES / _BARS_PER_CALL)
+    return total
 
 
 def _merge(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
@@ -172,6 +193,23 @@ class CachedIntradayStore:
         if not tickers:
             return pd.DataFrame(columns=INTRADAY_COLUMNS)
         boundary = last_settled_intraday_ts(self._now_fn())
+        # 볼륨 가드 — fetch 시작 전에 전체 요청의 미커버 gap 콜 수를 추정.
+        settled_end = min(end, boundary)
+        if start <= settled_end:
+            all_gaps: list[tuple[datetime, datetime]] = []
+            with self._io_lock:
+                for ticker in tickers:
+                    covered = self._load_covered(ticker)
+                    all_gaps.extend(_subtract((start, settled_end), covered))
+            estimated = _estimate_calls(all_gaps)
+            if estimated > MAX_ESTIMATED_FETCH_CALLS:
+                raise RuntimeError(
+                    f"분봉 요청이 너무 큽니다 — 미커버 구간 예상 KIS 콜 "
+                    f"{estimated:,}건 > 상한 {MAX_ESTIMATED_FETCH_CALLS:,}건. "
+                    f"분봉은 **관심종목 한정**입니다(ADR 0014): 종목 수"
+                    f"({len(tickers)}개)나 기간을 줄이세요. 전시장 스캔은 "
+                    "일봉으로 하고, 분봉 판정은 발굴된 소수 종목에만 거세요."
+                )
         frames: list[pd.DataFrame] = []
         for ticker in tickers:
             frames.append(self._get_one(ticker, start, end, boundary))

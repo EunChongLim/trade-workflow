@@ -137,6 +137,33 @@ ADR 0009) 6layer 골든이 DART 가용성에 묶였고 실제로 opendart 타임
   기존 생성처 전부 무변). `liquidation_signal`은 의도적으로 D 전용 유지 —
   intraday 청산은 엔진 stop/take가 담당(봉 단위 청산 노드는 백로그).
 
+## 개정 — S5: 15m 개방 (2026-08-25)
+
+`SUPPORTED_TIMEFRAMES = {"D", "15m"}` — 데이터(S2)·엔진(S3)·어휘(S4)·배선(S5)이
+갖춰진 뒤에야 문을 열었다(ADR 0013 "가드가 능력보다 먼저"의 완주).
+
+- **배선**: Pipeline.run이 spec.timeframe을 ExecutionContext로 전파, 역할
+  sub-spec이 부모 timeframe 상속(안 하면 intraday 전용 노드가 서브 검증에서
+  깨짐), 엔진이 봉 스텝마다 `reference_ts`(봉 종료 시각)를 역할 실행에 주입
+  — D 실행은 kwarg 자체를 생략해 기존 duck-type 하위호환.
+- **overnight=False 기본**: 세션 마지막 봉 종가 강제청산(`end_of_session`,
+  실제 봉 종가라 정직) + 세션 마지막 봉 신규 진입 skip(같은 봉 왕복 방지).
+  overnight=True면 이월(창 끝은 기존 end_of_data).
+- **계측**: intraday 런의 거래에 `hold_bars`, assumptions에 `timeframe`,
+  diagnostics에 `intraday{trades_per_day, avg_hold_bars, session_close_exits}`
+  — D 런은 키 자체가 없어 스키마·골든 비트 불변. 자산곡선은 여전히 일별
+  (ADR 0011 불변)이라 metrics 통계·프론트 차트 무변경.
+- **볼륨 가드(2차 방어선)**: CachedIntradayStore가 미커버 gap의 예상 KIS 콜을
+  추정해 상한(2,500콜) 초과 요청을 fetch 전에 명시 거부 — 규칙 4(구조)와
+  별개로 어떤 경로로 와도 콜 예산을 조용히 태우지 않는다.
+- **프론트**: 헤더 봉 단위 셀렉터(D·15m — 지원값만 노출), 드래프트 영속에
+  timeframe 포함. **AI 프롬프트**: 15m 작성 규칙(타점 execution 노드·관심종목
+  한정·hold_bars·세션 마감 청산)과 1년 한도 = 통계 신뢰 저하 고지 규범.
+- **라이브 수용** (`scripts/verify_15m_backtest.py`): 관심종목 3종목 × 1개월
+  실데이터 15m 백테스트 완주 — 47거래 전부 당일 왕복, trades_per_day 2.35,
+  손절 24/익절 20/세션마감 3, capital −6.15%가 그대로 계측됨(1% 손익절
+  단타가 비용·변동성에 지는 구조의 정직한 관측 — 시스템의 존재 이유).
+
 ## 한계·후속
 
 - 시간대 규약: 분봉 경로 datetime은 전부 naive KST — tz-aware 입력은 경계

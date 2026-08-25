@@ -108,11 +108,16 @@ class DummyFailing(FilterNode):
 
 class DummyMeta(MetaNode):
     """시점 재실행기 스텁 — sub-pipeline을 1회 재실행하고 그 terminal 결과에
-    ``via_meta`` 마커를 붙여 반환. (메타가 상류를 재실행함을 공개 결과로 증명)"""
+    ``via_meta`` 마커를 붙여 반환. (메타가 상류를 재실행함을 공개 결과로 증명)
+
+    실제 trade 메타노드처럼 전 timeframe 지원(엔진이 실행 봉 소비) — intraday
+    스펙 테스트(ADR 0014 S5)가 메타 때문에 규칙 2에 걸리지 않게."""
 
     type_name = "dummy_meta"
     display_name = "Dummy Meta"
     Params = ParamsBase
+    supported_timeframes = frozenset({"D", "5m", "15m", "30m", "60m"})
+    data_timeframe = "execution"
 
     def run_meta(self, sub_runner, context: ExecutionContext) -> pd.DataFrame:
         r = sub_runner.run_at(context.now())

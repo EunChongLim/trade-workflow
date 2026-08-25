@@ -95,6 +95,7 @@ import { getDraft, makeDebouncedDraftPush } from "./draft-mirror";
 import { loadSlot, persistSlot } from "./trade-monitor-state";
 import { scopedKey } from "./user-scope";
 import {
+  SUPPORTED_TIMEFRAMES,
   TIMEFRAME_LABELS,
   type AutotradeStatus,
   type DailyNodeCountsEntry,
@@ -280,10 +281,12 @@ export default function App() {
   const [initialDraft] = useState(loadDraftCanvas);
   const [nodes, setNodes] = useState<Node[]>(() => initialDraft?.nodes ?? []);
   const [edges, setEdges] = useState<Edge[]>(() => initialDraft?.edges ?? []);
-  // 실행 봉 단위 (ADR 0013). 현재 엔진 지원은 "D"(일봉)뿐 — 로드한 스펙의
-  // 값을 따라가고, 새/삭제 캔버스는 "D"로 리셋. 선택 UI는 지원 timeframe이
-  // 늘어나는 S5에서 — 지금 셀렉터를 주면 저장이 거부될 값만 고르게 된다.
-  const [timeframe, setTimeframe] = useState<string>("D");
+  // 실행 봉 단위 (ADR 0013/0014). 엔진 지원(D·15m)만 셀렉터에 노출 —
+  // 미지원 값은 저장이 거부되므로 고를 수 없어야 정직하다. 로드한 스펙의
+  // 값을 따라가고, 새/삭제 캔버스는 "D"로 리셋. 드래프트 복원 포함.
+  const [timeframe, setTimeframe] = useState<string>(
+    () => initialDraft?.timeframe ?? "D",
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
@@ -580,8 +583,8 @@ export default function App() {
   const persistDraft = useMemo(() => makeDebouncedDraftPersist(400), []);
   useEffect(() => {
     if (currentWorkspace?.namespace === "claude") return;
-    persistDraft({ nodes, edges });
-  }, [nodes, edges, persistDraft, currentWorkspace]);
+    persistDraft({ nodes, edges, timeframe });
+  }, [nodes, edges, timeframe, persistDraft, currentWorkspace]);
 
   // 내용 옆에 라벨도 함께 영속 (감사 F-7) — 디바운스 없음(선택은 드물고 싸다).
   useEffect(() => {
@@ -2020,14 +2023,31 @@ export default function App() {
               </button>
             </>
           )}
-          {/* 실행 봉 단위 배지 (ADR 0013) — 지금은 D(일봉)뿐이라 표시 전용.
-              선택 UI는 SUPPORTED_TIMEFRAMES가 넓어지는 S5에서. */}
-          <span
-            className={`${styles.timeframeBadge}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
-            title="이 캔버스의 실행 봉 단위 — 하루 1스텝(장마감 확정 일봉 판정, 익일 진입). 분봉 실행은 로드맵 단계입니다."
+          {/* 실행 봉 단위 셀렉터 (ADR 0013/0014 S5) — 엔진이 실제 실행 가능한
+              값만 노출. 미지원 스펙을 만들 수 없어야 정직하다. */}
+          <label
+            className={`${styles.refTime}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
+            title={
+              timeframe === "D"
+                ? "실행 봉 단위 — 일봉: 하루 1스텝(장마감 확정 판정, 익일 진입)"
+                : "실행 봉 단위 — 15분봉: 관심종목 한정, 타점에 분봉 노드 필요, 기본은 세션 마감 강제청산(하룻밤 미보유)"
+            }
           >
-            {TIMEFRAME_LABELS[timeframe] ?? timeframe}
-          </span>
+            <span className={styles.refTimeLabel}>봉</span>
+            <select
+              value={timeframe}
+              onChange={(e) => setTimeframe(e.target.value)}
+              className={styles.refTimeInput}
+              disabled={isReadOnly}
+              aria-label="실행 봉 단위"
+            >
+              {SUPPORTED_TIMEFRAMES.map((tf) => (
+                <option key={tf} value={tf}>
+                  {TIMEFRAME_LABELS[tf] ?? tf}
+                </option>
+              ))}
+            </select>
+          </label>
           <label
             className={`${styles.refTime}${canvasTab ? "" : ` ${styles.hiddenArea}`}`}
           >
