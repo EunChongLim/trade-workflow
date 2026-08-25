@@ -19,7 +19,14 @@ from collections.abc import Callable
 
 from ..base import DataSource
 from ..errors import DataSourceError
-from ..settle import last_settled_date, now_kst
+from ..intraday import (
+    INTRADAY_COLUMNS,
+    INTRADAY_TIMEFRAMES,
+    IntradayHistoryLimitError,
+    label_to_ts,
+    resample_intraday,
+)
+from ..settle import KST, last_settled_date, now_kst
 from ._master import MasterRow, build_master_index
 from ...nodes.errors import PipelineCancelledError
 from ...nodes.progress import raise_if_cancelled, report_progress
@@ -42,6 +49,14 @@ _INDEX_OHLCV_TR = "FHKUP03500100"
 _INDEX_OHLCV_PAGE_MAX = 50
 _INDEX_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
+# 일별분봉 — Sheet 38 (FHKST03010230). 실전 키 전용, 서버 보관 약 1년,
+# 1콜 최대 120건, (FID_INPUT_DATE_1, FID_INPUT_HOUR_1) 이하 최신순 역방향.
+# 라벨 실측·ts 매핑 근거는 data_sources/intraday.py 모듈 docstring.
+_INTRADAY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
+_INTRADAY_TR = "FHKST03010230"
+_INTRADAY_PAGE_MAX = 120
+_INTRADAY_HISTORY_DAYS = 365
+
 # 영업일 유도용 기준종목 (ADR 0004): 광범위 프록시.
 # KODEX 200 ETF는 상장(2002-10-14) 이후만 커버 → 그 이전 범위는 장수명
 # 종목(삼성전자, 1975 상장)으로 폴백.
@@ -63,6 +78,31 @@ def _f(v: Any) -> float:
         return float(str(v).replace(",", "").strip() or 0.0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _normalize_intraday(
+    rows: dict[tuple[str, str], tuple[float, float, float, float, int]],
+    ticker: str,
+) -> pd.DataFrame:
+    """(날짜, 라벨) 누적 → ts(bar_close) long form. ts 오름차순."""
+    records = [
+        {
+            "ticker": ticker,
+            "ts": label_to_ts(
+                date(int(d[:4]), int(d[4:6]), int(d[6:8])), label
+            ),
+            "open": o,
+            "high": h,
+            "low": lo,
+            "close": c,
+            "volume": v,
+        }
+        for (d, label), (o, h, lo, c, v) in rows.items()
+    ]
+    df = pd.DataFrame(records, columns=INTRADAY_COLUMNS)
+    if len(df) > 0:
+        df = df.sort_values("ts").reset_index(drop=True)
+    return df
 
 
 class KisDataSource(DataSource):
@@ -226,6 +266,116 @@ class KisDataSource(DataSource):
                 date(int(earliest[:4]), int(earliest[4:6]), int(earliest[6:8]))
                 - timedelta(days=1)
             )
+        return acc
+
+    # ---- 분봉 OHLCV (ADR 0014) ----
+
+    def get_intraday_ohlcv(
+        self,
+        tickers: list[str],
+        start: datetime,
+        end: datetime,
+        timeframe: str = "1m",
+    ) -> pd.DataFrame:
+        if timeframe not in INTRADAY_TIMEFRAMES:
+            raise ValueError(
+                f"지원하지 않는 분봉 단위 {timeframe!r} — "
+                f"{sorted(INTRADAY_TIMEFRAMES)} 중 하나여야 한다"
+            )
+        if not tickers:
+            return pd.DataFrame(columns=INTRADAY_COLUMNS)
+        query = (
+            f"get_intraday_ohlcv(tickers=[{len(tickers)} items], "
+            f"start={start}, end={end}, timeframe={timeframe})"
+        )
+        now = self._now_fn().astimezone(KST)
+        history_floor = now.date() - timedelta(days=_INTRADAY_HISTORY_DAYS)
+        if start.date() < history_floor:
+            raise IntradayHistoryLimitError(
+                source="kis",
+                query=query,
+                cause=RuntimeError(
+                    f"KIS 일별분봉은 약 1년({history_floor} 이후)만 보관합니다 — "
+                    f"start={start.date()}는 조회 불가. 구간을 좁히거나 일봉으로 "
+                    "검증하세요 (조용한 절단 대신 명시 거부, ADR 0014)."
+                ),
+            )
+        total = len(tickers)
+        frames: list[pd.DataFrame] = []
+        for i, ticker in enumerate(tickers, 1):
+            raise_if_cancelled()
+            try:
+                rows = self._fetch_intraday_paged(ticker, start, end)
+            except PipelineCancelledError:
+                raise
+            except DataSourceError:
+                raise_if_cancelled()
+                raise
+            except Exception as e:
+                raise_if_cancelled()
+                raise DataSourceError(source="kis", query=query, cause=e) from e
+            frames.append(_normalize_intraday(rows, ticker))
+            report_progress(i, total, label="KIS 실호출(분봉)")
+        df = pd.concat(frames, ignore_index=True)
+        if len(df) > 0:
+            df = df[(df["ts"] >= start) & (df["ts"] <= end)].reset_index(drop=True)
+        return resample_intraday(df, timeframe)
+
+    def _fetch_intraday_paged(
+        self, ticker: str, start: datetime, end: datetime
+    ) -> dict[tuple[str, str], tuple[float, float, float, float, int]]:
+        """(날짜, 라벨) → (o,h,l,c,v). end에서 과거로 120건/콜 역방향 페이지.
+
+        커서 = 마지막 페이지 최이른 라벨(봉 시작 분)의 1분 전. 라벨은 봉 시작
+        기준이므로 종료 판정도 봉 시작(= start − 1분)과 비교한다.
+        """
+        acc: dict[tuple[str, str], tuple[float, float, float, float, int]] = {}
+        cursor = end
+        floor = start - timedelta(minutes=1)  # ts=start인 봉의 시작 분
+        while cursor >= floor:
+            raise_if_cancelled()
+            body = self._c.get(
+                _INTRADAY_PATH,
+                _INTRADAY_TR,
+                {
+                    "FID_COND_MRKT_DIV_CODE": "J",
+                    "FID_INPUT_ISCD": ticker,
+                    "FID_INPUT_DATE_1": cursor.strftime("%Y%m%d"),
+                    "FID_INPUT_HOUR_1": cursor.strftime("%H%M%S"),
+                    "FID_PW_DATA_INCU_YN": "Y",
+                    "FID_FAKE_TICK_INCU_YN": "N",
+                },
+            )
+            out2 = [
+                r
+                for r in (body.get("output2") or [])
+                if r.get("stck_bsop_date") and r.get("stck_cntg_hour")
+            ]
+            if not out2:
+                break
+            for r in out2:
+                key = (r["stck_bsop_date"], r["stck_cntg_hour"])
+                acc[key] = (
+                    _f(r.get("stck_oprc")),
+                    _f(r.get("stck_hgpr")),
+                    _f(r.get("stck_lwpr")),
+                    _f(r.get("stck_prpr")),
+                    int(_f(r.get("cntg_vol"))),
+                )
+            earliest_date, earliest_label = min(
+                (r["stck_bsop_date"], r["stck_cntg_hour"]) for r in out2
+            )
+            earliest_start = datetime(
+                int(earliest_date[:4]),
+                int(earliest_date[4:6]),
+                int(earliest_date[6:8]),
+                int(earliest_label[:2]),
+                int(earliest_label[2:4]),
+                int(earliest_label[4:6]),
+            )
+            if len(out2) < _INTRADAY_PAGE_MAX or earliest_start <= floor:
+                break
+            cursor = earliest_start - timedelta(minutes=1)
         return acc
 
     # ---- 지수 OHLCV ----

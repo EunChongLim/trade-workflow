@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -21,6 +21,30 @@ class DataSource(ABC):
 
         컬럼: ``ticker``, ``date``, ``open``, ``high``, ``low``, ``close``, ``volume``.
         """
+
+    def get_intraday_ohlcv(
+        self,
+        tickers: list[str],
+        start: datetime,
+        end: datetime,
+        timeframe: str = "1m",
+    ) -> pd.DataFrame:
+        """N개 종목의 분봉 OHLCV를 long form으로 반환 (ADR 0014).
+
+        컬럼: ``ticker``, ``ts``, ``open``, ``high``, ``low``, ``close``,
+        ``volume``. **``ts`` = 봉 종료 시각(naive KST)** — "봉이 보인다 ⇔
+        ts ≤ cutoff"가 look-ahead의 유일한 술어다. ``timeframe`` ∈
+        {1m, 5m, 15m, 30m, 60m} — 원본은 1분봉이고 나머지는 리샘플 파생
+        (``data_sources/intraday.py``).
+
+        [start, end]는 ts 기준 폐구간. KIS 서버 보관(약 1년)을 넘는 과거
+        요청은 ``IntradayHistoryLimitError``로 **명시 거부** — 조용한 절단은
+        백테스트가 데이터 부재와 서버 한도를 구분 못 하게 한다.
+
+        기본 구현은 ``NotImplementedError`` — ``get_listing_dates``와 동일
+        trade-off(분봉을 쓰지 않는 테스트 mock의 일괄 파손 회피).
+        """
+        raise NotImplementedError
 
     @abstractmethod
     def get_investor_net_buy(

@@ -1,0 +1,73 @@
+# intraday 데이터 계층 — 1m 원본·bar_close 정체성·2중 가시성 clip
+
+분봉 지원 로드맵(ADR 0013, [설계 결정문](../superpowers/specs/2026-08-25-timeframe-generality-design.md))의
+S2: 데이터 계층을 수직 관통한다 — KIS 일별분봉 어댑터 → 별도 캐시 → look-ahead
+하네스. 엔진 봉 단위 일반화(S3~)는 이 ADR의 후속 개정으로 이어진다.
+
+## 결정
+
+### 1. 봉의 정체성 = bar_close
+
+`ts` = 봉 **종료** 시각(naive KST). "봉이 보인다 ⇔ ts ≤ cutoff"가 look-ahead의
+유일한 술어다 — 봉 시작/종료가 모호하면 한 봉짜리 미래참조가 잔존한다.
+
+**KIS 라벨 실측** (2026-08-25, FHKST03010230, 005930): 하루 첫 라벨 = `090000`
+→ 라벨은 봉 **시작** 분. `151900` 다음 라벨이 곧바로 `153000` — 15:20~15:29
+봉은 존재하지 않고 `153000` 하나가 **종가 동시호가** 체결 전체를 담는다(직전
+봉의 ~30배 거래량). 매핑: 일반 라벨 → ts=라벨+1분, `153000` → ts=15:30.
+이 정의 덕에 15m 리샘플에서 동시호가가 마지막 버킷 (15:15, 15:30]에 **자연
+병합**된다 — 별도 병합 규칙이 아니라 ts 정의의 귀결 (`data_sources/intraday.py`).
+
+### 2. DataSource 확장 — `get_intraday_ohlcv` (NotImplementedError 기본)
+
+`get_intraday_ohlcv(tickers, start: datetime, end: datetime, timeframe="1m")`,
+컬럼 `[ticker, ts, open, high, low, close, volume]`. abstractmethod가 아닌
+기본 구현 — `get_listing_dates` 3회 선례(분봉 안 쓰는 mock 일괄 파손 회피).
+KIS 어댑터는 FHKST03010230(1콜 120건)을 역방향 페이지네이션. 서버 보관(약
+1년)을 넘는 과거 요청은 `IntradayHistoryLimitError`로 **명시 거부** — 조용한
+절단은 백테스트가 데이터 부재와 서버 한도를 구분 못 하게 한다.
+
+### 3. 캐시 — 1m 원본만, 별도 계층
+
+`.cache/ohlcv_intraday_v1/<ticker>/<yyyymm>.parquet` + ticker별 커버리지 메타
+(`cached_intraday.py`). 기존 일봉 캐시와 분리한 이유: dedup 키 `(ticker, date)`
+에 분봉을 넣으면 하루치가 한 행으로 뭉개진다 — "스키마가 다르면 디렉토리가
+다르다"(ADR 0004 캐시 무효화 교훈).
+
+- **1m 원본만 저장**, 15m 등은 읽기 때 리샘플 — 리샘플 규칙 오류가 원본을
+  오염 못 하고, 봉 단위 전환에 재fetch 없음.
+- **확정 경계 = 그날 16:00 KST 이후 그날 15:30까지**
+  (`settle.last_settled_intraday_ts`) — 종가 동시호가 봉(15:30)이 태어난 뒤에만
+  그날을 굳힌다. 미확정 구간은 반환은 하되 디스크에 남기지 않는다(일봉 18:00
+  경계와 같은 비대칭 논리 — 늦은 경계=재fetch 1회 vs 이른 경계=영구 오염).
+- **커버리지 = 요청 창** — 확정 창은 봉이 없어도(휴장·결측) 커버로 기록해
+  재fetch를 막는다(확정 데이터는 다시 변하지 않으므로 안전).
+
+### 4. 결측 봉 = skip (무합성)
+
+VI·단축 세션으로 빈 버킷이면 행이 없다 — forward-fill로 가격을 지어내지
+않는다. 갭은 갭으로 남는 것이 정직하다.
+
+### 5. CutoffDataSource 2중 clip
+
+`cutoff_ts`(장중 시점)를 받으면: ① 분봉 `ts ≤ cutoff_ts`만 노출(부분봉·진행중
+봉 절대 비노출), ② **일봉을 포함한 전 date 메서드는 cutoff_ts가 15:30 전이면
+당일 봉 비가시** — 15m 백테스트의 10:30 시점에 시황 게이트류 일봉 노드가 당일
+종가를 읽는 미래참조를 차단한다. `cutoff_ts` 없는 기존 일봉 하네스는 동작 불변
+(회귀 테스트 고정).
+
+## 라이브 수용 (2026-08-25, `scripts/verify_intraday_live.py`)
+
+운영 조합 seam(KisDataSource.from_env → CachedDataSource → CutoffDataSource)
+에서 3/3 PASS: ① 3종목 × 1개월 15m 1,554행 수집(190콜/17초, 일별 25~26봉,
+동시호가 15:30 병합 확인) ② 재호출 KIS 콜 0(캐시 히트) ③ 장중 10:30 컷오프에서
+분봉 max ts=10:30·일봉 max=전 영업일.
+
+## 한계·후속
+
+- 시간대 규약: 분봉 경로 datetime은 전부 naive KST — tz-aware 입력은 경계
+  (settle)에서 변환. 혼용 방지는 컨벤션+테스트(타입 강제 없음).
+- 업종 분봉(FHKUP03500200)·당일분봉(FHKST03010200, 장중 실거래용)은 범위 밖.
+- 엔진(BarKey·차봉 진입·세션 강제청산)·노드 어휘·metrics v4는 S3~S5 — 이
+  ADR의 개정으로 성문화 예정. `SUPPORTED_TIMEFRAMES`는 여전히 `{"D"}` —
+  데이터가 생겼다고 문이 열리지 않는다(가드가 능력보다 먼저, ADR 0013).

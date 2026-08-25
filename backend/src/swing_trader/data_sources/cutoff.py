@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 import pandas as pd
 
 from .base import DataSource
+from .intraday import INTRADAY_COLUMNS, SESSION_CLOSE
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _INVESTOR_COLUMNS = ["ticker", "date", "foreign_net_buy", "institution_net_buy"]
@@ -21,11 +22,59 @@ _INDEX_OHLCV_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 
 
 class CutoffDataSource(DataSource):
-    """``base`` DataSource를 감싸고 ``cutoff_date`` 초과 데이터를 차단."""
+    """``base`` DataSource를 감싸고 ``cutoff_date`` 초과 데이터를 차단.
 
-    def __init__(self, base: DataSource, cutoff_date: date):
+    ## 분봉 2중 clip (ADR 0014 §2-2)
+
+    ``cutoff_ts``(naive KST)를 주면 시점이 **장중**이 된다:
+
+    1. 분봉 — ``ts ≤ cutoff_ts``만 노출 (부분봉·진행중 봉 절대 비노출).
+    2. **일봉을 포함한 전 date 메서드** — cutoff_ts가 장마감(15:30) 전이면
+       당일 일봉은 아직 존재하지 않는 데이터이므로 전일까지만 노출한다.
+       15m 백테스트의 10:30 시점에 시황 게이트류 일봉 노드가 당일 종가를
+       읽는 미래참조가 이 규칙 없이는 하네스로 잡히지 않는다.
+
+    ``cutoff_ts`` 없는 기존(일봉 하네스) 경로는 동작 불변 — 컷오프가 항상
+    일 단위(장마감 후 의미)라 당일 일봉 가시가 정확하다.
+    """
+
+    def __init__(
+        self,
+        base: DataSource,
+        cutoff_date: date,
+        *,
+        cutoff_ts: datetime | None = None,
+    ):
+        if cutoff_ts is not None and cutoff_ts.date() != cutoff_date:
+            raise ValueError(
+                f"cutoff_ts({cutoff_ts})의 날짜와 cutoff_date({cutoff_date})가 "
+                "다릅니다 — 같은 시점을 가리켜야 한다"
+            )
         self._base = base
-        self._cutoff_date = cutoff_date
+        self._cutoff_ts = cutoff_ts
+        # 일봉 시야의 실효 경계: 장중이면 당일 봉이 아직 없다.
+        if cutoff_ts is not None and cutoff_ts.time() < SESSION_CLOSE:
+            self._cutoff_date = cutoff_date - timedelta(days=1)
+        else:
+            self._cutoff_date = cutoff_date
+        # 분봉 시야의 경계: 명시 시각, 없으면 그날 전체 (일봉 하네스 하위호환).
+        self._intraday_boundary = (
+            cutoff_ts
+            if cutoff_ts is not None
+            else datetime.combine(cutoff_date, time(23, 59, 59))
+        )
+
+    def get_intraday_ohlcv(
+        self,
+        tickers: list[str],
+        start: datetime,
+        end: datetime,
+        timeframe: str = "1m",
+    ) -> pd.DataFrame:
+        clipped_end = min(end, self._intraday_boundary)
+        if start > clipped_end:
+            return pd.DataFrame(columns=INTRADAY_COLUMNS)
+        return self._base.get_intraday_ohlcv(tickers, start, clipped_end, timeframe)
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         clipped_end = min(end, self._cutoff_date)

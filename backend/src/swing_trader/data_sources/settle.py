@@ -54,3 +54,30 @@ def settled_when_written(mtime: float) -> date:
 
 def now_kst() -> datetime:
     return datetime.now(KST)
+
+
+# ── 분봉 확정 경계 (ADR 0014) ───────────────────────────────────────────────
+#
+# 분봉은 일봉과 확정 논리가 다르다: 각 분봉은 그 분이 끝나면 가격·거래량이
+# 다시 변하지 않는다. 그래도 경계를 "그날 16:00 이후 그날 전체"로 잡는 이유:
+#   - 종가 동시호가(153000 라벨) 봉이 15:30에야 태어나고, 장중 재조회 시
+#     당일 꼬리 구간의 부분 응답을 캐시에 굳히는 사고 면을 통째로 없앤다.
+#   - 일봉 18:00 경계와 같은 비대칭(늦은 경계=재fetch 1회 vs 이른 경계=영구
+#     오염)이되, 분봉은 시간외 체결이 섞이지 않아 16:00이면 충분하다.
+INTRADAY_SETTLE_HOUR_KST = 16
+_SESSION_CLOSE_HOUR = 15
+_SESSION_CLOSE_MINUTE = 30
+
+
+def last_settled_intraday_ts(now: datetime) -> datetime:
+    """``now`` 시점에 분봉이 확정된 마지막 ts (naive KST, 봉 종료 시각).
+
+    16:00 KST 이후면 그날 15:30(종가 동시호가 봉)까지, 이전이면 전날 15:30까지.
+    휴장일은 애초에 봉이 없어 경계가 하루 넉넉해도 무해하다(일봉 경계와 동일
+    논리). 반환은 naive KST — 분봉 경로의 시간대 규약(intraday.py).
+    """
+    n = now.astimezone(KST)
+    day = n.date() if n.hour >= INTRADAY_SETTLE_HOUR_KST else n.date() - timedelta(days=1)
+    return datetime(
+        day.year, day.month, day.day, _SESSION_CLOSE_HOUR, _SESSION_CLOSE_MINUTE
+    )

@@ -18,6 +18,7 @@ AlphaForge에 영감을 받은 한국 주식 시장 대상 시각 매매 분석 
 - [ADR 0011](docs/adr/0011-backtest-metrics-v2-daily-mtm.md) — 백테스트 지표 v2 — 일별 MTM 자산곡선을 진실원본으로
 - [ADR 0012](docs/adr/0012-two-plane-multi-user-boundary.md) — 두 평면 경계 — 분석 평면은 사용자별, 거래 평면은 소유자 전용
 - [ADR 0013](docs/adr/0013-timeframe-contract-and-honesty-guard.md) — timeframe 계약과 정직 가드 — 능력보다 가드를 먼저
+- [ADR 0014](docs/adr/0014-intraday-data-layer.md) — intraday 데이터 계층 — 1m 원본·bar_close 정체성·2중 가시성 clip
 
 ## Language
 
@@ -144,6 +145,10 @@ _Avoid_: 진입/청산 2분법(이제 4역할), 역할을 엔진에 박기
 **timeframe (실행 봉 단위)**:
 파이프라인이 어떤 봉 단위로 판단·실행되는가 — `PipelineSpec.timeframe`, 기본 `"D"`(일봉, 하루 1스텝: 장마감 확정 일봉 판정 → 익일 진입). 스키마는 `D/60m/30m/15m/5m`을 선언하지만(그릇은 넓게) 엔진이 실제 실행 가능한 것은 `SUPPORTED_TIMEFRAMES`(현재 `{"D"}`)가 판정한다 — 이 이중화가 "일봉 조합을 초단타로 포장해도 아무도 거부하지 않는" 조용한 오해를 막는 가드다. 노드는 `supported_timeframes`로 자기 시간축을 선언하고 카탈로그가 노출한다. 초단타류 라벨 + 일봉 스펙은 소프트 경고(자연어는 하드 차단 불가 — 정직하게 인정된 상한). ([ADR 0013](docs/adr/0013-timeframe-contract-and-honesty-guard.md), 로드맵 S2~S6 = 15분봉 관심종목 백테스트→AI 패널 E2E)
 _Avoid_: 주기(발굴 interval과 혼동), 해상도(데이터 속성으로 좁혀 읽기), 캔들 종류
+
+**봉의 정체성 (bar_close)**:
+분봉 데이터의 `ts`는 봉 **종료** 시각(naive KST) — "봉이 보인다 ⇔ ts ≤ cutoff"가 look-ahead의 유일한 술어. KIS 분봉 라벨(봉 시작 분, 종가 동시호가=153000)은 어댑터가 이 정의로 변환한다. 캐시는 1m 원본만(파생은 읽기 때 리샘플), 확정 경계는 그날 16:00 KST, 결측 봉은 무합성 skip. 장중 시점(cutoff_ts)에서는 분봉 clip과 함께 **당일 일봉도 비가시**(15:30 전) — 2중 clip. ([ADR 0014](docs/adr/0014-intraday-data-layer.md))
+_Avoid_: 봉 시작 시각을 ts로 쓰기, 분봉을 일봉 캐시에 넣기, forward-fill 결측 보간
 
 ### 섹터 (업종)
 

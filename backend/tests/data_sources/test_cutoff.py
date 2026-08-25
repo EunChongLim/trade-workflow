@@ -547,3 +547,103 @@ def test_cutoff_wrapper_actually_hides_future_index_bars():
     assert at_cutoff["date"].max() == pd.Timestamp(cutoff)
     assert later["date"].max() == pd.Timestamp(cutoff + timedelta(days=10))
     assert float(at_cutoff.iloc[-1]["close"]) != float(later.iloc[-1]["close"])
+
+
+# ── 분봉 2중 clip (ADR 0014 §2-2) ───────────────────────────────────────────
+#
+# (1) 분봉: ts ≤ cutoff_ts — 부분봉·진행중 봉 절대 비노출.
+# (2) 일봉(전 date 메서드): cutoff_ts가 장마감(15:30) 전이면 당일 일봉 비가시 —
+#     15m 백테스트의 10:30 시점에 시황 게이트류 일봉 노드가 당일 종가를 보는
+#     미래참조를 봉쇄. cutoff_ts 없는 기존(일봉 하네스) 경로는 동작 불변.
+
+from datetime import datetime  # noqa: E402
+
+
+class _FakeIntradaySource(_FakeDataSource):
+    def __init__(self, intraday: pd.DataFrame, **kw):
+        super().__init__(**kw)
+        self._intraday = intraday
+
+    def get_intraday_ohlcv(self, tickers, start, end, timeframe="1m"):
+        self.calls.append(("get_intraday_ohlcv", tuple(tickers), start, end, timeframe))
+        df = self._intraday[self._intraday["ticker"].isin(tickers)]
+        return df[(df["ts"] >= start) & (df["ts"] <= end)].reset_index(drop=True)
+
+
+def _intraday_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {"ticker": "005930", "ts": datetime(2026, 8, 21, 10, 30),
+             "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1},
+            {"ticker": "005930", "ts": datetime(2026, 8, 21, 10, 45),
+             "open": 2.0, "high": 2.0, "low": 2.0, "close": 2.0, "volume": 1},
+        ]
+    )
+
+
+def test_intraday_clip_hides_bars_after_cutoff_ts():
+    cut = CutoffDataSource(
+        _FakeIntradaySource(_intraday_df()),
+        cutoff_date=date(2026, 8, 21),
+        cutoff_ts=datetime(2026, 8, 21, 10, 30),
+    )
+    out = cut.get_intraday_ohlcv(
+        ["005930"], datetime(2026, 8, 21, 9, 0), datetime(2026, 8, 21, 15, 30)
+    )
+    assert list(out["ts"]) == [datetime(2026, 8, 21, 10, 30)]
+
+
+def test_intraday_start_beyond_cutoff_returns_empty_without_base_call():
+    base = _FakeIntradaySource(_intraday_df())
+    cut = CutoffDataSource(
+        base, cutoff_date=date(2026, 8, 21),
+        cutoff_ts=datetime(2026, 8, 21, 10, 30),
+    )
+    out = cut.get_intraday_ohlcv(
+        ["005930"], datetime(2026, 8, 21, 11, 0), datetime(2026, 8, 21, 15, 30)
+    )
+    assert len(out) == 0
+    assert base.calls == []
+
+
+def test_intraday_clip_without_cutoff_ts_allows_whole_cutoff_date():
+    # 기존 일봉 하네스(cutoff_date만) — 그날의 분봉 전체 가시 (하위호환).
+    cut = CutoffDataSource(
+        _FakeIntradaySource(_intraday_df()), cutoff_date=date(2026, 8, 21)
+    )
+    out = cut.get_intraday_ohlcv(
+        ["005930"], datetime(2026, 8, 21, 9, 0), datetime(2026, 8, 21, 15, 30)
+    )
+    assert len(out) == 2
+
+
+def _daily_base() -> _FakeDataSource:
+    return _FakeDataSource(
+        ohlcv=pd.DataFrame(
+            [
+                {"ticker": "005930", "date": "2026-08-20",
+                 "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1},
+                {"ticker": "005930", "date": "2026-08-21",
+                 "open": 2, "high": 2, "low": 2, "close": 2, "volume": 2},
+            ]
+        )
+    )
+
+
+def test_daily_bars_hidden_while_session_open():
+    # 10:30 시점 — 당일(8/21) 일봉은 아직 존재하지 않는 데이터다.
+    cut = CutoffDataSource(
+        _daily_base(), cutoff_date=date(2026, 8, 21),
+        cutoff_ts=datetime(2026, 8, 21, 10, 30),
+    )
+    out = cut.get_ohlcv(["005930"], date(2026, 8, 1), date(2026, 8, 21))
+    assert out["date"].max() == pd.Timestamp(date(2026, 8, 20))
+
+
+def test_daily_bars_visible_from_session_close():
+    cut = CutoffDataSource(
+        _daily_base(), cutoff_date=date(2026, 8, 21),
+        cutoff_ts=datetime(2026, 8, 21, 15, 30),
+    )
+    out = cut.get_ohlcv(["005930"], date(2026, 8, 1), date(2026, 8, 21))
+    assert out["date"].max() == pd.Timestamp(date(2026, 8, 21))

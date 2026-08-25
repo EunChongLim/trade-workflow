@@ -35,6 +35,7 @@ from pathlib import Path
 import pandas as pd
 
 from .base import DataSource
+from .cached_intraday import CachedIntradayStore
 from .settle import last_settled_date, now_kst, settled_when_written
 
 _OHLCV_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
@@ -73,6 +74,9 @@ class CachedDataSource(DataSource):
         # ADR 0004 "추가 — 2026-05-25 OHLCV fetch fix": 동일 스키마 bump.
         self._index_ohlcv_dir = self._cache_dir / "index_ohlcv_v2"
         self._index_ohlcv_dir.mkdir(parents=True, exist_ok=True)
+        # 분봉 캐시 (ADR 0014) — dedup 키가 달라 별도 계층 (cached_intraday.py).
+        # 지연 생성: 분봉을 안 쓰는 사용에는 디렉토리도 만들지 않는다.
+        self._intraday_store: CachedIntradayStore | None = None
 
     def get_ohlcv(self, tickers: list[str], start: date, end: date) -> pd.DataFrame:
         return self._fetch_timeseries_with_cache(
@@ -83,6 +87,19 @@ class CachedDataSource(DataSource):
             columns=_OHLCV_COLUMNS,
             base_fn=self._base.get_ohlcv,
         )
+
+    def get_intraday_ohlcv(
+        self,
+        tickers: list[str],
+        start: datetime,
+        end: datetime,
+        timeframe: str = "1m",
+    ) -> pd.DataFrame:
+        if self._intraday_store is None:
+            self._intraday_store = CachedIntradayStore(
+                self._base, self._cache_dir, now_fn=self._now_fn
+            )
+        return self._intraday_store.get(tickers, start, end, timeframe)
 
     def get_investor_net_buy(
         self, tickers: list[str], start: date, end: date
