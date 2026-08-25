@@ -101,11 +101,11 @@ def main() -> None:
                 qr = statistics.mean(t["return_pct"] for t in q)
                 print(f"  Q{i+1} (score 평균 {qs:.1f}): avg_return {qr*100:.3f}% ({len(q)}건)")
 
-    # 연도별 성과
-    trades_2024 = [t for t in trades if t["entry_date"].startswith("2024")]
-    trades_2025 = [t for t in trades if t["entry_date"].startswith("2025")]
+    # 연도별 성과 — 거래의 모든 연도 자동 감지
+    years = sorted({t["entry_date"][:4] for t in trades})
     print(f"\n=== 연도별 성과 ===")
-    for year, ts in [("2024", trades_2024), ("2025", trades_2025)]:
+    for year in years:
+        ts = [t for t in trades if t["entry_date"].startswith(year)]
         if not ts:
             continue
         wins = [t for t in ts if t["return_pct"] > 0]
