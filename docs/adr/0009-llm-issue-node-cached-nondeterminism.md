@@ -33,3 +33,17 @@
 - **제목 기반 판단** — 6a가 DART `report_nm`(공시 제목)만 수집하므로 LLM 입력은 제목 리스트다. 시스템 프롬프트가 "본문 없이 제목으로 일반적 방향성을 판단하라"를 명시해야 한다(실증: 미명시 시 모델이 본문을 요구하며 50 보류 → ⑥ 무력화. 6b 뉴스 본문은 백테스트 제외라 더더욱).
 
 근거 설계: 설계문서 §3.3, 이슈 [.scratch/jeonhwang-llm-issue/01](../../.scratch/jeonhwang-llm-issue/issues/01-dart-news-llm-issue-node.md).
+
+## 추가 — 2026-08-25: 공시 *목록*도 확정 구간 디스크 캐시
+
+판단 캐시만으로는 ⑥ 포함 백테스트가 매 실행 (corp_code, 구간)마다 opendart
+list.json을 live 호출한다 — 실제로 S3a 골든 픽스처 캡처가 opendart 커넥션
+타임아웃으로 깨지며 드러났다(백테스트 결정성·가용성이 외부 API에 묶임).
+`DartDisclosureSource`에 목록 캐시를 넣는다(`dart/_list_cache.py`,
+`cache_dir/dart_list_v1/<corp_code>.json`):
+
+- **확정 경계 = 접수일 기준 어제** — 접수일이 지난 공시 목록은 불변이라 영구
+  캐시. 오늘 접수분은 아직 늘어날 수 있어 디스크에 쓰지 않고 매번 live(미확정
+  꼬리만 재조회 — KIS `cached.py`의 확정 경계·`fetched_intervals` 패턴 재사용).
+- 공시 0건 구간도 캐시(interval 메타) — 무이슈 단축(결정 4)과 결합해 재실행의
+  live 호출이 0으로 수렴한다.

@@ -8,28 +8,24 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 from ..errors import DataSourceError
+from ..settle import now_kst
 from ._corp_master import build_corp_index
+from ._list_cache import (
+    DartListCache,
+    last_settled_rcept_date,
+    parse_rcept_dt as _parse_rcept_dt,
+)
 
 _LIST_URL = "https://opendart.fss.or.kr/api/list.json"
 _DISCLOSURE_COLUMNS = ["ticker", "rcept_dt", "report_nm", "rcept_no"]
 _LIST_PAGE_MAX = 100
-
-
-def _parse_rcept_dt(s: str | None) -> date | None:
-    s = (s or "").strip()
-    if len(s) != 8 or not s.isdigit():
-        return None
-    try:
-        return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
-    except ValueError:
-        return None
 
 
 class DartDisclosureSource:
@@ -42,10 +38,14 @@ class DartDisclosureSource:
         *,
         corp_loader: Callable[[], str] | None = None,
         list_fetcher: Callable[[str, date, date], list[dict]] | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._cache_dir = Path(cache_dir)
         self._corp_loader = corp_loader
         self._list_fetcher = list_fetcher or self._fetch_list_live
+        # 확정 경계 판정용 시계 — 테스트가 결정적으로 재현하도록 주입 가능
+        self._now_fn = now_fn or now_kst
+        self._list_cache = DartListCache(self._cache_dir / "dart_list_v1")
 
     def get_disclosures(
         self, tickers: list[str], start: date, end: date
@@ -58,12 +58,13 @@ class DartDisclosureSource:
         if not tickers:
             return pd.DataFrame(columns=_DISCLOSURE_COLUMNS)
         corp_map = build_corp_index(self._cache_dir, download=self._corp_loader)
+        settled = last_settled_rcept_date(self._now_fn())
         rows: list[dict] = []
         for ticker in tickers:
             corp = corp_map.get(ticker)
             if not corp:
                 continue
-            for it in self._list_fetcher(corp, start, end):
+            for it in self._get_list_cached(corp, start, end, settled):
                 rows.append(
                     {
                         "ticker": ticker,
@@ -73,6 +74,38 @@ class DartDisclosureSource:
                     }
                 )
         return pd.DataFrame(rows, columns=_DISCLOSURE_COLUMNS)
+
+    def _get_list_cached(
+        self, corp_code: str, start: date, end: date, settled: date
+    ) -> list[dict]:
+        """확정(접수일 경과) 구간은 디스크 캐시, 미확정 꼬리(오늘~)는 매번 live.
+
+        KIS ``_fetch_timeseries_with_cache``와 동일 절충: 확정 head가 이미 캐시돼
+        있으면 head는 캐시에서 읽고 미확정 꼬리만 새로 묻는다 — 미확정 하루
+        때문에 전 구간을 다시 내려받는 퇴행 방지. 캐시 miss면 전 구간 1회 fetch
+        후 확정분만 영속한다.
+        """
+        if end <= settled:
+            cached = self._list_cache.read(corp_code, start, end)
+            if cached is not None:
+                return cached
+            items = self._list_fetcher(corp_code, start, end)
+            self._list_cache.merge(
+                corp_code, items, start, end, settled_through=settled
+            )
+            return items
+        if start > settled:
+            # 전 구간 미확정 — 캐시 무접촉, 매번 live
+            return self._list_fetcher(corp_code, start, end)
+        head = self._list_cache.read(corp_code, start, settled)
+        if head is not None:
+            tail = self._list_fetcher(corp_code, settled + timedelta(days=1), end)
+            return [*head, *tail]
+        items = self._list_fetcher(corp_code, start, end)
+        self._list_cache.merge(
+            corp_code, items, start, settled, settled_through=settled
+        )
+        return items
 
     def _fetch_list_live(
         self, corp_code: str, start: date, end: date
