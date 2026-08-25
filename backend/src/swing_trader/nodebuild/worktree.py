@@ -13,6 +13,7 @@ diff 수집은 커밋분(master...HEAD)과 미커밋분(status --porcelain)을 �
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -127,3 +128,7 @@ class GitWorktree:
             except RuntimeError as e:
                 # 이미 정리됐거나(머지 후 재호출) 잠긴 파일 — 다음 기동에서 prune 가능
                 logger.debug("worktree 정리 건너뜀 (%s): %s", " ".join(args), e)
+        # Windows 실측: git이 메타데이터는 지우고 **빈 루트 디렉토리만** 남기는
+        # 경우가 있다(라이브 E2E에서 확인). 남은 껍데기는 직접 걷어낸다.
+        if self._path.exists():
+            shutil.rmtree(self._path, ignore_errors=True)
