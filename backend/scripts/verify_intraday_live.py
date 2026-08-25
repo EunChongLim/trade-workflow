@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sys
 import time as _time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")

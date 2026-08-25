@@ -1,4 +1,4 @@
-# intraday 데이터 계층 — 1m 원본·bar_close 정체성·2중 가시성 clip
+# intraday 데이터·엔진 — 1m 원본·bar_close 정체성·2중 clip·BarKey 단일 엔진
 
 분봉 지원 로드맵(ADR 0013, [설계 결정문](../superpowers/specs/2026-08-25-timeframe-generality-design.md))의
 S2: 데이터 계층을 수직 관통한다 — KIS 일별분봉 어댑터 → 별도 캐시 → look-ahead
@@ -63,11 +63,54 @@ VI·단축 세션으로 빈 버킷이면 행이 없다 — forward-fill로 가�
 동시호가 15:30 병합 확인) ② 재호출 KIS 콜 0(캐시 히트) ③ 장중 10:30 컷오프에서
 분봉 max ts=10:30·일봉 max=전 영업일.
 
+## 개정 — S3: 골든 픽스처 + 엔진 BarKey 일반화 (2026-08-25)
+
+### 골든 픽스처 (S3a)
+
+시드 2종(`tests/golden/specs/` — sizing-v1·6layer-v1, 2024 Q1 전시장)을
+**캐시 전용 결정성 하네스**(`scripts/golden_backtest.py`)로 실행해 결과 전문
+(거래·metrics·곡선·노드 카운트)을 캡처했다. KIS HTTP가 한 번이라도 발생하면
+즉시 실패(_RaisingClient) — 라이브 fetch가 실행마다 다른 데이터를 물어오면
+기준선이 흔들린다. 캡처는 연속 2회 실행 동일로 결정성부터 입증한다.
+
+**발견**: `DartDisclosureSource`는 공시 *목록*을 캐시하지 않아(판단 캐시만,
+ADR 0009) 6layer 골든이 DART 가용성에 묶였고 실제로 opendart 타임아웃으로
+캡처가 깨졌다. 하네스 전용 목록 캐시(`tests/golden/dart_list_cache.json`,
+커밋)로 결정화 — 제품 쪽 목록 캐시 도입은 별도 백로그.
+
+### 엔진 = BarKey 단일 엔진 (S3b)
+
+시간 원자를 `date`에서 **`BarKey(day, seq)`**(`nodes/bars.py`, 전순서 튜플)로
+일반화했다 — 별도 intraday 엔진을 만들지 않는다(이중 엔진의 정직성 드리프트
+회피가 설계 결정문의 A안 기각 사유).
+
+- 루프 `for d in business_days` → `for bar in session_bars(business_days,
+  timeframe)`. 일봉 = 하루 1봉이라 기존 순회와 동형 — **골든 런 비트 단위
+  동일로 증명**(사전/사후 결과 전문 2.2MB 일치).
+- 일봉의 3중 금지의 일반화: 익일 진입 고정 → **차봉 진입**(신호 봉 체결
+  금지), 당일 청산 금지 `d <= entry_date` → **같은 봉 금지** `bar <=
+  entry_bar`(3곳 치환 — 일봉에서 정확히 동치), 같은 날 재진입 차단은 봉
+  단위 판정. intraday에선 하루 내 왕복(entry_date == exit_date,
+  hold_days=0)이 자연 성립한다(tests/nodes/test_sim_intraday_engine.py).
+- **역할별 이중 시간축**: 발굴·퇴출·계좌 차단기·일별 MTM은 **세션 마지막
+  봉**에서만(EOD 확정 판정·종가 정합·ADR 0011 일별 곡선 불변), 진입·청산·
+  타점은 매 봉.
+- 시간 청산 입력 = 보유 **봉** 수(bars_held) — 일봉에선 영업일 수와 동치라
+  `hold_days` 의미 불변. intraday는 `hold_bars`(혼용 검증 에러).
+- 봉 데이터 seam `_bar_ohlcv`: D=일봉, intraday=`get_intraday_ohlcv`
+  (ts=bar_close 단일 봉).
+- 파라미터(`timeframe`/`hold_bars`/`overnight`)는 BacktestParams에만 —
+  TradeParams(노드 표면)는 불변. timeframe의 원천은 PipelineSpec이고 엔진
+  주입은 S5. 엔진도 `SUPPORTED_TIMEFRAMES` 가드를 자체 확인(스크립트 직접
+  호출 경로 방어) — **데이터·격자가 생겼어도 문은 아직 닫혀 있다**.
+
 ## 한계·후속
 
 - 시간대 규약: 분봉 경로 datetime은 전부 naive KST — tz-aware 입력은 경계
   (settle)에서 변환. 혼용 방지는 컨벤션+테스트(타입 강제 없음).
 - 업종 분봉(FHKUP03500200)·당일분봉(FHKST03010200, 장중 실거래용)은 범위 밖.
-- 엔진(BarKey·차봉 진입·세션 강제청산)·노드 어휘·metrics v4는 S3~S5 — 이
-  ADR의 개정으로 성문화 예정. `SUPPORTED_TIMEFRAMES`는 여전히 `{"D"}` —
-  데이터가 생겼다고 문이 열리지 않는다(가드가 능력보다 먼저, ADR 0013).
+- `overnight=False`(세션 마감 강제청산 end_of_session)의 실행 경로와 노드
+  어휘·metrics v4·볼륨 가드는 S4~S5 — 이 ADR의 후속 개정으로 성문화 예정.
+  `SUPPORTED_TIMEFRAMES`는 여전히 `{"D"}`(가드가 능력보다 먼저, ADR 0013).
+- 6layer 골든은 리팩터 후 엔진으로 캡처한 **전진 기준선**이다(전/후 게이트는
+  sizing-v1이 담당 — 두 시드의 엔진 코드 경로는 동일).

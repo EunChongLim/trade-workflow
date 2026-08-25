@@ -1,0 +1,352 @@
+{
+  "namespace": "claude",
+  "name": "jeonhwang-6layer-v1",
+  "spec": {
+    "nodes": [
+      {
+        "id": "src",
+        "type": "all_market_source",
+        "params": {
+          "include_kosdaq": false
+        }
+      },
+      {
+        "id": "size",
+        "type": "market_cap_size_filter",
+        "params": {
+          "sizes": [
+            "large",
+            "mid"
+          ]
+        }
+      },
+      {
+        "id": "ma",
+        "type": "moving_average_aligned_filter",
+        "params": {
+          "short": 20,
+          "mid": 60,
+          "long": 120
+        }
+      },
+      {
+        "id": "value",
+        "type": "trading_value_threshold_filter",
+        "params": {
+          "avg_period": 5,
+          "min_value": 10000000000
+        }
+      },
+      {
+        "id": "rs_score",
+        "type": "relative_strength_score",
+        "params": {
+          "index": "KOSPI",
+          "period": 20
+        }
+      },
+      {
+        "id": "rs_cut",
+        "type": "score_threshold_filter",
+        "params": {
+          "column": "score_rel_strength",
+          "threshold": 0.0
+        }
+      },
+      {
+        "id": "sector",
+        "type": "sector_trend_filter",
+        "params": {
+          "short": 60,
+          "long": 120,
+          "require_slope": true,
+          "slope_period": 20
+        }
+      },
+      {
+        "id": "sector_mom",
+        "type": "sector_momentum_filter",
+        "params": {
+          "period": 20,
+          "top_n": 3
+        }
+      },
+      {
+        "id": "issue",
+        "type": "issue_score",
+        "params": {
+          "lookback_days": 90
+        }
+      },
+      {
+        "id": "issue_cut",
+        "type": "score_threshold_filter",
+        "params": {
+          "column": "score_issue",
+          "threshold": 40.0,
+          "comparison": "gte"
+        }
+      },
+      {
+        "id": "size_weight",
+        "type": "size_weight_score",
+        "params": {
+          "target_volatility": 0.02,
+          "floor": 0.5,
+          "cap": 2.0,
+          "period": 20
+        }
+      },
+      {
+        "id": "wl_t",
+        "type": "watchlist_source",
+        "params": {}
+      },
+      {
+        "id": "trend_t",
+        "type": "market_trend_filter",
+        "params": {
+          "index": "KOSPI",
+          "ma_period": 20,
+          "direction": "above"
+        }
+      },
+      {
+        "id": "overheat",
+        "type": "overheat_filter",
+        "params": {
+          "enabled": true,
+          "lookback_days": 20,
+          "max_return_pct": 35.0
+        }
+      },
+      {
+        "id": "pullback",
+        "type": "price_vs_ma_filter",
+        "params": {
+          "ma_period": 10,
+          "direction": "below"
+        }
+      },
+      {
+        "id": "vr_t",
+        "type": "volatility_ratio_score",
+        "params": {
+          "short_period": 5,
+          "long_period": 20
+        }
+      },
+      {
+        "id": "vr_cut_t",
+        "type": "score_threshold_filter",
+        "params": {
+          "column": "score_volatility_ratio",
+          "threshold": 0.8,
+          "comparison": "lte"
+        }
+      },
+      {
+        "id": "wl_e",
+        "type": "watchlist_source",
+        "params": {}
+      },
+      {
+        "id": "ma20",
+        "type": "price_vs_ma_filter",
+        "params": {
+          "ma_period": 20,
+          "direction": "below"
+        }
+      },
+      {
+        "id": "vr_e",
+        "type": "volatility_ratio_score",
+        "params": {
+          "short_period": 5,
+          "long_period": 20
+        }
+      },
+      {
+        "id": "vr_cut_e",
+        "type": "score_threshold_filter",
+        "params": {
+          "column": "score_volatility_ratio",
+          "threshold": 2.0,
+          "comparison": "gte"
+        }
+      },
+      {
+        "id": "exit_or",
+        "type": "set_combine",
+        "params": {
+          "mode": "OR"
+        }
+      },
+      {
+        "id": "pos",
+        "type": "positions_source",
+        "params": {}
+      },
+      {
+        "id": "liq",
+        "type": "liquidation_signal",
+        "params": {
+          "stop_loss_pct": 0.05,
+          "take_profit_pct": 0.05,
+          "vol_short_period": 5,
+          "vol_long_period": 20,
+          "vol_exit_ratio": 2.0
+        }
+      },
+      {
+        "id": "trade",
+        "type": "trade",
+        "params": {
+          "mode": "백테스트",
+          "start_date": "2024-01-01",
+          "end_date": "2024-03-31",
+          "max_positions": 3,
+          "entry_rule": "next_day_open",
+          "hold_days": 10,
+          "stop_loss_pct": 0.05,
+          "take_profit_pct": 0.05,
+          "sort_by_column": "score_rel_strength",
+          "initial_capital": 10000000,
+          "account_stop_pct": 0.1
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "src",
+        "target": "size",
+        "target_port": null
+      },
+      {
+        "source": "size",
+        "target": "ma",
+        "target_port": null
+      },
+      {
+        "source": "ma",
+        "target": "value",
+        "target_port": null
+      },
+      {
+        "source": "value",
+        "target": "rs_score",
+        "target_port": null
+      },
+      {
+        "source": "rs_score",
+        "target": "rs_cut",
+        "target_port": null
+      },
+      {
+        "source": "rs_cut",
+        "target": "sector",
+        "target_port": null
+      },
+      {
+        "source": "sector",
+        "target": "sector_mom",
+        "target_port": null
+      },
+      {
+        "source": "sector_mom",
+        "target": "issue",
+        "target_port": null
+      },
+      {
+        "source": "issue",
+        "target": "issue_cut",
+        "target_port": null
+      },
+      {
+        "source": "issue_cut",
+        "target": "size_weight",
+        "target_port": null
+      },
+      {
+        "source": "size_weight",
+        "target": "trade",
+        "target_port": null
+      },
+      {
+        "source": "wl_t",
+        "target": "trend_t",
+        "target_port": null
+      },
+      {
+        "source": "trend_t",
+        "target": "overheat",
+        "target_port": null
+      },
+      {
+        "source": "overheat",
+        "target": "pullback",
+        "target_port": null
+      },
+      {
+        "source": "pullback",
+        "target": "vr_t",
+        "target_port": null
+      },
+      {
+        "source": "vr_t",
+        "target": "vr_cut_t",
+        "target_port": null
+      },
+      {
+        "source": "vr_cut_t",
+        "target": "trade",
+        "target_port": "타점"
+      },
+      {
+        "source": "wl_e",
+        "target": "ma20",
+        "target_port": null
+      },
+      {
+        "source": "wl_e",
+        "target": "vr_e",
+        "target_port": null
+      },
+      {
+        "source": "vr_e",
+        "target": "vr_cut_e",
+        "target_port": null
+      },
+      {
+        "source": "ma20",
+        "target": "exit_or",
+        "target_port": null
+      },
+      {
+        "source": "vr_cut_e",
+        "target": "exit_or",
+        "target_port": null
+      },
+      {
+        "source": "exit_or",
+        "target": "trade",
+        "target_port": "퇴출"
+      },
+      {
+        "source": "pos",
+        "target": "liq",
+        "target_port": null
+      },
+      {
+        "source": "liq",
+        "target": "trade",
+        "target_port": "청산"
+      }
+    ],
+    "reference_time": null
+  },
+  "label": "전황 6층 완전체 (+ ⑥ LLM 이슈) v1",
+  "description": "jeonhwang-watchlist-sizing-v1에 **⑥ LLM 이슈 노드**를 더한 6층 완전체 (ADR 0009, 책 6층). 발굴 끝(sector_mom 뒤)에 issue_score(claude -p 호재성 판단, DART 공시 제목 → 0~100) → score_issue ≥40 필터로 악재 배제. 무이슈(공시 0건)는 중립 50 통과 — 추세추종은 이슈 없어도 추세로 산다. **⑥ ON** — sizing-v1(⑥ OFF)과 비교해 이슈 노드 기여도를 분리(비중 ON/OFF 패턴 동형). ⚠️ 첫 백테스트는 발굴 통과분×시점만큼 claude -p 호출(무이슈 단축·캐시 후 0). 임시값 1차 — 2차 백테스트 최적화 대기. 시범 2024-01-01~03-31.",
+  "created_at": "2026-06-05T01:03:11.525429Z",
+  "updated_at": "2026-06-09T07:54:15.940012Z"
+}

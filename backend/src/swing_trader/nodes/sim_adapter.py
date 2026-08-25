@@ -29,6 +29,7 @@ from typing import Any
 import pandas as pd
 from pydantic import Field, model_validator
 
+from .bars import BarKey, session_bars
 from .base import ExecutionContext, ParamsBase
 from .progress import (
     raise_if_cancelled,
@@ -199,16 +200,53 @@ class BacktestParams(ParamsBase):
         ),
     )
 
+    # ── 봉 단위 (ADR 0014 후반부, S3b) ──────────────────────────────────
+    timeframe: str = Field(
+        default="D",
+        description=(
+            "실행 봉 단위. 'D'=일봉(하루 1스텝). 분봉 값은 스키마·엔진 격자가 "
+            "준비돼 있으나 SUPPORTED_TIMEFRAMES(ADR 0013)가 열릴 때(S5)까지 "
+            "실행이 거부된다."
+        ),
+    )
+    hold_bars: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "보유 봉 수 경과 시 청산(시간 청산, 봉 단위). intraday용 — "
+            "timeframe='D'에서는 hold_days를 쓰고 이 필드와 혼용 불가."
+        ),
+    )
+    overnight: bool = Field(
+        default=False,
+        description=(
+            "[intraday] 세션을 넘겨 보유할 것인가. False(기본)면 매 세션 마지막 "
+            "봉 종가로 강제청산(end_of_session — 실제 봉 종가라 정직). "
+            "timeframe='D'에서는 의미 없음(무시)."
+        ),
+    )
+
     @model_validator(mode="after")
     def _validate(self) -> "BacktestParams":
         if (
             self.hold_days is None
+            and self.hold_bars is None
             and self.stop_loss_pct is None
             and self.take_profit_pct is None
         ):
             raise ValueError(
                 "BacktestParams: must set at least one exit rule "
-                "(hold_days / stop_loss_pct / take_profit_pct)"
+                "(hold_days / hold_bars / stop_loss_pct / take_profit_pct)"
+            )
+        if self.hold_days is not None and self.hold_bars is not None:
+            raise ValueError(
+                "BacktestParams: hold_days(일봉)와 hold_bars(봉)는 혼용 불가 — "
+                "timeframe에 맞는 하나만 설정하라"
+            )
+        if self.timeframe == "D" and self.hold_bars is not None:
+            raise ValueError(
+                "BacktestParams: timeframe='D'에서는 hold_days를 사용하라 "
+                "(hold_bars는 intraday 전용)"
             )
         if self.entry_rule == "limit_price" and self.entry_limit_pct is None:
             raise ValueError(
@@ -225,6 +263,9 @@ class _Position:
     name: str | None
     entry_date: date
     entry_price: float
+    # 진입 봉 (S3b) — 시간 원자. "같은 봉 진입·청산 금지" 가드의 비교 대상.
+    # 일봉에선 (entry_date, 0)이라 기존 날짜 비교와 정확히 동치.
+    entry_bar: BarKey = BarKey(date.min, 0)
     score_cols: dict[str, Any] = field(default_factory=dict)
     # 자본금 레이어 활성 시에만 채워짐 (initial_capital 설정)
     shares: int = 0
@@ -452,7 +493,7 @@ class _SlotBook:
 @dataclass
 class _PendingEntry:
     ticker: str
-    entry_day: date
+    entry_bar: BarKey  # 차봉 진입 (S3b) — 일봉에선 다음 영업일과 동치
     score_cols: dict[str, Any]
 
 
@@ -489,6 +530,28 @@ class _BacktestEngine:
         if not business_days:
             return _empty_trades_df()
 
+        # 봉 단위 파라미터 (S3b) — ``params``는 BacktestParams 또는 TradeParams
+        # duck-type이다. TradeParams에는 아직 이 필드들이 없다(노드 표면 불리지
+        # 않기 — timeframe의 원천은 PipelineSpec이고 S5에서 엔진으로 주입된다).
+        self._timeframe: str = getattr(params, "timeframe", "D") or "D"
+        self._hold_bars: int | None = getattr(params, "hold_bars", None)
+
+        # 실행 가능 timeframe 가드 (ADR 0013) — 엔진 격자는 준비돼 있어도
+        # SUPPORTED_TIMEFRAMES가 열리기 전엔 실행하지 않는다 (가드가 능력보다
+        # 먼저). Pipeline 검증이 먼저 걸러 주지만, 엔진 직접 호출 경로
+        # (스크립트 등)도 같은 문으로 막는다. 지연 import — 순환 회피.
+        from .pipeline import SUPPORTED_TIMEFRAMES, TIMEFRAME_LABELS
+
+        if self._timeframe not in SUPPORTED_TIMEFRAMES:
+            supported = ", ".join(
+                f"{t}({TIMEFRAME_LABELS.get(t, t)})"
+                for t in sorted(SUPPORTED_TIMEFRAMES)
+            )
+            raise ValueError(
+                f"timeframe '{self._timeframe}'은 아직 백테스트 엔진이 실행하지 "
+                f"않습니다. 현재 지원: {supported} (ADR 0013)."
+            )
+
         # 종가 프리페치 — 일별 MTM이 영업일 × 보유종목마다 파일 전체를 읽던 것을
         # 티커당 1회로. 상한은 시뮬이 실제로 걷는 마지막 영업일(look-ahead 0).
         self._prices = _DayClosePrices(ds, business_days[-1])
@@ -496,6 +559,13 @@ class _BacktestEngine:
         # 발굴 방문일 — 캘린더가 곧 선언 창이라 interval 솎기만 남는다.
         visit_set = set(business_days[:: params.interval])
         bday_index = {d: i for i, d in enumerate(business_days)}
+
+        # 봉 격자 (S3b) — 시뮬이 걷는 시간 원자. 일봉이면 하루 1봉이라 기존
+        # 영업일 순회와 동형(골든 런으로 증명). 역할별 이중 시간축: 발굴·퇴출은
+        # 세션 마지막 봉(EOD 확정 판정 의미), 진입·청산·타점은 매 봉.
+        bars = session_bars(business_days, self._timeframe)
+        bar_index = {b: i for i, b in enumerate(bars)}
+        bars_per_day = len(bars) // len(business_days)
 
         positions: list[_Position] = []
         pending: list[_PendingEntry] = []
@@ -548,46 +618,54 @@ class _BacktestEngine:
                 slot_book.add_realized(t["return_pct"])
 
         total_days = len(business_days)
-        for d in business_days:
-            # 협력적 중단 체크 — 매 영업일마다 (단일 sink 채널)
+        for bar in bars:
+            d = bar.day
+            # 세션 마지막 봉 — 일봉이면 모든 봉이 이에 해당(하루 1봉이라 기존과
+            # 동형). EOD 의미의 단계(발굴·퇴출·MTM·차단기)는 이 봉에서만 돈다.
+            is_session_last = bar.seq == bars_per_day - 1
+            # 협력적 중단 체크 — 매 봉마다 (단일 sink 채널)
             raise_if_cancelled(where=f"backtest day={d.isoformat()}")
-            # 일자 진행 — 메타 노드의 진행 = 전체 진행(ADR 0001 진행 귀결).
-            # 단일 채널, sink가 스로틀(첫/끝은 항상). unit='일'로 FE 단위 구분.
-            report_progress(
-                bday_index[d] + 1, total_days, label=d.isoformat(), unit="일"
-            )
+            if bar.seq == 0:
+                # 일자 진행 — 메타 노드의 진행 = 전체 진행(ADR 0001 진행 귀결).
+                # 단일 채널, sink가 스로틀(첫/끝은 항상). unit='일'로 FE 단위 구분.
+                report_progress(
+                    bday_index[d] + 1, total_days, label=d.isoformat(), unit="일"
+                )
 
-            # 하루 1스텝 4역할 순서 (ADR 0008 §2.2): 진입(예약 체결) → 청산 →
-            # 발굴(→watchlist) → 타점(→pending). 퇴출 역할은 슬라이스 2.
+            # 봉 1스텝 4역할 순서 (ADR 0008 §2.2의 봉 일반화): 진입(예약 체결) →
+            # 청산 → [세션 마지막 봉: 차단기·MTM·퇴출·발굴] → 타점.
 
-            # (A) 진입 처리 — 타점으로 예약된 pending 중 entry_day == 오늘 진입
+            # (A) 진입 처리 — 타점으로 예약된 pending 중 entry_bar == 이번 봉 진입
             remaining_pending: list[_PendingEntry] = []
             for entry in pending:
-                if entry.entry_day != d:
+                if entry.entry_bar != bar:
                     remaining_pending.append(entry)
                     continue
                 pos = self._open_position(
-                    entry, d, ds, params, book, positions
+                    entry, bar, ds, params, book, positions
                 )
                 if pos is not None:
                     positions.append(pos)
             pending = remaining_pending
 
             # (B) 청산 처리 — 청산 역할 배선 시 청산 노드(positions 주입 + 체결),
-            # 미배선 시 기존 스칼라 decide_exit (ADR 0008 슬라이스 3)
+            # 미배선 시 기존 스칼라 decide_exit (ADR 0008 슬라이스 3).
+            # "같은 봉 진입·청산 금지" — 일봉의 당일 청산 금지와 동치(가드 동형).
             if sub_runner.has_role("청산"):
                 positions, liq_trades = self._apply_liquidation_role(
-                    d, sub_runner, positions, ds, bday_index, params, book
+                    bar, sub_runner, positions, ds, bday_index, params, book
                 )
                 trades.extend(liq_trades)
                 _realize(liq_trades)
             else:
                 survivors: list[_Position] = []
                 for pos in positions:
-                    if d <= pos.entry_date:
+                    if bar <= pos.entry_bar:
                         survivors.append(pos)
                         continue
-                    trade = self._check_exit(pos, d, ds, params, bday_index, book)
+                    trade = self._check_exit(
+                        pos, bar, ds, params, bday_index, bar_index, book
+                    )
                     if trade is None:
                         survivors.append(pos)
                     else:
@@ -597,54 +675,59 @@ class _BacktestEngine:
                 positions = survivors
 
             # 계좌 차단기 (엔진, 종가 MTM 최후체크) — 장중 first-trigger 청산
-            # 통과분을 종가에 계좌 단위로 평가 (ADR 0008 슬라이스 4). book 활성 시만.
-            if book is not None and params.account_stop_pct is not None:
+            # 통과분을 종가에 계좌 단위로 평가 (ADR 0008 슬라이스 4). book 활성
+            # 시만. 계좌 평가는 종가에만 정합하므로 세션 마지막 봉 전용(불변).
+            if (
+                is_session_last
+                and book is not None
+                and params.account_stop_pct is not None
+            ):
                 positions, breaker_trades = self._apply_account_breaker(
-                    d, positions, ds, bday_index, params, book
+                    bar, positions, ds, bday_index, params, book
                 )
                 trades.extend(breaker_trades)
                 _realize(breaker_trades)
 
-            # 일별 MTM — 자본금 레이어면 현금계좌 평가, 아니면 슬롯 평가.
-            # 청산 처리 직후 시점이라 확정분은 realized, 잔여분은 종가 MTM.
-            if book is not None:
-                book.record_day(d, positions, self._prices)
-            else:
-                assert slot_book is not None
-                slot_book.record_day(d, positions, self._prices)
-            exposure_samples.append(len(positions) / params.max_positions)
+            if is_session_last:
+                # 일별 MTM — 자본금 레이어면 현금계좌 평가, 아니면 슬롯 평가.
+                # 곡선 진실원본은 봉 단위가 아니라 **일별**(ADR 0011 불변).
+                if book is not None:
+                    book.record_day(d, positions, self._prices)
+                else:
+                    assert slot_book is not None
+                    slot_book.record_day(d, positions, self._prices)
+                exposure_samples.append(len(positions) / params.max_positions)
 
-            # (C) watchlist 퇴출 — 퇴출 역할 통과(추세 이탈)분 제거 (미배선=no-op).
-            # 20-A: 당일 실제 제거분(evicted_today)을 같은 날 발굴 재등록·타점에서
-            # 배제해 "퇴출→발굴 재등록→매수" 처리순서 충돌을 막는다(block 시).
+            # (C)(D) 발굴·퇴출 역할 = 세션 마지막 봉 (EOD 확정 일봉 판정 의미 —
+            # 역할별 이중 시간축, 설계문서 §2-3).
             evicted_today: set[str] = set()
-            if sub_runner.has_role("퇴출"):
+            if is_session_last and sub_runner.has_role("퇴출"):
                 evicted_today = self._apply_exit_role(d, sub_runner, watchlist)
             exclude_today: frozenset[str] | set[str] = (
                 evicted_today if params.block_readd_same_day else frozenset()
             )
 
-            # (D) 발굴 → watchlist 등록 (visit_day만)
-            if d in visit_set:
+            if is_session_last and d in visit_set:
                 self._discover_to_watchlist(
                     d, sub_runner, watchlist, exclude_today
                 )
 
-            # (E) 타점 → pending 진입 예약 (타점 역할 미배선 시 watchlist 전부
-            # 타점 통과 = 빈통과; 슬롯 부족분은 watchlist 잔류해 다음 시점 재평가)
+            # (E) 타점 → pending 진입 예약 — 매 봉 (intraday의 핵심 스텝. 타점
+            # 역할 미배선 시 watchlist 전부 빈통과; 슬롯 부족분은 잔류 재평가)
             self._apply_timing(
-                d,
+                bar,
                 sub_runner,
                 watchlist,
                 positions,
                 pending,
-                business_days,
-                bday_index,
+                bars,
+                bar_index,
                 params,
                 exclude_today,
             )
-            # 하루 처리(발굴·퇴출·타점) 후 잔류 watchlist 크기 — 후보 적체 진단
-            self._funnel["watchlist_sizes"].append(len(watchlist))
+            if is_session_last:
+                # 하루 처리(발굴·퇴출·타점) 후 잔류 watchlist 크기 — 후보 적체 진단
+                self._funnel["watchlist_sizes"].append(len(watchlist))
 
         # 잔여 포지션 — 마지막 영업일 종가로 강제 청산
         if positions:
@@ -709,7 +792,7 @@ class _BacktestEngine:
 
     def _apply_liquidation_role(
         self,
-        d: date,
+        bar: BarKey,
         sub_runner,
         positions: list[_Position],
         ds,
@@ -718,16 +801,18 @@ class _BacktestEngine:
         book: _CapitalBook | None,
     ) -> tuple[list[_Position], list[dict[str, Any]]]:
         """청산 역할 sub-pipeline에 현재 positions를 주입해 청산 대상을 결정하고
-        (exit_reason/exit_price), 엔진이 체결·자본 반영(_finalize_trade)한다. 진입일
-        이후 영업일만 청산 대상(당일 진입은 보유). 노드가 stop/take 체결가를 내므로
-        엔진은 자본 반영만 — ADR 0008 경계(결정=노드, 자본=엔진).
+        (exit_reason/exit_price), 엔진이 체결·자본 반영(_finalize_trade)한다. 진입
+        봉 이후만 청산 대상(같은 봉 진입은 보유 — 일봉의 당일 보유와 동치). 노드가
+        stop/take 체결가를 내므로 엔진은 자본 반영만 — ADR 0008 경계(결정=노드,
+        자본=엔진).
 
         슬리피지도 이 경계를 따른다: 노드가 낸 값은 "얼마에 팔기로 했나"(결정)
         이고, 거기서 얼마나 나쁘게 체결되는지는 엔진 몫이라 ``_sell_fill_price``를
         여기서 얹는다. 노드가 s를 알 필요가 없다.
         """
-        eligible = [p for p in positions if d > p.entry_date]
-        survivors = [p for p in positions if d <= p.entry_date]
+        d = bar.day
+        eligible = [p for p in positions if bar > p.entry_bar]
+        survivors = [p for p in positions if bar <= p.entry_bar]
         if not eligible:
             return positions, []
         injected = tuple(
@@ -815,22 +900,24 @@ class _BacktestEngine:
 
     def _apply_timing(
         self,
-        d: date,
+        bar: BarKey,
         sub_runner,
         watchlist: list[dict[str, Any]],
         positions: list[_Position],
         pending: list[_PendingEntry],
-        business_days: list[date],
-        bday_index: dict[date, int],
+        bars: list[BarKey],
+        bar_index: dict[BarKey, int],
         params: BacktestParams,
         exclude: frozenset[str] | set[str] = frozenset(),
     ) -> None:
-        """watchlist 중 타점 도달 종목을 다음 영업일 진입으로 예약(pending).
+        """watchlist 중 타점 도달 종목을 **다음 봉** 진입으로 예약(pending).
 
-        타점 역할 미배선 시 watchlist 전부가 타점 통과(빈통과). 슬롯
+        차봉 진입 = 신호 봉 체결 금지 — 일봉의 "다음 영업일 진입"과 동치(S3b
+        일반화). 타점 역할 미배선 시 watchlist 전부가 타점 통과(빈통과). 슬롯
         (max_positions − 보유 − 대기)만큼만 select_entries로 고르고, 선택분은
         watchlist에서 제거(pending 이동), 나머지는 잔류해 다음 시점 재평가한다.
         """
+        d = bar.day
         if not watchlist:
             return
         slots = params.max_positions - len(positions) - len(pending)
@@ -865,16 +952,16 @@ class _BacktestEngine:
         )
         if not selected:
             return
-        idx = bday_index.get(d)
-        if idx is None or idx + 1 >= len(business_days):
-            return  # 다음 영업일 없음 — 진입 불가
-        entry_day = business_days[idx + 1]
+        idx = bar_index.get(bar)
+        if idx is None or idx + 1 >= len(bars):
+            return  # 다음 봉 없음(창 마지막 봉) — 진입 불가
+        entry_bar = bars[idx + 1]
         selected_tickers: set[str] = set()
         for cand in selected:
             pending.append(
                 _PendingEntry(
                     ticker=cand["ticker"],
-                    entry_day=entry_day,
+                    entry_bar=entry_bar,
                     score_cols=_extract_score_cols(cand),
                 )
             )
@@ -887,13 +974,14 @@ class _BacktestEngine:
     def _open_position(
         self,
         entry: _PendingEntry,
-        d: date,
+        bar_key: BarKey,
         ds,
         params: BacktestParams,
         book: _CapitalBook | None,
         open_positions: list[_Position],
     ) -> _Position | None:
-        ohlcv = ds.get_ohlcv([entry.ticker], d, d)
+        d = bar_key.day
+        ohlcv = self._bar_ohlcv(ds, entry.ticker, bar_key, self._timeframe)
         if len(ohlcv) == 0:
             # 진입일 일봉 결손(과거 데이터 미보유·상장 전·거래정지 등) —
             # 조용한 None 금지. 자본부족 skip과 동형의 진단 행을 라이브
@@ -938,6 +1026,7 @@ class _BacktestEngine:
             name=name,
             entry_date=d,
             entry_price=entry_price,
+            entry_bar=bar_key,
             score_cols=entry.score_cols,
         )
         if book is not None:
@@ -980,18 +1069,34 @@ class _BacktestEngine:
         )
         return pos
 
+    @staticmethod
+    def _bar_ohlcv(ds, ticker: str, bar: BarKey, timeframe: str) -> pd.DataFrame:
+        """이번 봉의 OHLCV 1행 — 진입 체결·청산 판정의 데이터 seam.
+
+        일봉은 그날 일봉, intraday는 그 봉의 분봉(ts=bar_close)이다. 없으면 빈
+        DataFrame(결측 봉 무합성 — ADR 0014). 컬럼은 open/high/low/close 공통.
+        """
+        if timeframe == "D":
+            return ds.get_ohlcv([ticker], bar.day, bar.day)
+        from .bars import bar_ts
+
+        ts = bar_ts(bar, timeframe)
+        return ds.get_intraday_ohlcv([ticker], ts, ts, timeframe)
+
     def _check_exit(
         self,
         pos: _Position,
-        d: date,
+        bar_key: BarKey,
         ds,
         params: BacktestParams,
         bday_index: dict[date, int],
+        bar_index: dict[BarKey, int],
         book: _CapitalBook | None,
     ) -> dict[str, Any] | None:
-        ohlcv = ds.get_ohlcv([pos.ticker], d, d)
+        d = bar_key.day
+        ohlcv = self._bar_ohlcv(ds, pos.ticker, bar_key, self._timeframe)
         if len(ohlcv) == 0:
-            return None  # 데이터 없음 (거래정지 등) — 다음 영업일 재시도
+            return None  # 데이터 없음 (거래정지·결측 봉 등) — 다음 봉 재시도
         row = ohlcv.iloc[0]
         bar = Bar(
             open=float(row["open"]),
@@ -1002,13 +1107,18 @@ class _BacktestEngine:
         # 결정은 공유 규칙 엔진 (ADR 0005). 백테스트 어댑터는 의도의
         # price_policy를 그 바에 해석해 체결가를 만든다 — 갭-체결
         # 의미론(ADR 0001)은 _resolve_sim_exit_price에 보존(비트-동일).
+        # 시간 청산 입력 = 보유 **봉** 수 (S3b) — 일봉에선 영업일 수와 동치라
+        # hold_days 의미 불변. intraday의 hold_bars도 같은 자로 잰다.
+        bars_held = bar_index[bar_key] - bar_index[pos.entry_bar]
         intent = decide_exit(
             entry_price=pos.entry_price,
             bar=bar,
-            days_held=bday_index[d] - bday_index[pos.entry_date],
+            days_held=bars_held,
             stop_loss_pct=params.stop_loss_pct,
             take_profit_pct=params.take_profit_pct,
-            hold_days=params.hold_days,
+            hold_days=(
+                params.hold_days if self._timeframe == "D" else self._hold_bars
+            ),
         )
         if intent is None:
             return None
@@ -1073,7 +1183,7 @@ class _BacktestEngine:
 
     def _apply_account_breaker(
         self,
-        d: date,
+        bar: BarKey,
         positions: list[_Position],
         ds,
         bday_index: dict[date, int],
@@ -1095,14 +1205,15 @@ class _BacktestEngine:
         그 진입이 정말 더 비쌌으므로 평가손실도 정말 더 크다 — s가 판정에
         닿는 경로는 취득원가뿐이고, 종가·계좌 평가 쪽으론 새지 않는다.)
         """
-        eligible = [p for p in positions if d > p.entry_date]
+        d = bar.day
+        eligible = [p for p in positions if bar > p.entry_bar]
         if not eligible:
             return positions, []
         equity = book._equity(positions, self._prices, d)
         if equity <= 0:
             return positions, []
         threshold = params.account_stop_pct * equity
-        survivors = [p for p in positions if d <= p.entry_date]
+        survivors = [p for p in positions if bar <= p.entry_bar]
         trades: list[dict[str, Any]] = []
         for p in eligible:
             close = self._prices.close(p.ticker, d)
