@@ -130,6 +130,10 @@ def test_two_failures_go_to_backlog(repo, registry):
     snap = _run(registry, repo, builder, gates, on_backlog=backlog)
     assert snap["status"] == "failed"
     assert "FAILED b" in snap["error"]
+    # 시도별 실패가 전부 남는다 — 라이브 실측: 2차(worktree add 실패)만 남고
+    # 1차의 진짜 원인이 증발해 진단이 불가능했다.
+    assert "[시도 1]" in snap["error"] and "FAILED a" in snap["error"]
+    assert "[시도 2]" in snap["error"]
     assert snap["issue_path"] == ".scratch/ai-panel-backlog/issues/99-fake.md"
     assert len(backlog.calls) == 1
     assert "뉴스 노드" in backlog.calls[0]["title"]

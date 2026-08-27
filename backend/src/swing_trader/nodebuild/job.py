@@ -74,9 +74,11 @@ def start_build_job(
 
     def _worker() -> None:
         try:
-            failure = ""
+            # 시도별 실패를 **전부** 보존한다 — 라이브 실측(E2E 2차): 마지막
+            # 실패(worktree add)만 남기니 1차의 진짜 원인이 증발해 진단 불가였다.
+            failures: list[str] = []
             for attempt in range(_MAX_ATTEMPTS):
-                retry_context = failure if attempt > 0 else None
+                retry_context = failures[-1] if attempt > 0 else None
                 if attempt > 0:
                     registry.set_stage(build_id, "retrying")
                 try:
@@ -88,18 +90,25 @@ def start_build_job(
                 if ok:
                     registry.finish(build_id, status="ready", commit=commit)
                     return
+                logger.warning(
+                    "빌드 %s 시도 %d 실패: %s", build_id, attempt + 1, failure[:500]
+                )
+                failures.append(failure)
+            error = "\n\n".join(
+                f"[시도 {i + 1}]\n{f}" for i, f in enumerate(failures)
+            )
             # 재시도 소진 — 백로그로 전환해 개발 세션 경로로 넘긴다 (스펙 §3.5)
             issue_path: str | None = None
             try:
                 issue = on_backlog(
                     f"[빌드 실패] {title}",
-                    f"{requirement_md}\n\n## 자동 빌드 실패 기록\n```\n{failure[-2000:]}\n```\n",
+                    f"{requirement_md}\n\n## 자동 빌드 실패 기록\n```\n{error[-4000:]}\n```\n",
                 )
                 issue_path = issue.get("path")
             except Exception as e:  # noqa: BLE001 — 백로그 기안 실패가 종결을 막으면 안 된다
                 logger.warning("빌드 %s 백로그 기안 실패: %s", build_id, e)
             registry.finish(
-                build_id, status="failed", error=failure, issue_path=issue_path
+                build_id, status="failed", error=error, issue_path=issue_path
             )
         finally:
             # BaseException 포함 어떤 탈출이든 슬롯을 terminal로 — 박제 방지

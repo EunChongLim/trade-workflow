@@ -118,6 +118,39 @@ def test_merge_conflict_aborts_and_restores(repo):
         wt.cleanup()
 
 
+def _write_readonly(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x", encoding="utf-8")
+    path.chmod(0o444)
+
+
+def test_create_over_stale_directory_and_branch(repo):
+    """같은 build_id 재시도 — 이전 시도의 잔재(디렉토리·브랜치)를 걷어내고 성공해야 한다.
+
+    라이브 실측(E2E 2차): 빌더가 worktree에 만든 .venv 네이티브 DLL이 잠겨
+    cleanup이 부분 실패 → 재시도의 worktree add가 'already exists'로 죽었다.
+    """
+    stale_dir = repo / ".nodebuild-worktrees" / "abc"
+    _write_readonly(stale_dir / "backend" / ".venv" / "locked.pyd")  # 읽기전용 잔재
+    _git(repo, "branch", "nodebuild/abc")  # 브랜치 잔재
+    wt = GitWorktree(repo_root=repo, build_id="abc")
+    path = wt.create()
+    try:
+        assert (path / "README.md").exists()
+        assert not (path / "backend" / ".venv").exists()  # 잔재는 사라졌다
+    finally:
+        wt.cleanup()
+
+
+def test_cleanup_removes_readonly_files(repo):
+    """Windows 읽기전용 파일(.pyd 등)도 cleanup이 지운다 — ignore_errors는 남긴다."""
+    wt = GitWorktree(repo_root=repo, build_id="abc")
+    path = wt.create()
+    _write_readonly(path / "backend" / ".venv" / "locked.pyd")
+    wt.cleanup()
+    assert not path.exists()
+
+
 def test_cleanup_removes_worktree(repo):
     wt = GitWorktree(repo_root=repo, build_id="abc")
     path = wt.create()

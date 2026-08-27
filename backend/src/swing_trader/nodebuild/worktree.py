@@ -13,13 +13,36 @@ diff 수집은 커밋분(master...HEAD)과 미커밋분(status --porcelain)을 �
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
 from .boundary import FileChange
 
 logger = logging.getLogger(__name__)
+
+
+def _rmtree_robust(path: Path) -> None:
+    """Windows 읽기전용(.pyd 등)까지 지우는 rmtree — 실패 파일은 로그만.
+
+    라이브 실측(E2E 2차): 빌더가 worktree에 만든 .venv의 네이티브 DLL이
+    읽기전용/잠금이라 ``ignore_errors=True`` rmtree가 조용히 남겼고, 재시도의
+    ``worktree add``가 'already exists'로 죽었다. 읽기전용은 여기서 풀어 지우고,
+    진짜 잠금(실행 중 프로세스)은 어쩔 수 없이 남는다 — 그건 create()의
+    선청소가 다시 시도한다.
+    """
+
+    def _onexc(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError as e:
+            logger.warning("worktree 잔재 삭제 실패(잠김?): %s — %s", p, e)
+
+    if path.exists():
+        shutil.rmtree(path, onexc=_onexc)
 
 # worktree 모음 디렉토리 — 저장소 루트 아래(.gitignore 대상 아님: worktree라
 # git이 스스로 무시한다... 는 틀렸고, 실제로는 untracked로 보인다. 저장소
@@ -59,7 +82,28 @@ class GitWorktree:
         return proc.stdout
 
     def create(self) -> Path:
+        """worktree 생성 — **멱등**: 같은 build_id의 이전 시도 잔재를 걷어내고 만든다.
+
+        재시도(잡의 2차 시도)는 같은 build_id로 다시 create()를 부른다. 이전
+        시도의 정리가 부분 실패했으면(잠긴 파일 등) 디렉토리·브랜치가 남아
+        ``worktree add``가 'already exists'로 죽는다 — 그래서 add 전에 남은
+        등록·디렉토리·브랜치를 순서대로 청소한다.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        if self._path.exists():
+            try:
+                self._git(self._repo, "worktree", "remove", "--force", str(self._path))
+            except RuntimeError:
+                pass  # 등록이 이미 없거나 파일 잠김 — 아래 rmtree·prune이 이어받는다
+            _rmtree_robust(self._path)
+            try:
+                self._git(self._repo, "worktree", "prune")
+            except RuntimeError:
+                pass
+        try:
+            self._git(self._repo, "branch", "-D", self._branch)
+        except RuntimeError:
+            pass  # 브랜치 잔재 없음 — 정상
         self._git(
             self._repo,
             "worktree", "add", str(self._path), "-b", self._branch, "master",
@@ -128,7 +172,8 @@ class GitWorktree:
             except RuntimeError as e:
                 # 이미 정리됐거나(머지 후 재호출) 잠긴 파일 — 다음 기동에서 prune 가능
                 logger.debug("worktree 정리 건너뜀 (%s): %s", " ".join(args), e)
-        # Windows 실측: git이 메타데이터는 지우고 **빈 루트 디렉토리만** 남기는
-        # 경우가 있다(라이브 E2E에서 확인). 남은 껍데기는 직접 걷어낸다.
-        if self._path.exists():
-            shutil.rmtree(self._path, ignore_errors=True)
+        # Windows 실측: git이 메타데이터는 지우고 디렉토리(빈 루트, 또는 잠긴
+        # .venv 네이티브 파일)를 남기는 경우가 있다(라이브 E2E 2회 확인).
+        # 읽기전용까지 풀어 직접 걷어낸다 — 그래도 남으면 create()의 선청소가
+        # 다음 시도에서 다시 지운다.
+        _rmtree_robust(self._path)

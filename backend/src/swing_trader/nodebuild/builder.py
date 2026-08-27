@@ -33,8 +33,13 @@ _RULES = """\
 4. **외부 API 키**: 환경변수/.env 참조만 — 값을 코드에 하드코딩하지 마라.
 5. **LLM 판단이 필요한 노드**: ADR 0009 캐시 패턴(swing_trader/llm/judge.py 참조)을 따라라
    — 같은 입력 재실행 시 LLM 재호출 금지.
-6. **완료 전 게이트**: `cd backend && python -m pytest -q`와
-   `python -m ruff check src tests`가 그린인지 직접 확인하라.
+6. **완료 전 게이트**: backend/ 디렉토리에서 pytest 전체와
+   `ruff check src tests`가 그린인지 직접 확인하라.
+   **새 가상환경을 만들지 마라** — `uv sync`·`uv run`·`pip install` 금지. 이 작업
+   디렉토리는 git worktree라 자체 .venv가 없고, 만들면 네이티브 파일 잠금으로
+   정리가 실패한다. **원 저장소의 환경을 상대경로로 쓰라**: 이 worktree의
+   backend/ 에서 `..\\..\\..\\backend\\.venv\\Scripts\\python -m pytest -q`
+   (ruff도 같은 python으로 `-m ruff check src tests`).
 7. **커밋**: 작업을 컨벤셔널 커밋 메시지로 커밋하고 종료하라. 커밋이 없으면 실패로 처리된다.
 """
 
