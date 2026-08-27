@@ -386,6 +386,7 @@ class UserStores:
         scratch_root: Path,
         data_source: Any | None = None,
         node_builds: Any | None = None,
+        llm_adapters: dict[str, Any] | None = None,
     ) -> None:
         from .chat.background_runs import ActiveRunRegistry
         from .chat.snapshots import WorkspaceSnapshotStore
@@ -406,6 +407,9 @@ class UserStores:
         # 그대로 받는다(scratch_root와 같은 이유 — 개발 산출물이지 사용자 데이터가
         # 아니다). 없으면 request_node_build가 명확히 거부한다.
         self._node_builds = node_builds
+        # LLM 노드 어댑터 — AI 실행기(BacktestRunner)가 사용자 실행과 같은
+        # 어댑터를 쓰기 위한 재료 (UserStoreRegistry.set_llm_adapters 경유).
+        self._llm_adapters = dict(llm_adapters or {})
 
         # 개인 설정 — chat_model·턴 타임아웃(자기 실행에만 영향).
         self.settings = SettingsStore(self.root / "settings.json")
@@ -475,6 +479,7 @@ class UserStores:
                 data_source=self._data_source,
                 run_history=self.run_history,
                 user_data_root=self.root,
+                **self._llm_adapters,
             )
             if self._data_source is not None
             else None
@@ -522,9 +527,19 @@ class UserStoreRegistry:
         # UserStores로 그대로 흘려보낼 재료 — 여기 없으면(레지스트리 생성이
         # data_source 조립보다 먼저인 조합) 사용자 스토어도 None을 받는다.
         self._data_source = data_source
+        self._llm_adapters: dict[str, Any] = {}
         self._lock = threading.Lock()
         self._stores: dict[str, UserStores] = {}
         self._migrated_owners: set[str] = set()
+
+    def set_llm_adapters(self, **adapters: Any) -> None:
+        """LLM 노드 어댑터(공시·이슈·뉴스) 늦은 배선 — set_data_source와 같은 이유.
+
+        lifespan이 조립한 전역 어댑터를 흘려보내면, 이후 만들어지는 사용자
+        스토어의 BacktestRunner(AI 실행기)가 사용자 실행(api/pipeline)과 같은
+        어댑터로 ExecutionContext를 채운다.
+        """
+        self._llm_adapters = dict(adapters)
 
     def set_data_source(self, data_source: Any) -> None:
         """레지스트리 생성 **뒤에** 확정되는 data_source를 늦게 채운다.
@@ -579,6 +594,7 @@ class UserStoreRegistry:
                 scratch_root=self._scratch_root,
                 data_source=self._data_source,
                 node_builds=self._node_builds,
+                llm_adapters=self._llm_adapters,
             )
             self._stores[user_id] = stores
             return stores

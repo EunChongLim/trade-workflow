@@ -48,10 +48,21 @@ class BacktestRunner:
         data_source: Any,
         run_history: RunHistory,
         user_data_root: Path,
+        disclosure_source: Any | None = None,
+        issue_judge: Any | None = None,
+        news_source: Any | None = None,
+        news_judge: Any | None = None,
     ) -> None:
         self._data_source = data_source
         self._run_history = run_history
         self._user_data_root = Path(user_data_root)
+        # LLM 노드 어댑터 4종 — 사용자 실행(api/pipeline)과 같은 것을 받아야
+        # AI 실행 결과를 나란히 비교할 수 있다(경로가 둘이면 안 된다는 모듈
+        # docstring의 이유 그대로). 미배선이면 해당 노드가 명확히 거부한다.
+        self._disclosure_source = disclosure_source
+        self._issue_judge = issue_judge
+        self._news_source = news_source
+        self._news_judge = news_judge
 
     def run(
         self,
@@ -88,6 +99,10 @@ class BacktestRunner:
             # ────────────────────────────────────────────────────────────
             cancel_event=cancel_event,
             user_data_root=self._user_data_root,
+            disclosure_source=self._disclosure_source,
+            issue_judge=self._issue_judge,
+            news_source=self._news_source,
+            news_judge=self._news_judge,
         )
         daily_counts: dict[str, list[dict[str, Any]]] = {}
 

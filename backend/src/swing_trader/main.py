@@ -31,6 +31,7 @@ from .deployment import (
     scheduler_enabled,
 )
 from .chat.tools import write_backlog_issue
+from .env_keys import EnvKeyStore
 from .nodebuild.builder import ClaudeNodeBuilder
 from .nodebuild.job import start_build_job
 from .nodebuild.registry import NodeBuildRegistry
@@ -269,6 +270,21 @@ async def lifespan(app: FastAPI):
 
     app.state.disclosure_source = DartDisclosureSource(cache_dir)
     app.state.issue_judge = ClaudeIssueJudge(cache_dir / "issue_judge")
+    # 6b 뉴스 노드 — Naver 검색 어댑터 + claude -p 판단 어댑터 (issue와 동일
+    # 결: 키는 호출 시 검증(NAVER_*), claude는 OAuth 재사용). NewsScoreNode가
+    # ExecutionContext로 받는다.
+    from .data_sources.naver_news import ClaudeNewsJudge, NaverNewsSource
+
+    app.state.news_source = NaverNewsSource()
+    app.state.news_judge = ClaudeNewsJudge(cache_dir / "news_judge")
+    # AI 패널 실행기(chat/backtest_runner)도 같은 LLM 어댑터를 쓴다 —
+    # data_source와 같은 늦은 배선 경로(user_data.set_data_source 참조).
+    app.state.user_stores.set_llm_adapters(
+        disclosure_source=app.state.disclosure_source,
+        issue_judge=app.state.issue_judge,
+        news_source=app.state.news_source,
+        news_judge=app.state.news_judge,
+    )
     # AI 패널 RunHistory·스냅샷·채팅 매니저는 **사용자별** — user_stores가 지연
     # 조립한다 (이슈 14 A항). 여기 남는 것은 전역 자원뿐이다.
     from .chat.auth import ClaudeAuthService
@@ -318,6 +334,11 @@ app.state.accounts = AccountService(resolve_cache_dir())
 # 격리는 lifespan 실행 여부에 기대면 안 된다. 실제 스토어는 사용자별 지연
 # 생성이라 여기서 드는 비용은 0이고, 소유자의 첫 접근 때 전역 데이터 이관
 # (이슈 14 B항)이 스토어 조립 **전에** 한 번 돈다.
+# 런타임 API 키(설정 모달 표) — load_dotenv **뒤에** 적용해 스토어가 .env를
+# 덮는다(UI에서 고친 값 = 최신 의도). 동적 노드(ADR 0015)의 키 등록 면.
+app.state.env_keys = EnvKeyStore(resolve_cache_dir() / "env_keys.json")
+app.state.env_keys.apply_to_environ()
+
 # 노드 빌드 레지스트리(ADR 0015) — 저장소가 하나라 프로세스 전역 1개. import
 # 시점 조립(순수 파일 경로 — 비용 0). 잡 기동 배선은 아래 _start_node_build.
 app.state.node_builds = NodeBuildRegistry(

@@ -177,6 +177,10 @@ OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # 쏜다. 거래 평면 설정(이슈 15 D항)이라 소유자 전용이고, `/settings`는
         # 멤버도 쓰는 라우터라 서브트리가 아닌 이 한 경로만 잠근다.
         ("POST", "/settings/autotrade-notify/test"),
+        # 런타임 API 키(비밀) — os.environ은 프로세스 전역이라 멤버 변경이
+        # 전원의 실행에 영향. 읽기(마스킹 목록)도 소유자만.
+        ("GET", "/settings/env-keys"),
+        ("PUT", "/settings/env-keys"),
     }
 )
 # path 파라미터가 있는 소유자 전용 경로는 접두사로 판정(경로 템플릿 매칭 불가 —
@@ -184,6 +188,7 @@ OWNER_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
 OWNER_ONLY_PREFIXES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/auth/users/"),
     ("PATCH", "/auth/users/"),
+    ("DELETE", "/settings/env-keys/"),
 )
 
 # **메서드 무관** 소유자 전용 서브트리 — 거래 평면 전체 (이슈 15 A항, PRD "거래

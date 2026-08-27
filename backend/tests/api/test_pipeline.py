@@ -9,6 +9,8 @@ from starlette.websockets import WebSocketDisconnect
 from swing_trader.data_sources import DataSource
 from swing_trader.dependencies import (
     get_data_source,
+    get_news_judge,
+    get_news_source,
     get_disclosure_source,
     get_issue_judge,
     get_ledger,
@@ -550,6 +552,57 @@ def test_issue_score_threads_disclosure_and_judge_through_http_di(client):
         assert resp.status_code == 200, resp.text
         rows = resp.json()["node_results"]["iss"]
         assert rows[0]["score_issue"] == 88  # DI seam 관통 (미관통이면 None judge → 500)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_news_score_threads_source_and_judge_through_http_di(client):
+    # 6b seam — NewsScoreNode가 Depends(get_news_source/get_news_judge)
+    # → ExecutionContext로 둘을 받는가. 미관통이면 "requires ... ExecutionContext" 500
+    # (실측: 노드 빌드 잡이 만든 노드가 배선 없이는 실행 불가였다, 2026-08-27).
+    class _NamesDS:
+        def get_ticker_names(self, tickers):
+            return pd.DataFrame(
+                [{"ticker": t, "name": t} for t in tickers],
+                columns=["ticker", "name"],
+            )
+
+    class _FakeNews:
+        def get_news(self, tickers, since_dt, until_dt):
+            return pd.DataFrame(
+                [{
+                    "ticker": "005930",
+                    "pub_date": since_dt,
+                    "title": "대규모 수주",
+                    "link": "http://x",
+                }],
+                columns=["ticker", "pub_date", "title", "link"],
+            )
+
+    class _FakeNewsJudge:
+        def score(self, ticker, reference_time, news):
+            return 77
+
+    app.dependency_overrides[get_data_source] = lambda: _NamesDS()
+    app.dependency_overrides[get_news_source] = lambda: _FakeNews()
+    app.dependency_overrides[get_news_judge] = lambda: _FakeNewsJudge()
+    try:
+        payload = {
+            "nodes": [
+                {
+                    "id": "src",
+                    "type": "custom_tickers_source",
+                    "params": {"tickers": ["005930"]},
+                },
+                {"id": "nw", "type": "news_score", "params": {"lookback_hours": 18}},
+            ],
+            "edges": [{"source": "src", "target": "nw"}],
+            "reference_time": "2024-06-01",
+        }
+        resp = client.post("/pipeline/run", json=payload)
+        assert resp.status_code == 200, resp.text
+        rows = resp.json()["node_results"]["nw"]
+        assert rows[0]["score_news"] == 77
     finally:
         app.dependency_overrides.clear()
 

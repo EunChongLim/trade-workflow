@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   ApiCallError,
+  deleteEnvKey,
   getSettings,
+  listEnvKeys,
+  putEnvKey,
   putSettings,
   testAutotradeNotify,
   type AutotradeNotifyState,
+  type EnvKeyEntry,
   type NotifyTestResult,
 } from "./api";
 import { isOwner, useAuth } from "./auth-context";
@@ -541,6 +545,8 @@ export function SettingsModal({
             한 응답이 이 시간을 넘으면 끊습니다. 진행 중에는 ⏹ 중단 버튼으로 즉시 끊을 수 있습니다.
           </p>
 
+          <EnvKeysSection />
+
           <h4 className={styles.sectionTitle} ref={authSectionRef}>
             Claude 연결
           </h4>
@@ -708,5 +714,139 @@ export function SettingsModal({
         </footer>
       </div>
     </div>
+  );
+}
+
+
+// ── 런타임 API 키 표 (owner 전용) — 동적 노드의 키 등록 (ADR 0015 동반 면) ──
+// 노드가 빌드 잡으로 늘어나면 필요한 외부 API 키도 늘어난다(예: news_score의
+// NAVER_*). .env 손편집·재시작 대신 여기서 관리하고 저장 즉시 반영된다.
+// 서버는 마스킹 미리보기만 내려준다 — 수정 = 새 값 입력(덮어쓰기).
+// 멤버는 403 — 섹션 자체를 그리지 않는다.
+
+export function EnvKeysSection() {
+  const [keys, setKeys] = useState<EnvKeyEntry[] | null>(null);
+  const [forbidden, setForbidden] = useState(false);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [newName, setNewName] = useState("");
+  const [newValue, setNewValue] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    listEnvKeys()
+      .then(setKeys)
+      .catch((e) => {
+        if (e instanceof ApiCallError && e.status === 403) setForbidden(true);
+        else setErr(e instanceof Error ? e.message : String(e));
+      });
+  }, []);
+
+  if (forbidden) return null;
+
+  const apply = (promise: Promise<EnvKeyEntry[]>): void => {
+    setBusy(true);
+    setErr(null);
+    promise
+      .then((next) => {
+        setKeys(next);
+        setEdits({});
+        setNewName("");
+        setNewValue("");
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <>
+      <h4 className={styles.sectionTitle}>API 키 (환경변수)</h4>
+      <p className={styles.hint}>
+        노드가 쓰는 외부 API 키를 등록합니다 — 저장 즉시 적용되며 재시작이
+        필요 없습니다. 값은 보안상 끝 4자리만 표시되고, 수정은 새 값을 입력해
+        덮어씁니다. (Claude는 구독 인증이라 ANTHROPIC_API_KEY는 등록 불가)
+      </p>
+      {keys !== null && keys.length > 0 && (
+        <table className={styles.envKeysTable}>
+          <thead>
+            <tr>
+              <th>이름</th>
+              <th>값</th>
+              <th>새 값</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k.name}>
+                <td>
+                  <code>{k.name}</code>
+                </td>
+                <td>{k.preview}</td>
+                <td>
+                  <input
+                    aria-label={`${k.name} 새 값`}
+                    className={styles.input}
+                    type="password"
+                    placeholder="변경 시 입력"
+                    value={edits[k.name] ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setEdits((prev) => ({ ...prev, [k.name]: e.target.value }))
+                    }
+                  />
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className={styles.authButton}
+                    disabled={busy || !(edits[k.name] ?? "").trim()}
+                    onClick={() => apply(putEnvKey(k.name, edits[k.name] ?? ""))}
+                  >
+                    저장
+                  </button>{" "}
+                  <button
+                    type="button"
+                    className={styles.authButton}
+                    disabled={busy}
+                    onClick={() => apply(deleteEnvKey(k.name))}
+                  >
+                    삭제
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className={styles.field}>
+        <input
+          aria-label="새 키 이름"
+          className={styles.input}
+          placeholder="이름 (예: NAVER_CLIENT_ID)"
+          value={newName}
+          disabled={busy}
+          onChange={(e) => setNewName(e.target.value.toUpperCase())}
+        />
+        <input
+          aria-label="새 키 값"
+          className={styles.input}
+          type="password"
+          placeholder="값"
+          value={newValue}
+          disabled={busy}
+          onChange={(e) => setNewValue(e.target.value)}
+        />
+        <button
+          type="button"
+          className={styles.authButton}
+          disabled={busy || !newName.trim() || !newValue.trim()}
+          onClick={() => apply(putEnvKey(newName.trim(), newValue))}
+        >
+          추가
+        </button>
+      </div>
+      {err && <p className={styles.error}>{err}</p>}
+    </>
   );
 }

@@ -19,6 +19,8 @@ from ..dependencies import (
     get_data_source,
     get_disclosure_source,
     get_issue_judge,
+    get_news_judge,
+    get_news_source,
     get_ledger,
     get_trade_client,
     get_user_stores,
@@ -105,6 +107,8 @@ def run_pipeline(
     ledger=Depends(get_ledger),
     disclosure_source=Depends(get_disclosure_source),
     issue_judge=Depends(get_issue_judge),
+    news_source=Depends(get_news_source),
+    news_judge=Depends(get_news_judge),
     stores=Depends(get_user_stores),
     user=Depends(get_current_user),
 ) -> PipelineResult:
@@ -125,6 +129,8 @@ def run_pipeline(
         ledger=ledger,
         disclosure_source=disclosure_source,
         issue_judge=issue_judge,
+        news_source=news_source,
+        news_judge=news_judge,
         # 이슈 14 D항 — 파일 쓰기 노드(엑셀·발굴 DB)의 경계. 이 밖으로는 못 쓴다.
         user_data_root=stores.root,
         # 이슈 15 C항 — 노드 안의 마지막 방어선이 볼 실행 주체.
@@ -241,6 +247,8 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
     ledger = getattr(websocket.app.state, "ledger", None)
     disclosure_source = getattr(websocket.app.state, "disclosure_source", None)
     issue_judge = getattr(websocket.app.state, "issue_judge", None)
+    news_source = getattr(websocket.app.state, "news_source", None)
+    news_judge = getattr(websocket.app.state, "news_judge", None)
     cancel_event = threading.Event()
     event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -269,6 +277,8 @@ async def run_pipeline_ws(websocket: WebSocket) -> None:
                 ledger=ledger,
                 disclosure_source=disclosure_source,
                 issue_judge=issue_judge,
+                news_source=news_source,
+                news_judge=news_judge,
                 cancel_event=cancel_event,
                 user_data_root=stores.root,
                 actor_is_owner=ws_is_owner,

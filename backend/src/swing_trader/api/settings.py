@@ -31,7 +31,7 @@ chat_model·chat_turn_timeout_sec은 다음 턴부터 반영(어댑터가 매 �
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictInt, field_validator
 
 from ..autotrade.report import (
@@ -232,3 +232,53 @@ def post_autotrade_notify_test(
     return NotifyTestResult(
         ok=result.ok, reason=result.reason, detail=result.detail, chat_id=chat_id
     )
+
+
+# ── 런타임 API 키 (env-keys) — 동적 노드의 키 등록 (ADR 0015 동반 면) ─────────
+# 노드가 빌드 잡으로 늘어나면 필요한 외부 API 키도 늘어난다. .env 손편집 대신
+# 설정 모달 표에서 관리하고 os.environ에 핫 반영한다(env_keys.EnvKeyStore).
+# 소유자 전용 — os.environ은 프로세스 전역이라 멤버가 바꾸면 전원의 실행에
+# 영향을 준다(max_inflight와 같은 이유, 단 이쪽은 읽기도 잠근다 — 비밀이라).
+
+
+def _env_keys_or_503(request):
+    store = getattr(request.app.state, "env_keys", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="런타임 키 저장소가 배선되지 않았습니다")
+    return store
+
+
+class EnvKeyBody(BaseModel):
+    name: str
+    value: str
+
+
+@router.get("/settings/env-keys")
+def list_env_keys(request: Request, _owner=Depends(require_owner)) -> list[dict]:
+    """등록된 키 목록 — 이름 + 마스킹 미리보기(값 전문은 내려가지 않는다)."""
+    return _env_keys_or_503(request).list()
+
+
+@router.put("/settings/env-keys")
+def put_env_key(
+    body: EnvKeyBody, request: Request, _owner=Depends(require_owner)
+) -> list[dict]:
+    """추가/수정 — 저장과 동시에 os.environ 핫 반영(재시작 불필요). 갱신 목록 반환."""
+    store = _env_keys_or_503(request)
+    try:
+        store.set(body.name, body.value)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return store.list()
+
+
+@router.delete("/settings/env-keys/{name}")
+def delete_env_key(
+    name: str, request: Request, _owner=Depends(require_owner)
+) -> list[dict]:
+    store = _env_keys_or_503(request)
+    try:
+        store.delete(name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    return store.list()

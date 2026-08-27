@@ -245,3 +245,19 @@
   border-radius: 4px;
   padding: 1px 4px;
 }
+
+/* ── 런타임 API 키 표 (env-keys) ── */
+.envKeysTable {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+}
+
+.envKeysTable th,
+.envKeysTable td {
+  text-align: left;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--border, #3333);
+  vertical-align: middle;
+}

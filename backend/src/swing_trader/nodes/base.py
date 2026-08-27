@@ -58,6 +58,10 @@ class ExecutionContext:
     # 를 호출한다(claude -p 어댑터는 6c 후속). 노드는 stateless 유지.
     disclosure_source: object | None = None
     issue_judge: object | None = None
+    # 6b 뉴스 노드 — Naver 뉴스 어댑터 + LLM 판단기 (issue와 동일 주입 채널).
+    # NewsScoreNode가 news_source.get_news + news_judge.score를 호출한다.
+    news_source: object | None = None
+    news_judge: object | None = None
     # 이슈 14 D항 — **현재 사용자의 데이터 루트**(`.cache/users/<id>`).
     # 파일을 쓰는 노드(excel_download·discovery_persist)의 경계이자, 발굴 DB가
     # 어느 사용자 것인지의 유일한 답. None이면 사용자 컨텍스트가 없는 호출

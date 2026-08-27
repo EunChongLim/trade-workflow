@@ -71,6 +71,38 @@ export interface AppSettings {
   autotrade_notify?: AutotradeNotifyState | null;
 }
 
+// ── 런타임 API 키 (설정 모달 표, owner 전용) — 동적 노드의 키 등록 ──────────
+
+export interface EnvKeyEntry {
+  name: string;
+  /** 마스킹 미리보기 — 값 전문은 서버가 내려주지 않는다(수정=덮어쓰기). */
+  preview: string;
+}
+
+export async function listEnvKeys(): Promise<EnvKeyEntry[]> {
+  const res = await fetch(`${API_BASE}/settings/env-keys`);
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function putEnvKey(name: string, value: string): Promise<EnvKeyEntry[]> {
+  const res = await fetch(`${API_BASE}/settings/env-keys`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, value }),
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
+export async function deleteEnvKey(name: string): Promise<EnvKeyEntry[]> {
+  const res = await fetch(`${API_BASE}/settings/env-keys/${name}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw await readError(res);
+  return res.json();
+}
+
 export async function getSettings(): Promise<AppSettings> {
   const res = await fetch(`${API_BASE}/settings`);
   if (!res.ok) throw await readError(res);

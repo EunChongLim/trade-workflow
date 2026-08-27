@@ -65,6 +65,18 @@ def get_issue_judge(request: Request):
     return getattr(request.app.state, "issue_judge", None)
 
 
+def get_news_source(request: Request):
+    """lifespan이 세팅한 Naver 뉴스 어댑터(또는 None). 6b NewsScoreNode가
+    ExecutionContext로 받는다. NAVER_* 키 없으면 호출 시 에러.
+    """
+    return getattr(request.app.state, "news_source", None)
+
+
+def get_news_judge(request: Request):
+    """lifespan이 세팅한 뉴스 LLM 판단 어댑터(또는 None). claude -p OAuth — 키 불요."""
+    return getattr(request.app.state, "news_judge", None)
+
+
 def get_workspaces(request: Request) -> WorkspaceStore:
     """**현재 사용자의** 워크스페이스 저장소 ([ADR 0007], 이슈 14 A항).
 

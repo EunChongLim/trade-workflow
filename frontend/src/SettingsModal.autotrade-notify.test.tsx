@@ -26,6 +26,10 @@ vi.mock("./api", () => ({
   ApiCallError: class extends Error {
     status = 0;
   },
+  // EnvKeysSection(런타임 API 키 표) — 이 파일들의 관심사 밖이라 빈 목록 고정
+  listEnvKeys: () => Promise.resolve([]),
+  putEnvKey: () => Promise.resolve([]),
+  deleteEnvKey: () => Promise.resolve([]),
   getSettings: () => getSettings(),
   putSettings: (p: unknown) => putSettings(p),
   testAutotradeNotify: () => testAutotradeNotify(),
