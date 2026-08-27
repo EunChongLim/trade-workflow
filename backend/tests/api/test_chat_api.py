@@ -199,6 +199,50 @@ def test_conversation_lifecycle_over_api(client):
     assert [c["id"] for c in listing["conversations"]] == [cid]
 
 
+def test_conversation_move_over_api(client):
+    """[열기] 동반 이동 — 대화가 새 캔버스로 옮겨지고 그쪽 active가 된다."""
+    cid = client.post("/chat/conversations", json={"workspace": "draft"}).json()["id"]
+    with client.websocket_connect("/ws/chat") as ws:
+        ws.send_json({"text": "만들어줘", "context": {"workspace": "draft", "conversation": cid}})
+        while ws.receive_json()["type"] != "done":
+            pass
+
+    moved = client.post(
+        "/chat/conversations/move",
+        json={
+            "from_workspace": "draft",
+            "to_workspace": "claude/new-flow",
+            "conversation_id": cid,
+        },
+    )
+    assert moved.status_code == 200
+    assert moved.json()["id"] == cid
+    # 대상 캔버스에서 active + 히스토리 이어짐
+    listing = client.get(
+        "/chat/conversations", params={"workspace": "claude/new-flow"}
+    ).json()
+    assert listing["active"] == cid
+    assert len(
+        client.get("/chat/history", params={"workspace": "claude/new-flow"}).json()
+    ) == 2
+    # 원 캔버스는 비었다
+    assert client.get("/chat/conversations", params={"workspace": "draft"}).json()[
+        "conversations"
+    ] == []
+
+    # 모르는 대화 404, 이물 키 422
+    assert client.post(
+        "/chat/conversations/move",
+        json={"from_workspace": "draft", "to_workspace": "user/a",
+              "conversation_id": "cNOPE"},
+    ).status_code == 404
+    assert client.post(
+        "/chat/conversations/move",
+        json={"from_workspace": "etc/x", "to_workspace": "user/a",
+              "conversation_id": cid},
+    ).status_code == 422
+
+
 def test_conversation_api_validation(client):
     # 이물 workspace/conversation_id — 422
     assert client.get("/chat/conversations", params={"workspace": "etc/x"}).status_code == 422

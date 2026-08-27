@@ -218,6 +218,44 @@ class ChatSessionManager:
             if was_active:
                 self._set_active(workspace, None)
 
+    async def move_conversation(
+        self, from_workspace: str, to_workspace: str, conversation_id: str
+    ) -> dict:
+        """대화를 다른 캔버스로 이동 — "대화가 작업을 따라간다".
+
+        AI가 **새로 만든** 캔버스의 [열기]에서 호출된다(사용자 보고 2026-08-27:
+        열기 순간 대화가 원 캔버스 키에 남아 "사라진 것처럼" 보였다). 대화
+        디렉토리에는 SDK resume 포인터(agent_session.json)가 함께 있으므로
+        이동만으로 **AI 컨텍스트도 이어진다** — resume은 session_id 기반이라
+        캔버스 키와 무관하다(어댑터가 새 키 경로에서 같은 파일을 읽는다).
+
+        같은 캔버스로의 이동은 active 지정만 한다(멱등). 이동은 대상 캔버스의
+        active를 이 대화로 지정하고, 원 캔버스에서 active였다면 해제한다.
+        """
+        validate_workspace(from_workspace)
+        validate_workspace(to_workspace)
+        _validate_conversation_id(conversation_id)
+        src = self._conv_dir(from_workspace, conversation_id)
+        if not src.exists():
+            raise ValueError(f"대화 {conversation_id!r}를 찾을 수 없다")
+        if from_workspace == to_workspace:
+            self._set_active(to_workspace, conversation_id)
+            return self._conversation_meta(to_workspace, conversation_id)
+        async with self._lock:  # 진행 중 턴과의 경합 차단 — 턴 완료 후 이동
+            dst = self._conv_dir(to_workspace, conversation_id)
+            if dst.exists():
+                # id는 단조시각+랜덤이라 사실상 불가 — 그래도 덮어쓰기는 금지
+                raise ValueError(
+                    f"대상 캔버스에 같은 id의 대화가 이미 있다: {conversation_id!r}"
+                )
+            was_active = self.active_conversation(from_workspace) == conversation_id
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            if was_active:
+                self._set_active(from_workspace, None)
+            self._set_active(to_workspace, conversation_id)
+        return self._conversation_meta(to_workspace, conversation_id)
+
     def list_conversations(self, workspace: str) -> dict:
         """대화 목록 (updated_at desc) + 활성 포인터."""
         validate_workspace(workspace)

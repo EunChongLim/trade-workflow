@@ -85,6 +85,63 @@ export async function rejectNodeBuild(buildId: string): Promise<NodeBuildSnapsho
   return (await res.json()) as NodeBuildSnapshot;
 }
 
+/** 대화 동반 이동 — 생성 카드 [열기]의 실체 (백엔드 move_conversation). */
+export async function moveConversation(
+  fromWorkspace: string,
+  toWorkspace: string,
+  conversationId: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/chat/conversations/move`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      from_workspace: fromWorkspace,
+      to_workspace: toWorkspace,
+      conversation_id: conversationId,
+    }),
+  });
+  if (!res.ok) throw new Error(`대화 이동 실패: HTTP ${res.status}`);
+}
+
+/** ns/name 카드를 캔버스 키로 — draft 미러는 "draft" 단일 키. */
+export function workspaceKeyOf(namespace: string, name: string): string {
+  return namespace === "draft" ? "draft" : `${namespace}/${name}`;
+}
+
+/**
+ * 행동 카드의 [열기] — AI가 **새로 만든** 캔버스(created=true)라면 현재 대화를
+ * 그 캔버스로 먼저 이동시킨다("대화가 작업을 따라간다"). 캔버스 전환 후에도
+ * 같은 대화·같은 SDK 세션으로 이어지게 하는 조치다(2026-08-27 사용자 보고:
+ * 열기 순간 대화가 원 캔버스에 남아 사라진 것처럼 보였다).
+ *
+ * 이동 실패·대화 없음·수정 카드에서는 이동 없이 열기만 한다 — 열기는 절대
+ * 막히면 안 된다(이동은 편의, 열기는 기능).
+ */
+export async function openWorkspaceFromCard(opts: {
+  namespace: string;
+  name: string;
+  action?: ChatAction;
+  fromWorkspace: string;
+  conversationId: string | null;
+  open: (namespace: string, name: string) => void;
+}): Promise<void> {
+  const { namespace, name, action, fromWorkspace, conversationId, open } = opts;
+  const target = workspaceKeyOf(namespace, name);
+  if (
+    action?.kind === "workspace_written" &&
+    action.created === true &&
+    conversationId &&
+    target !== fromWorkspace
+  ) {
+    try {
+      await moveConversation(fromWorkspace, target, conversationId);
+    } catch {
+      // 비치명 — 대화는 원 캔버스에 남고, 열기는 계속된다
+    }
+  }
+  open(namespace, name);
+}
+
 export async function restartBackend(): Promise<{ ok: boolean; auto_reload: boolean }> {
   const res = await fetch(`${API_BASE}/system/restart`, { method: "POST" });
   if (!res.ok) throw new Error(`재시작 요청 실패: HTTP ${res.status}`);

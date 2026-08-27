@@ -14,6 +14,7 @@ import {
   getClaudeAuthStatus,
   isAuthError,
   listConversations,
+  openWorkspaceFromCard,
   rejectNodeBuild,
   restartBackend,
   restoreSnapshot,
@@ -407,6 +408,24 @@ export function ChatPanel({
     socketRef.current?.reconnectNow();
   }
 
+  function handleOpenFromCard(
+    namespace: string,
+    name: string,
+    action?: ChatAction,
+  ): void {
+    // AI가 새로 만든 캔버스(created=true)면 현재 대화를 그 캔버스로 먼저
+    // 이동시켜 "열었더니 대화가 사라짐"을 없앤다 — 이동 후 캔버스 전환이
+    // threadKey를 바꾸면 대화 fetch가 옮겨진 대화(active)를 그대로 이어 그린다.
+    void openWorkspaceFromCard({
+      namespace,
+      name,
+      action,
+      fromWorkspace: threadKeyRef.current,
+      conversationId: activeConvRef.current,
+      open: onOpenWorkspace,
+    });
+  }
+
   function handleRestore(namespace: string, name: string): void {
     restoreSnapshot(namespace, name)
       .then((ok) => {
@@ -550,7 +569,7 @@ export function ChatPanel({
             <MessageBubble
               key={i}
               message={msg}
-              onOpenWorkspace={onOpenWorkspace}
+              onOpenWorkspace={handleOpenFromCard}
               onRestore={handleRestore}
             />
           ),
@@ -717,7 +736,7 @@ function MessageBubble({
   onRestore,
 }: {
   message: ChatMessage;
-  onOpenWorkspace: (namespace: string, name: string) => void;
+  onOpenWorkspace: (namespace: string, name: string, action?: ChatAction) => void;
   onRestore: (namespace: string, name: string) => void;
 }) {
   const roleClass =
@@ -920,8 +939,10 @@ export function ActionCard({
   onRestore,
 }: {
   action: ChatAction;
-  /** workspace_written 카드에서만 쓰인다 — 다른 kind는 넘기지 않아도 된다. */
-  onOpenWorkspace?: (namespace: string, name: string) => void;
+  /** workspace_written 카드에서만 쓰인다 — 다른 kind는 넘기지 않아도 된다.
+   *  action을 함께 넘긴다 — 생성 카드(created=true)의 [열기]는 대화 동반
+   *  이동(openWorkspaceFromCard)까지 해야 하기 때문. */
+  onOpenWorkspace?: (namespace: string, name: string, action?: ChatAction) => void;
   onRestore?: (namespace: string, name: string) => void;
 }) {
   if (action.kind === "workspace_written") {
@@ -938,7 +959,7 @@ export function ActionCard({
           <button
             type="button"
             className={styles.actionButton}
-            onClick={() => onOpenWorkspace?.(ns, name)}
+            onClick={() => onOpenWorkspace?.(ns, name, action)}
           >
             열기
           </button>

@@ -120,6 +120,38 @@ def select_conversation(
         raise HTTPException(status_code=404, detail=str(e)) from e
 
 
+class ConversationMoveBody(BaseModel):
+    from_workspace: str
+    to_workspace: str
+    conversation_id: str
+
+
+@router.post("/chat/conversations/move")
+async def move_conversation(
+    body: ConversationMoveBody,
+    manager=Depends(get_chat_manager),
+) -> dict:
+    """대화 동반 이동 — AI가 새로 만든 캔버스의 [열기]가 현재 대화를 함께 옮긴다.
+
+    이동만으로 SDK resume 세션까지 이어진다(세션 파일이 대화 디렉토리 안 —
+    session.py move_conversation 참조).
+    """
+    manager = _manager_or_503(manager)
+    fw = _validated(body.from_workspace)
+    tw = _validated(body.to_workspace)
+    cid = _validated_conversation(body.conversation_id)
+    try:
+        return await manager.move_conversation(fw, tw, cid)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except OSError as e:
+        # Windows 파일 잠금 등 — 상태 불변, 재시도 안내 (delete와 동일 관례)
+        raise HTTPException(
+            status_code=409,
+            detail=f"대화 파일이 사용 중이라 이동하지 못했다 — 잠시 후 다시 시도: {e}",
+        ) from e
+
+
 @router.delete("/chat/conversations/{conversation_id}")
 async def delete_conversation(
     conversation_id: str,
