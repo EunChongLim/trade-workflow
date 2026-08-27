@@ -51,6 +51,7 @@ function RunningBar({
   onCancel: () => void;
 }) {
   const p = snapshot.progress;
+  const hasCounts = p != null && p.done != null && p.total != null && p.total > 0;
   return (
     <div className={styles.bar} role="status" aria-label="백테스트 진행">
       <span className={styles.text}>
@@ -59,6 +60,9 @@ function RunningBar({
           ` — ${p.phase}${
             p.done != null && p.total != null ? ` (${p.done}/${p.total})` : ""
           } · ${p.elapsed_sec}초`}
+        {/* 지금 어느 노드인지 (이슈 06) — 긴 파이프라인에서 "어디까지 왔나"의
+            절반은 숫자가 아니라 이 이름이다. */}
+        {p?.node_id && ` · ${p.node_id} 노드 처리 중`}
       </span>
       <button
         type="button"
@@ -68,6 +72,21 @@ function RunningBar({
       >
         {cancelling ? "취소 중…" : "취소"}
       </button>
+      {hasCounts && (
+        // 텍스트 숫자와 같은 정보의 시각화(이슈 06) — 한눈에 남은 양을 가늠.
+        <div
+          className={styles.progressTrack}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={p.total!}
+          aria-valuenow={p.done!}
+        >
+          <div
+            className={styles.progressFill}
+            style={{ width: `${(p.done! / p.total!) * 100}%` }}
+          />
+        </div>
+      )}
     </div>
   );
 }

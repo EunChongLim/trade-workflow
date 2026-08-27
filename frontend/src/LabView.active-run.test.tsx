@@ -294,6 +294,40 @@ describe("연구실 — 빠른 런은 onRunCompleted를 놓치지 않는다 (리
   });
 });
 
+describe("연구실 — 새 실행이 시작되면 이전 취소 안내가 사라진다 (이슈 05)", () => {
+  it("cancelNotice가 떠 있는 채로 backtest_started(runCountThisSession 증가)가 오면 안내를 지운다", async () => {
+    // 재현: "취소할 백테스트가 없습니다" 안내가 남은 채 새 백테스트를 시작하면
+    // 옛 안내가 새 실행에 대한 말처럼 잘못 읽힌다 — 시작 신호에 지운다.
+    const user = userEvent.setup();
+    getActiveRun.mockResolvedValue(running());
+    cancelActiveRun.mockResolvedValue(false); // 취소할 게 없음 → 안내 문구
+    const { rerender } = render(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={0}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: /취소/ }));
+    expect(
+      await screen.findByText(/취소할 백테스트가 없습니다/),
+    ).toBeInTheDocument();
+
+    rerender(
+      <LabView
+        runs={[]}
+        runsStatus="ok"
+        selectedRun={null}
+        showActiveRun
+        runCountThisSession={1}
+      />,
+    );
+    expect(screen.queryByText(/취소할 백테스트가 없습니다/)).toBeNull();
+  });
+});
+
 describe("연구실 — [취소] 후 탭을 떠나면 뒤늦은 응답이 상태를 되살리지 않는다 (리뷰 sweep 5)", () => {
   it("취소 응답을 기다리는 동안 탭을 나가면, 응답이 와도 취소 버튼이 다시 뜨지 않는다", async () => {
     const user = userEvent.setup();

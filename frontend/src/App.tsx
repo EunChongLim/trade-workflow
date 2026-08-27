@@ -24,6 +24,7 @@ import "@xyflow/react/dist/style.css";
 
 import styles from "./App.module.css";
 import {
+  getActiveRun,
   getAutotradeStatus,
   getCacheCoverage,
   getNodes,
@@ -106,6 +107,7 @@ import {
 } from "./types";
 import { validatePipelineForRun } from "./validate";
 import { WorkspaceMenu, type WorkspaceRef } from "./WorkspaceMenu";
+import { RunToast } from "./RunToast";
 import { WorkspaceToast, type ToastVariant } from "./WorkspaceToast";
 import {
   deleteWorkspace,
@@ -234,6 +236,12 @@ export default function App() {
   // **저장하지 않는다**: "앱을 열면 상황판"이 결정이므로 매번 여기서 시작한다.
   const [tab, setTab] = useState<MainTab>(() => (owner ? "cockpit" : "canvas"));
   const canvasTab = tab === "canvas";
+  // 스트림 콜백(마운트 시점 클로저)이 "지금" 탭을 읽는 통로 — 실행 완료/실패
+  // 토스트(이슈 06)는 그 시점의 탭이 캔버스인지로 노이즈 여부를 가른다.
+  const tabRef = useRef(tab);
+  useEffect(() => {
+    tabRef.current = tab;
+  });
   // 캔버스는 한 번 보여 준 뒤로는 **숨기기만** 한다 — 언마운트하면 뷰포트
   // (확대·이동)와 React Flow 내부 상태가 탭을 옮길 때마다 초기화된다. 반대로
   // 처음부터 숨긴 채 마운트하면 크기 0에서 fitView가 돌아 엉뚱한 뷰포트가
@@ -290,6 +298,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
+  // [실행] 클릭 ~ 스트림 시작 사이(커버리지 점검 await 창) — 이 창에서도
+  // "실행 준비 중"을 보여준다(이슈 05: 클릭 즉시 이전 에러를 지우고 나면
+  // 아무 표시 없는 공백이 남으면 안 된다).
+  const [preparing, setPreparing] = useState(false);
   const [runResult, setRunResult] = useState<PipelineResult | null>(() =>
     loadStoredRunResult(),
   );
@@ -449,8 +461,24 @@ export default function App() {
   // 결과를 따라가는 일(선택·목록 새로고침)은 더 이상 시작 시점엔 못 한다
   // (run_id가 아직 없다) — LabView의 ActiveRunPanel 폴링이 완료 시점에
   // handleActiveRunCompleted로 넘긴다. mine 게이트는 ChatPanel이 맡는다.
+  // ── 실행 완료/실패 토스트 (이슈 06) ────────────────────────────────────────
+  // 완료를 보여줄 화면(연구실 ActiveRunPanel·캔버스 결과 패널)이 지금 안 보일
+  // 때만 띄운다. action = [결과 열기]가 데려갈 탭.
+  const [runToast, setRunToast] = useState<{
+    kind: "done" | "error";
+    message: string;
+    action: MainTab;
+  } | null>(null);
+  // AI 배경 런 감시 — backtest_started 후 종료를 목격할 때까지만 true.
+  // 연구실 탭에서는 LabView의 폴링이 그 역할이라 App 폴링은 쉰다(이중 폴링
+  // 금지 — showActiveRun 설계 제약과 같은 이유).
+  const [bgRunWatch, setBgRunWatch] = useState(false);
+
   const handleBacktestStarted = useCallback(() => {
     setLabRunCountThisSession((c) => c + 1);
+    // 연구실 밖 탭에서도 완료를 알리기 위한 감시 시작(이슈 06) — 아래
+    // bgRunWatch effect가 종료를 볼 때까지 폴링한다.
+    setBgRunWatch(true);
   }, []);
 
   // LabView(ActiveRunPanel 폴링) → running에서 종료로 막 넘어갔다 — 실험
@@ -459,6 +487,8 @@ export default function App() {
   // 같은 UX, 다만 완료 시점으로 옮겨졌다 — 시작 시점엔 run_id가 없었다).
   const handleActiveRunCompleted = useCallback(
     (snapshot: ActiveRunSnapshot) => {
+      // 연구실이 직접 완료를 목격했다 — App 쪽 배경 감시는 더 볼 것이 없다.
+      setBgRunWatch(false);
       if (snapshot.status === "done" && snapshot.result) {
         const runId = snapshot.result.run_id;
         void refreshLabRuns().then((rows) => {
@@ -471,6 +501,54 @@ export default function App() {
     },
     [refreshLabRuns],
   );
+
+  // AI 배경 런의 연구실 밖 완료 감시(이슈 06) — LabView 폴링과 동일한 규약
+  // (2초 간격·종료 시 중단·폴링 실패는 재시도하지 않음)으로, 연구실이 안 보일
+  // 때만 App이 대신 지켜본다. 종료를 목격하면 토스트를 띄우고 실험 목록을
+  // 새로고침한다(연구실로 돌아왔을 때 결과가 이미 준비돼 있도록).
+  useEffect(() => {
+    if (!bgRunWatch || tab === "lab") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = (): void => {
+      getActiveRun()
+        .then((snap) => {
+          if (cancelled) return;
+          if (snap.status === "running") {
+            timer = setTimeout(poll, 2000);
+            return;
+          }
+          setBgRunWatch(false);
+          const ws = snap.workspace ?? "";
+          if (snap.status === "done") {
+            setRunToast({
+              kind: "done",
+              message: `${ws} 백테스트 완료 — 결과가 준비됐습니다`,
+              action: "lab",
+            });
+            handleActiveRunCompleted(snap);
+          } else if (snap.status === "error") {
+            setRunToast({
+              kind: "error",
+              message: `${ws} 백테스트 실패 — ${snap.error ?? "원인 미상"}`,
+              action: "lab",
+            });
+            handleActiveRunCompleted(snap);
+          }
+          // cancelled/null — 사용자가 이미 아는 종료(취소는 본인이 눌렀다) —
+          // 감시만 조용히 끝낸다.
+        })
+        .catch(() => {
+          // 폴링 실패는 재시도하지 않는다(가치 약한 자동 재시도 거부, 저장소
+          // 관례) — 탭 전환이 이 effect를 다시 돌리는 다음 기회다.
+        });
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [bgRunWatch, tab, handleActiveRunCompleted]);
 
   // 연구실의 그래프는 캔버스와 같은 스펙을 보여주는 **읽기전용 거울**이지만
   // 배열까지 공유하지는 않는다 — 폭이 다른 두 ReactFlow 인스턴스가 같은
@@ -716,6 +794,11 @@ export default function App() {
     // 이미 실행 중 / coverage 점검 await 중 재클릭
     if (runHandleRef.current !== null || _coverageCheckingRef.current) return;
 
+    // 이전 실행의 에러는 클릭 **즉시** 지운다(이슈 05) — 아래 커버리지 점검
+    // await 뒤로 미루면 그 창 동안 옛 에러가 "아직 실패 중"처럼 남는다.
+    // 검증 실패는 바로 다음 블록이 새 에러로 다시 채운다.
+    setRunError(null);
+
     // 실행 전 검증 — 입력 연결/필수 파라미터
     const issues = validatePipelineForRun(nodes, edges, library, { isOwner: owner });
     if (issues.length > 0) {
@@ -736,14 +819,18 @@ export default function App() {
     if (referenceTime) spec.reference_time = referenceTime;
 
     // 실주문 실행 확인 (감사 마찰 #3) — **네트워크 왕복 앞**에 둔다.
-    // 어느 계좌에 몇 종목까지 주문이 나가는지 적고, 취소하면 아무 상태도
-    // 바뀌지 않는다. `백테스트`는 이 분기를 타지 않는다 — 분석 평면의
-    // 실행 속도는 그대로다.
+    // 어느 계좌에 몇 종목까지 주문이 나가는지 적고, 취소하면 실행 상태는
+    // 바뀌지 않는다(위에서 지운 이전 에러만 예외 — 이슈 05).
+    // `백테스트`는 이 분기를 타지 않는다 — 분석 평면의 실행 속도는 그대로다.
     const confirmText = orderPlacingRunConfirm(orderPlacingNodes);
     if (confirmText !== null && !window.confirm(confirmText)) return;
 
+    // 여기부터 스트림 시작(setRunning) 전까지가 "준비 중" 창 — 아래 모든
+    // 이탈 경로(confirm 취소·키 변경·정상 시작)가 각자 표시를 내린다.
+    setPreparing(true);
+
     // 미캐시 사전 점검 (스펙 §5) — 점검 실패는 무시하고 진행(보조 기능).
-    // confirm 취소 시 어떤 상태 변경도 없어야 한다 (setRunning 앞에서 return).
+    // confirm 취소 시 실행 상태 변경 없이 return (setRunning 앞에서 return).
     _coverageCheckingRef.current = true;
     try {
       const cov = await getCacheCoverage(spec);
@@ -751,7 +838,10 @@ export default function App() {
         const ok = window.confirm(
           `미캐시 ${cov.missing}/${cov.total}종목 — KIS 실호출로 수 분 이상 걸릴 수 있습니다.\n\n진행할까요?`,
         );
-        if (!ok) return;
+        if (!ok) {
+          setPreparing(false);
+          return;
+        }
       }
     } catch {
       // 점검 API 실패 — 경고 없이 진행
@@ -760,10 +850,13 @@ export default function App() {
     }
 
     // 점검 await 중 캔버스가 바뀌었으면 이 실행을 중단 — 옛 키 클로저로 진행 금지
-    if (wsKeyRef.current !== wsKey) return;
+    if (wsKeyRef.current !== wsKey) {
+      setPreparing(false);
+      return;
+    }
 
+    setPreparing(false);
     setRunning(true);
-    setRunError(null);
 
     // 이 캔버스 슬롯 초기화 — 이전 실행 잔존이 새 실행처럼 보이는 혼동 제거 (스펙 §3).
     // ref는 진행 중인 loadSlot이 늦게 완료돼 빈 슬롯을 덮어쓰는 race 방지 신호.
@@ -859,6 +952,15 @@ export default function App() {
           setNodeProgress(null);
           setLastRunAt(new Date().toISOString());
           runHandleRef.current = null;
+          // 캔버스 밖 탭에서 끝났다 — 결과 패널이 안 보이므로 토스트로 알린다
+          // (이슈 06). 지켜보는 중(캔버스 탭)에는 결과가 곧 화면이라 침묵.
+          if (tabRef.current !== "canvas") {
+            setRunToast({
+              kind: "done",
+              message: "캔버스 실행 완료 — 결과가 준비됐습니다",
+              action: "canvas",
+            });
+          }
           break;
         case "fatal":
           setRunError(event.message);
@@ -869,6 +971,13 @@ export default function App() {
           setRunning(false);
           setNodeProgress(null);
           runHandleRef.current = null;
+          if (tabRef.current !== "canvas") {
+            setRunToast({
+              kind: "error",
+              message: `캔버스 실행 실패 — ${event.message}`,
+              action: "canvas",
+            });
+          }
           break;
       }
     });
@@ -1830,9 +1939,13 @@ export default function App() {
             </button>
           </nav>
         )}
-        {running && (
+        {(running || preparing) && (
           <div className={styles.headerProgress}>
-            {hasMeta ? (
+            {!running ? (
+              // 클릭 직후 커버리지 점검 창(이슈 05) — 이전 에러를 지운 자리에
+              // 아무 표시도 없으면 "눌렀는데 반응이 없다"가 된다.
+              <div className={styles.progressLabel}>실행 준비 중…</div>
+            ) : hasMeta ? (
               nodeProgress ? (
                 <>
                   <div className={styles.progressLabel}>
@@ -2288,6 +2401,20 @@ export default function App() {
             }
           }}
           onDismiss={() => setToast(null)}
+        />
+      )}
+
+      {runToast && (
+        <RunToast
+          kind={runToast.kind}
+          message={runToast.message}
+          actionLabel={runToast.kind === "done" ? "결과 열기" : "확인하기"}
+          onAction={() => {
+            const target = runToast.action;
+            setRunToast(null);
+            selectTab(target);
+          }}
+          onDismiss={() => setRunToast(null)}
         />
       )}
 

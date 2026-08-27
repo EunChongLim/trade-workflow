@@ -96,6 +96,70 @@ describe("ActiveRunPanel — 실행 중", () => {
   });
 });
 
+describe("ActiveRunPanel — 진행도 시각화 (이슈 06)", () => {
+  const RUNNING_WITH_PROGRESS: ActiveRunSnapshot = {
+    ...EMPTY,
+    job_id: "job-1",
+    workspace: "ai/exp-1",
+    status: "running",
+    started_at: 100,
+    progress: {
+      tool: "run_backtest",
+      workspace: "ai/exp-1",
+      node_id: "news_score",
+      phase: "진행 중",
+      phase_code: "node_progress",
+      done: 3,
+      total: 10,
+      elapsed_sec: 4.2,
+    },
+  };
+
+  it("지금 처리 중인 노드(node_id)를 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={RUNNING_WITH_PROGRESS}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByText(/news_score 노드 처리 중/)).toBeInTheDocument();
+  });
+
+  it("done/total이 있으면 진행 바(progressbar)를 그린다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={RUNNING_WITH_PROGRESS}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "3");
+    expect(bar).toHaveAttribute("aria-valuemax", "10");
+  });
+
+  it("done/total이 없으면(파이프라인 시작 직후) 진행 바 없이 텍스트만 보여준다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{
+          ...RUNNING_WITH_PROGRESS,
+          progress: {
+            ...RUNNING_WITH_PROGRESS.progress!,
+            node_id: null,
+            done: null,
+            total: null,
+          },
+        }}
+        onCancel={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByText(/노드 처리 중/)).not.toBeInTheDocument();
+  });
+});
+
 describe("ActiveRunPanel — 완료 시 과최적화 경고 (C1 리뷰 Critical)", () => {
   it("in_sample_repeat >= 2면 경고를 보여준다", () => {
     render(

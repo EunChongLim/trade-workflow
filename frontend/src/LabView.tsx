@@ -137,6 +137,15 @@ export function LabView({
     }
   }
 
+  // 새 실행이 시작되면(runCountThisSession 증가) 이전 취소 안내를 지운다
+  // (이슈 05) — "취소할 백테스트가 없습니다"가 새 실행에 대한 말처럼 남으면
+  // 안 된다. 렌더 중 조정(위 showActiveRunSeen과 같은 관례).
+  const [runCountSeen, setRunCountSeen] = useState(runCountThisSession);
+  if (runCountSeen !== runCountThisSession) {
+    setRunCountSeen(runCountThisSession);
+    setCancelNotice(null);
+  }
+
   // runCountThisSession을 deps에 넣는 이유(리뷰 Important 회신): 이 effect의
   // deps가 showActiveRun뿐이면, **이미 연구실 탭에 있는 상태에서 시작된 런**은
   // 폴링이 재개되지 않는다 — 첫 조회가 status:null을 받은 뒤로는 재예약이

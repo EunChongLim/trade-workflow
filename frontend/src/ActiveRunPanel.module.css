@@ -47,6 +47,23 @@
   cursor: default;
 }
 
+/* 진행 바 (이슈 06) — App.module.css progressTrack/progressBar와 동형 토큰.
+   .bar가 flex-wrap이라 basis 100%로 줄바꿈해 전체 폭을 쓴다. */
+.progressTrack {
+  flex-basis: 100%;
+  height: 4px;
+  background: var(--bg-pressed);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
 /* 과최적화 경고 배지 — 같은 구간 2회째부터 (ChatPanel.module.css .warnBadge와 동형). */
 .warnBadge {
   font-size: 11px;
