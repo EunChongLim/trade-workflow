@@ -49,6 +49,7 @@ from ..dependencies import (
     get_user_settings,
     require_owner,
 )
+from ..kis_reload import maybe_reload_kis
 from ..settings import DEFAULT_MAX_INFLIGHT, DEFAULT_CHAT_MODEL, DEFAULT_CHAT_TURN_TIMEOUT_SEC, SettingsStore
 
 router = APIRouter()
@@ -269,6 +270,9 @@ def put_env_key(
         store.set(body.name, body.value)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    # os.environ 반영이 끝난 뒤 — KIS 키면 살아있는 클라이언트를 재조립한다
+    # (이슈 07 후속: KIS만 기동 시 from_env 1회 조립이라 핫 반영이 안 통했다).
+    maybe_reload_kis(request.app, body.name)
     return store.list()
 
 
@@ -281,4 +285,7 @@ def delete_env_key(
         store.delete(name)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    # 삭제도 자격증명 변경이다 — .env 폴백이 복원됐으면 그 키로, 없으면 데이터는
+    # 마지막 유효 클라이언트 유지·거래는 None (kis_reload 모듈 docstring).
+    maybe_reload_kis(request.app, name)
     return store.list()

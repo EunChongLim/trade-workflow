@@ -233,6 +233,9 @@ async def lifespan(app: FastAPI):
     # (KIS는 종목당 1요청·rate-limit 준수라 콜드 스캔 캐시가 필수).
     base = KisDataSource.from_env(cache_dir)
     app.state.data_source = CachedDataSource(base, cache_dir=cache_dir)
+    # KIS 자격증명 핫리로드(이슈 07 후속) — env-keys PUT/DELETE가 kis_reload를
+    # 통해 이 인스턴스의 내부 클라이언트를 제자리 재조립한다(재시작 불필요).
+    app.state.kis_data_source = base
     # user_stores 레지스트리는 이 값이 서기 전(import 시점)에 이미 만들어져
     # 있다 — 생성자 인자로는 배선이 안 되므로 여기서 늦게 채운다(AI 패널
     # run_backtest용, user_data.UserStoreRegistry.set_data_source 참조).

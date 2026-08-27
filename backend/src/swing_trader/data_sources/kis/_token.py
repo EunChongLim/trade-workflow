@@ -59,6 +59,11 @@ class KisTokenManager:
             return None
         try:
             raw = json.loads(self._cache_path.read_text())
+            # 토큰은 발급한 앱키에 묶여 있다 — 키 핫리로드(설정 모달) 뒤 다른
+            # 키의 캐시를 재사용하면 새 appkey 헤더 + 옛 토큰 조합으로 전 콜이
+            # 거부된다. app_key 미기록(구 포맷) 캐시도 소유 불명이라 버린다.
+            if raw.get("app_key") != self._app_key:
+                return None
             return str(raw["access_token"]), float(raw["expires_at"])
         except (ValueError, KeyError, OSError):
             return None
@@ -86,7 +91,11 @@ class KisTokenManager:
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
         self._cache_path.write_text(
             json.dumps(
-                {"access_token": self._token, "expires_at": self._expires_at}
+                {
+                    "access_token": self._token,
+                    "expires_at": self._expires_at,
+                    "app_key": self._app_key,
+                }
             )
         )
         return self._token

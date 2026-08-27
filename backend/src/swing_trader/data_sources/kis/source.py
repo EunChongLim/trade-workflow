@@ -128,12 +128,12 @@ class KisDataSource(DataSource):
         # (ADR 0004 "추가"). 데이터 연산이 아니라 DataSource ABC엔 안 올림.
         return self._c
 
-    @classmethod
-    def from_env(cls, cache_dir: Path) -> KisDataSource:
-        """``.env``의 KIS 자격증명으로 토큰매니저+클라이언트를 조립.
+    @staticmethod
+    def _client_from_env(cache_dir: Path):
+        """현재 ``os.environ``의 KIS_DATA_* 자격증명으로 토큰매니저+클라이언트 조립.
 
-        Phase 1은 **실전 데이터 키 전용**(ADR 0004). ``KIS_DATA_ENV``로
-        도메인 전환(기본 live). 키 미설정 시 명확한 에러.
+        기동(from_env)과 핫리로드(reload_client_from_env)가 공유하는 단일 조립
+        경로 — 키 미설정 시 명확한 에러.
         """
         from ._client import KisClient
         from ._token import KisTokenManager
@@ -163,13 +163,44 @@ class KisDataSource(DataSource):
             base_url=base_url,
             cache_path=cache_dir / "kis_token.json",
         )
-        client = KisClient(
+        return KisClient(
             token_mgr,
             base_url=base_url,
             app_key=app_key,
             app_secret=app_secret,
         )
-        return cls(client, cache_dir=cache_dir)
+
+    @classmethod
+    def from_env(cls, cache_dir: Path) -> KisDataSource:
+        """``.env``의 KIS 자격증명으로 토큰매니저+클라이언트를 조립.
+
+        Phase 1은 **실전 데이터 키 전용**(ADR 0004). ``KIS_DATA_ENV``로
+        도메인 전환(기본 live). 키 미설정 시 명확한 에러.
+        """
+        cache_dir = Path(cache_dir)
+        return cls(cls._client_from_env(cache_dir), cache_dir=cache_dir)
+
+    def reload_client_from_env(self) -> None:
+        """KIS_DATA_* 자격증명 핫리로드 — 현재 os.environ으로 클라이언트 재조립·교체.
+
+        설정 모달의 env-keys PUT/DELETE가 부른다(이슈 07 후속). **제자리 교체**인
+        이유: CachedDataSource·사용자 스토어·스케줄러가 전부 이 인스턴스를 감싸고
+        있어 인스턴스째 바꾸면 기존 참조가 옛 키에 남는다. 진행 중이던 요청은 옛
+        클라이언트로 완주하고, 다음 호출부터 새 클라이언트가 쓰인다. 조립 실패
+        (키 미설정 등) 시 예외를 올리고 기존 클라이언트를 무손상 유지한다.
+
+        주의: 새 클라이언트의 동시 in-flight 캡은 생성 기본값이다 — 설정의
+        max_inflight 재적용은 호출자(kis_reload 배선) 몫.
+        """
+        if self._cache_dir is None:
+            raise DataSourceError(
+                source="kis",
+                query="reload_client_from_env",
+                cause=RuntimeError(
+                    "cache_dir 없이 조립된 KisDataSource는 핫리로드할 수 없다"
+                ),
+            )
+        self._c = self._client_from_env(self._cache_dir)
 
     def _master(self) -> list[MasterRow]:
         if self._master_cache is None:
