@@ -36,6 +36,7 @@ _EMPTY: dict[str, Any] = {
     "progress": None,
     "error": None,
     "result": None,
+    "acknowledged": None,
 }
 
 
@@ -55,4 +56,16 @@ def cancel_active_run(registry=Depends(get_active_runs)) -> dict:
     """
     if not registry.cancel():
         raise HTTPException(status_code=404, detail="취소할 실행 중인 백테스트가 없다")
+    return {"ok": True}
+
+
+@router.post("/runs/active/dismiss")
+def dismiss_active_run(registry=Depends(get_active_runs)) -> dict:
+    """종료된 런의 상태 바를 "확인함"으로 접는다(연구실 ✕ 닫기). 슬롯은
+    비우지 않는다 — AI의 read_run_status가 읽을 사실(에러 텍스트·결과)은
+    남고, 화면만 접힌다. 확인할 종료 상태가 없으면(실행 중이거나 돈 적
+    없음) 404 — cancel의 404 관례와 동형.
+    """
+    if not registry.acknowledge():
+        raise HTTPException(status_code=404, detail="지울 종료된 백테스트 상태가 없다")
     return {"ok": True}

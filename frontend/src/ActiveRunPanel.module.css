@@ -47,6 +47,38 @@
   cursor: default;
 }
 
+/* 실행 중 승격 (실행현황 UI 스펙) — runItemActive와 같은 accent 팔레트로
+   "얇은 회색 한 줄"에서 벗어나 지금 무언가 돌고 있음이 한눈에 읽히게. */
+.running {
+  background: var(--accent-tint);
+  border-left: 3px solid var(--accent);
+}
+
+.running .text {
+  font-weight: 600;
+}
+
+/* 실행 중 펄스 도트 — 움직임 하나로 "살아 있음"을 말한다. 기존 토큰만. */
+.pulseDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: activeRunPulse 1.2s ease-in-out infinite;
+  vertical-align: baseline;
+}
+
+@keyframes activeRunPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
 /* 진행 바 (이슈 06) — App.module.css progressTrack/progressBar와 동형 토큰.
    .bar가 flex-wrap이라 basis 100%로 줄바꿈해 전체 폭을 쓴다. */
 .progressTrack {

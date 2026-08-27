@@ -19,11 +19,13 @@ import type { ActiveRunSnapshot } from "./api";
 const getRunRecord = vi.fn();
 const getActiveRun = vi.fn();
 const cancelActiveRun = vi.fn();
+const dismissActiveRun = vi.fn();
 
 vi.mock("./api", () => ({
   getRunRecord: (...args: unknown[]) => getRunRecord(...args),
   getActiveRun: (...args: unknown[]) => getActiveRun(...args),
   cancelActiveRun: (...args: unknown[]) => cancelActiveRun(...args),
+  dismissActiveRun: (...args: unknown[]) => dismissActiveRun(...args),
 }));
 
 const { LabView } = await import("./LabView");
@@ -77,6 +79,7 @@ beforeEach(() => {
   getRunRecord.mockReset();
   getActiveRun.mockReset();
   cancelActiveRun.mockReset();
+  dismissActiveRun.mockReset();
 });
 
 describe("연구실 — 실행 상태 폴링 on/off", () => {
@@ -291,6 +294,79 @@ describe("연구실 — 빠른 런은 onRunCompleted를 놓치지 않는다 (리
     await waitFor(() => expect(getActiveRun).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onRunCompleted).toHaveBeenCalledTimes(1));
     expect(onRunCompleted).toHaveBeenCalledWith(finished);
+  });
+});
+
+describe("연구실 — 종료 스냅샷 ✕ 닫기 (실행현황 UI 스펙)", () => {
+  const failed: ActiveRunSnapshot = {
+    ...EMPTY,
+    job_id: "job-1",
+    workspace: "ai/exp-1",
+    status: "error",
+    started_at: 100,
+    finished_at: 200,
+    error: "NAVER 401",
+  };
+
+  it("⚠ 실패 바의 ✕ → dismiss POST → 재조회가 acknowledged를 주면 바가 접힌다", async () => {
+    const user = userEvent.setup();
+    getActiveRun
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValue({ ...failed, acknowledged: true });
+    dismissActiveRun.mockResolvedValue(true);
+
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+    expect(await screen.findByText(/백테스트 실패/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "닫기" }));
+    expect(dismissActiveRun).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.queryByText(/백테스트 실패/)).not.toBeInTheDocument(),
+    );
+  });
+
+  it("✕가 새 런 시작과 경합해 거부되면(404→false) 재조회의 running 바를 그대로 그린다", async () => {
+    const user = userEvent.setup();
+    getActiveRun.mockResolvedValueOnce(failed).mockResolvedValue(running());
+    dismissActiveRun.mockResolvedValue(false);
+
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+    await user.click(await screen.findByRole("button", { name: "닫기" }));
+
+    expect(
+      await screen.findByRole("button", { name: /취소/ }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("연구실 — 실행 중 pane 안내 줄 (실행현황 UI 스펙)", () => {
+  it("실행 중이면 pane 상단에 안내가 뜨고, 어느 pane으로 바꿔도 유지된다", async () => {
+    const user = userEvent.setup();
+    getActiveRun.mockResolvedValue(running());
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+
+    expect(await screen.findByText(/진행은 위 진행 막대에서/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "진단" }));
+    expect(screen.getByText(/진행은 위 진행 막대에서/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "실험 목록" }));
+    expect(screen.getByText(/진행은 위 진행 막대에서/)).toBeInTheDocument();
+  });
+
+  it("실행 중에는 빈 목록을 '실험이 없습니다'로 단정하지 않는다 (3분법 보정)", async () => {
+    getActiveRun.mockResolvedValue(running());
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+
+    await screen.findByText(/진행은 위 진행 막대에서/);
+    expect(screen.queryByText(/실험이 없습니다/)).not.toBeInTheDocument();
+  });
+
+  it("종료 상태에서는 안내가 없다", async () => {
+    getActiveRun.mockResolvedValue(done());
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} showActiveRun />);
+
+    expect(await screen.findByText(/백테스트 완료/)).toBeInTheDocument();
+    expect(screen.queryByText(/진행은 위 진행 막대에서/)).not.toBeInTheDocument();
+    expect(screen.getByText(/실험이 없습니다/)).toBeInTheDocument();
   });
 });
 

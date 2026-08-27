@@ -409,6 +409,9 @@ export interface ActiveRunSnapshot {
   progress: ActiveRunProgress | null;
   error: string | null;
   result: ActiveRunResult | null;
+  /** 종료 스냅샷을 사용자가 ✕로 확인했는가 — true면 UI가 바를 접는다.
+   *  옵셔널: 서버는 항상 싣지만(_EMPTY 포함) 테스트 픽스처 호환용. */
+  acknowledged?: boolean | null;
 }
 
 export async function getActiveRun(): Promise<ActiveRunSnapshot> {
@@ -421,6 +424,18 @@ export async function getActiveRun(): Promise<ActiveRunSnapshot> {
  *  restoreSnapshot(chat.ts)과 같은 관례로 예외 대신 false를 돌려준다. */
 export async function cancelActiveRun(): Promise<boolean> {
   const res = await fetch(`${API_BASE}/runs/active/cancel`, {
+    method: "POST",
+  });
+  if (res.status === 404) return false;
+  if (!res.ok) throw await readError(res);
+  return true;
+}
+
+/** 종료된 런의 상태 바 닫기(✕) — 서버 acknowledge. 슬롯은 남아 AI의
+ *  read_run_status는 계속 사실을 본다. 확인할 종료 상태가 없으면(실행
+ *  중·돈 적 없음·새 런과 경합) 404 → false — cancelActiveRun과 동형 관례. */
+export async function dismissActiveRun(): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/runs/active/dismiss`, {
     method: "POST",
   });
   if (res.status === 404) return false;

@@ -137,3 +137,15 @@
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-soft);
 }
+
+/* 실행 중 pane 안내 (실행현황 UI 스펙) — 사용자가 지표/진단/실험 목록을
+   들여다보는 그 자리에서 위 진행 막대를 가리킨다. cancelNotice 동형 +
+   accent-tint(승격된 RunningBar와 같은 시각 언어). */
+.runningNotice {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 11px;
+  color: var(--text-body);
+  background: var(--accent-tint);
+  border-bottom: 1px solid var(--border-soft);
+}

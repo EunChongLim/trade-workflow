@@ -73,6 +73,10 @@ class _ActiveRun:
     # (위 job_id와 이름이 겹치지 않도록 여기서도 분명히 적는다). read_run_status가
     # "결과는 어디서 보나"를 알려줄 근거.
     result: dict[str, Any] | None = None
+    # 종료 스냅샷을 사용자가 UI(✕)로 "확인했다" — 사실의 삭제가 아니다.
+    # 슬롯을 비우면 AI의 read_run_status가 마지막 실패 컨텍스트를 잃으므로,
+    # 화면만 접고 사실은 남긴다. 새 런(start)이 새 슬롯을 만들며 자연 리셋.
+    acknowledged: bool = False
     # 테스트/내부 동기화 전용 — sleep 없이 "백그라운드 스레드가 끝났다"를
     # 기다리기 위한 신호. 공개 스냅샷(snapshot())에는 싣지 않는다.
     done_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -143,6 +147,20 @@ class ActiveRunRegistry:
             self._run.cancel_event.set()
             return True
 
+    def acknowledge(self) -> bool:
+        """종료(terminal) 스냅샷을 "확인함"으로 표시한다 — UI가 바를 접는 근거.
+
+        running이거나 돈 적이 없으면 False — running 슬롯은 확인 대상이 아니고
+        (그 자리는 [취소]가 쓴다), cancel_event는 어떤 경우에도 건드리지 않는다.
+        슬롯 자체는 보존한다: dismiss는 사실의 삭제가 아니라 확인 완료다
+        (read_run_status가 같은 슬롯을 읽는다).
+        """
+        with self._lock:
+            if self._run is None or self._run.status not in _TERMINAL_STATUSES:
+                return False
+            self._run.acknowledged = True
+            return True
+
     def snapshot(self) -> dict[str, Any] | None:
         """진행 중이면 그 상태, 아니면 마지막으로 끝난 런의 종료 상태. 아무 것도 없으면 None."""
         with self._lock:
@@ -160,6 +178,7 @@ class ActiveRunRegistry:
                 "progress": r.progress,
                 "error": r.error,
                 "result": r.result,
+                "acknowledged": r.acknowledged,
             }
 
     def wait_until_finished(self, job_id: str, timeout: float = 5.0) -> bool:

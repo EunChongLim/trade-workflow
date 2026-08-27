@@ -36,6 +36,10 @@ interface Props {
   snapshot: ActiveRunSnapshot | null;
   /** [취소] 클릭 → `POST /runs/active/cancel`. */
   onCancel: () => Promise<void>;
+  /** 종료 바의 ✕ 클릭 → `POST /runs/active/dismiss` — 서버 acknowledge.
+   *  running 바에는 절대 안 나온다(그 자리는 [취소]뿐 — 오클릭으로 54분
+   *  런의 정지 수단을 가리면 안 된다). */
+  onDismiss: () => Promise<void>;
 }
 
 /** running 스냅샷 하나를 진행 막대(+[취소])로 그린다 — "ok" 경로와 "폴링은
@@ -53,9 +57,16 @@ function RunningBar({
   const p = snapshot.progress;
   const hasCounts = p != null && p.done != null && p.total != null && p.total > 0;
   return (
-    <div className={styles.bar} role="status" aria-label="백테스트 진행">
+    // .running 승격(실행현황 UI 스펙) — "얇은 회색 한 줄"이 실행 중을 못
+    // 알리던 불만의 절반. accent 틴트+보더는 runItemActive와 같은 시각 언어.
+    <div
+      className={`${styles.bar} ${styles.running}`}
+      role="status"
+      aria-label="백테스트 진행"
+    >
       <span className={styles.text}>
-        🔄 <code>{snapshot.workspace ?? ""}</code> 백테스트 실행 중
+        <span className={styles.pulseDot} aria-hidden="true" />{" "}
+        <code>{snapshot.workspace ?? ""}</code> 백테스트 실행 중
         {p &&
           ` — ${p.phase}${
             p.done != null && p.total != null ? ` (${p.done}/${p.total})` : ""
@@ -91,7 +102,29 @@ function RunningBar({
   );
 }
 
-export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
+/** 종료 바 공용 ✕ — 스타일은 [취소]와 같은 .cancelButton 재사용(새 CSS 0줄).
+ *  running 바와는 상호배타라 혼동 여지가 없다(테스트로 고정). */
+function DismissX({ onDismiss }: { onDismiss: () => Promise<void> }) {
+  return (
+    <button
+      type="button"
+      className={styles.cancelButton}
+      onClick={() => void onDismiss()}
+      aria-label="닫기"
+      title="이 상태 표시 닫기"
+    >
+      ✕
+    </button>
+  );
+}
+
+export function ActiveRunPanel({
+  status,
+  error,
+  snapshot,
+  onCancel,
+  onDismiss,
+}: Props) {
   const [cancelling, setCancelling] = useState(false);
 
   // 아직 안 물어봤다 — 대부분의 순간(아무것도 안 돈다)과 시각적으로
@@ -126,6 +159,11 @@ export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
     return <RunningBar snapshot={snapshot} cancelling={cancelling} onCancel={handleCancel} />;
   }
 
+  // 종료 스냅샷을 사용자가 ✕로 확인했다 — 화면만 접는다. 사실(에러·결과)은
+  // 서버 슬롯에 남아 AI read_run_status가 계속 본다. 새 런이 시작되면
+  // acknowledged=False인 새 슬롯이 와 자연히 다시 그린다.
+  if (snapshot.acknowledged) return null;
+
   if (snapshot.status === "done") {
     const repeat = snapshot.result?.in_sample_repeat ?? 0;
     return (
@@ -137,11 +175,12 @@ export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
         {repeat >= 2 && (
           // 같은 구간을 반복해 맞추는 것이 AI 자율 실행의 가장 큰 위험이다.
           // 막지 않고 보이게 한다 (연구실 설계 §4) — 런 상한이 없어 이 경고가
-          // 유일한 브레이크.
+          // 유일한 브레이크. 자동 소멸은 없지만 명시적 ✕ 확인으로는 닫힌다.
           <strong className={styles.warnBadge}>
             같은 구간 {repeat}회째 — 과최적화 경고
           </strong>
         )}
+        <DismissX onDismiss={onDismiss} />
       </div>
     );
   }
@@ -153,6 +192,7 @@ export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
           ⚠ <code>{snapshot.workspace ?? ""}</code> 백테스트 실패 —{" "}
           {snapshot.error ?? "원인 미상"}
         </span>
+        <DismissX onDismiss={onDismiss} />
       </div>
     );
   }
@@ -163,6 +203,7 @@ export function ActiveRunPanel({ status, error, snapshot, onCancel }: Props) {
       <span className={styles.text}>
         ⏹ <code>{snapshot.workspace ?? ""}</code> 백테스트를 취소했습니다
       </span>
+      <DismissX onDismiss={onDismiss} />
     </div>
   );
 }

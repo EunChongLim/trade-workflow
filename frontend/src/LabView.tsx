@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import {
   cancelActiveRun,
+  dismissActiveRun,
   getActiveRun,
   getRunRecord,
   type ActiveRunSnapshot,
@@ -241,6 +242,28 @@ export function LabView({
       });
   }, []);
 
+  // 종료 바의 ✕(닫기) — 서버 acknowledge 후 재조회 1회. 낙관적 로컬 갱신을
+  // 하지 않는 이유: 새 런 시작과 경합해 404였을 수 있고, 그때 재조회는
+  // running 스냅샷을 돌려줘 진행 막대가 그대로 남는다(경합 안전).
+  // leftTabRef 가드는 handleCancelActiveRun과 동일(리뷰 sweep 5 재발 방지).
+  const handleDismissActiveRun = useCallback((): Promise<void> => {
+    return dismissActiveRun()
+      .then(() => {
+        if (leftTabRef.current) return undefined;
+        return getActiveRun();
+      })
+      .then((snap) => {
+        if (leftTabRef.current || !snap) return;
+        setActiveRun(snap);
+        setActiveRunStatus("ok");
+        setActiveRunError(undefined);
+      })
+      .catch(() => {
+        // dismiss/재조회 실패는 조용히 무시 — 바가 남아 있을 뿐이고, 다음
+        // 명시적 재진입이 기회다(cancel과 같은 관례).
+      });
+  }, []);
+
   // 선택된 런이 바뀌면 상세를 "아직 모름"으로 되돌린다 — 렌더 중 조정
   // (useState로 이전 값과 비교; ref는 렌더 중 못 읽는다, react-hooks/refs)
   // 이라 useEffect 본문에서 동기 setState를 호출하지 않는다
@@ -303,6 +326,7 @@ export function LabView({
           error={activeRunError}
           snapshot={activeRun}
           onCancel={handleCancelActiveRun}
+          onDismiss={handleDismissActiveRun}
         />
         {cancelNotice && <p className={styles.cancelNotice}>{cancelNotice}</p>}
         <div className={styles.graph}>{graphSlot}</div>
@@ -333,6 +357,16 @@ export function LabView({
           </button>
         </nav>
         <div className={styles.pane}>
+          {/* 실행 중 안내 (실행현황 UI 스펙) — 사용자가 pane을 보는 바로 그
+              자리에서 위 진행 막대를 가리킨다. 데이터는 지우지 않는다: 이전
+              런 결과는 실행 중 비교 대상으로 정당하고, 비우면 "없음"과 "새
+              게 오는 중"을 뭉갠다(3분법). */}
+          {activeRun?.status === "running" && (
+            <p className={styles.runningNotice}>
+              ● 백테스트 실행 중 — 진행은 위 진행 막대에서. 아래는 이전 런의
+              결과입니다.
+            </p>
+          )}
           {/* 상태 3분법 — 조종석과 같은 규약. "실패"와 "없음"과 "아직"을
               화면이 가르지 못하면 조종석 PRD가 잡아낸 결함이 재발한다.
               unknown은 **"아직 조회한 적 없음"**이지 "아직 실행한 적 없음"이
@@ -346,9 +380,13 @@ export function LabView({
           {runsStatus === "error" && (
             <LoadFailure what="실험 목록" message={runsError ?? ""} />
           )}
-          {runsStatus === "ok" && runs.length === 0 && (
-            <p className={styles.empty}>실험이 없습니다.</p>
-          )}
+          {/* 첫 런이 도는 중에 "없다"고 단정하지 않는다(3분법 보정) — 곧
+              생길 실험을 위 안내 줄이 이미 말하고 있다. */}
+          {runsStatus === "ok" &&
+            runs.length === 0 &&
+            activeRun?.status !== "running" && (
+              <p className={styles.empty}>실험이 없습니다.</p>
+            )}
           {runsStatus === "ok" && runs.length > 0 && pane === "runs" && (
             <ul className={styles.runList}>
               {runs.map((r) => (

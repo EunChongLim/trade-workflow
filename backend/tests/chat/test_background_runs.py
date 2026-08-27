@@ -111,6 +111,48 @@ def test_wait_until_finished_returns_true_immediately_for_unknown_job_id():
     assert registry.wait_until_finished("no-such-run", timeout=0.2) is True
 
 
+# ── acknowledge — 종료 스냅샷 "확인함" (연구실 ✕ 닫기, 실행현황 UI 스펙) ────
+# dismiss는 '사실의 삭제'가 아니라 'UI 확인 완료'다 — 슬롯을 비우면 AI의
+# read_run_status가 마지막 실패 컨텍스트를 잃으므로 플래그만 세운다.
+
+
+def test_acknowledge_marks_terminal_snapshot():
+    registry = ActiveRunRegistry()
+    run = registry.start("ai/exp-1")
+    registry.finish(run.job_id, status="error", error="NAVER 401")
+    assert registry.acknowledge() is True
+    snap = registry.snapshot()
+    assert snap["acknowledged"] is True
+    # 사실은 남는다 — AI가 읽을 에러 텍스트는 그대로.
+    assert snap["error"] == "NAVER 401"
+
+
+def test_acknowledge_refuses_while_running_and_keeps_cancel_alive():
+    """running 슬롯은 확인 대상이 아니다 — 그리고 취소 손잡이(cancel_event)는
+    어떤 경우에도 다치지 않는다(54분 런의 유일한 정지 수단)."""
+    registry = ActiveRunRegistry()
+    run = registry.start("ai/exp-1")
+    assert registry.acknowledge() is False
+    assert run.cancel_event.is_set() is False
+    assert registry.cancel() is True  # 취소는 여전히 산다
+
+
+def test_acknowledge_returns_false_when_nothing_ever_ran():
+    registry = ActiveRunRegistry()
+    assert registry.acknowledge() is False
+
+
+def test_new_run_resets_acknowledged():
+    """새 런은 acknowledged=False로 시작한다 — 별도 리셋 코드 없이 start()가
+    새 슬롯을 만드는 것으로 자연 리셋."""
+    registry = ActiveRunRegistry()
+    run = registry.start("ai/exp-1")
+    registry.finish(run.job_id, status="done")
+    assert registry.acknowledge() is True
+    registry.start("ai/exp-2")
+    assert registry.snapshot()["acknowledged"] is False
+
+
 # ── start_background_run — 스레드 통합 ──────────────────────────────────────
 
 

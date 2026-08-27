@@ -40,6 +40,7 @@ def test_get_active_is_empty_shape_when_nothing_ever_ran(tmp_path):
     assert body == {
         "job_id": None, "workspace": None, "status": None, "started_at": None,
         "finished_at": None, "progress": None, "error": None, "result": None,
+        "acknowledged": None,
     }
 
 
@@ -86,6 +87,43 @@ def test_cancel_returns_404_after_a_run_already_finished(tmp_path):
     c = TestClient(app)
 
     assert c.post("/runs/active/cancel").status_code == 404
+
+
+# ── POST /runs/active/dismiss — 종료 스냅샷 확인(✕ 닫기) ────────────────────
+
+
+def test_dismiss_acknowledges_a_finished_error_run(tmp_path):
+    app, stores = _app(tmp_path)
+    run = stores.active_runs.start("ai/exp-1")
+    stores.active_runs.finish(run.job_id, status="error", error="NAVER 401")
+    c = TestClient(app)
+
+    r = c.post("/runs/active/dismiss")
+
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+    body = c.get("/runs/active").json()
+    assert body["acknowledged"] is True
+    # 슬롯은 비우지 않는다 — AI read_run_status가 읽을 사실은 남는다.
+    assert body["status"] == "error"
+    assert body["error"] == "NAVER 401"
+
+
+def test_dismiss_returns_404_while_running_without_cancelling(tmp_path):
+    app, stores = _app(tmp_path)
+    stores.active_runs.start("ai/exp-1")
+    c = TestClient(app)
+
+    assert c.post("/runs/active/dismiss").status_code == 404
+    body = c.get("/runs/active").json()
+    assert body["status"] == "running"  # 실행에 아무 부작용 없음
+    assert c.post("/runs/active/cancel").status_code == 200  # 취소는 산다
+
+
+def test_dismiss_returns_404_when_nothing_ever_ran(tmp_path):
+    app, _stores = _app(tmp_path)
+    c = TestClient(app)
+    assert c.post("/runs/active/dismiss").status_code == 404
 
 
 class _CancelAwareRunner:

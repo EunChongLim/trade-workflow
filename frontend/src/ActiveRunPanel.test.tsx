@@ -35,6 +35,7 @@ describe("ActiveRunPanel — 조회 3분법", () => {
         status="unknown"
         snapshot={null}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(container).toBeEmptyDOMElement();
@@ -47,6 +48,7 @@ describe("ActiveRunPanel — 조회 3분법", () => {
         error="HTTP 502"
         snapshot={null}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
@@ -55,7 +57,7 @@ describe("ActiveRunPanel — 조회 3분법", () => {
 
   it("한 번도 안 돈 적 있으면(status=null) 조용히 빈다", () => {
     const { container } = render(
-      <ActiveRunPanel status="ok" snapshot={EMPTY} onCancel={() => Promise.resolve()} />,
+      <ActiveRunPanel status="ok" snapshot={EMPTY} onCancel={() => Promise.resolve()} onDismiss={() => Promise.resolve()} />,
     );
     expect(container).toBeEmptyDOMElement();
   });
@@ -86,6 +88,7 @@ describe("ActiveRunPanel — 실행 중", () => {
           },
         }}
         onCancel={onCancel}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/ai\/exp-1/)).toBeInTheDocument();
@@ -121,6 +124,7 @@ describe("ActiveRunPanel — 진행도 시각화 (이슈 06)", () => {
         status="ok"
         snapshot={RUNNING_WITH_PROGRESS}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/news_score 노드 처리 중/)).toBeInTheDocument();
@@ -132,6 +136,7 @@ describe("ActiveRunPanel — 진행도 시각화 (이슈 06)", () => {
         status="ok"
         snapshot={RUNNING_WITH_PROGRESS}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     const bar = screen.getByRole("progressbar");
@@ -153,6 +158,7 @@ describe("ActiveRunPanel — 진행도 시각화 (이슈 06)", () => {
           },
         }}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
@@ -175,6 +181,7 @@ describe("ActiveRunPanel — 완료 시 과최적화 경고 (C1 리뷰 Critical)
           result: { run_id: "r1", experiment_index: 4, in_sample_repeat: 2 },
         }}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/같은 구간 2회째/)).toBeInTheDocument();
@@ -195,6 +202,7 @@ describe("ActiveRunPanel — 완료 시 과최적화 경고 (C1 리뷰 Critical)
           result: { run_id: "r1", experiment_index: 4, in_sample_repeat: 1 },
         }}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.queryByText(/과최적화/)).not.toBeInTheDocument();
@@ -217,6 +225,7 @@ describe("ActiveRunPanel — 폴링 실패해도 running이면 [취소]가 살�
           started_at: 100,
         }}
         onCancel={onCancel}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     // 실패를 숨기지 않는다.
@@ -231,10 +240,84 @@ describe("ActiveRunPanel — 폴링 실패해도 running이면 [취소]가 살�
 
   it("status=error인데 스냅샷이 없거나 running이 아니면 실패만 보여준다(기존 계약 유지)", () => {
     render(
-      <ActiveRunPanel status="error" error="HTTP 502" snapshot={null} onCancel={() => Promise.resolve()} />,
+      <ActiveRunPanel status="error" error="HTTP 502" snapshot={null} onCancel={() => Promise.resolve()} onDismiss={() => Promise.resolve()} />,
     );
     expect(screen.getByText(/없다는 뜻이 아닙니다/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /취소/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("ActiveRunPanel — 종료 스냅샷 닫기 ✕ (실행현황 UI 스펙)", () => {
+  const ERROR_SNAP: ActiveRunSnapshot = {
+    ...EMPTY,
+    job_id: "job-1",
+    workspace: "ai/exp-1",
+    status: "error",
+    error: "NAVER 401",
+  };
+
+  it("done·error·cancelled 바에 ✕(닫기)가 있고 클릭하면 onDismiss를 부른다", async () => {
+    const user = userEvent.setup();
+    for (const status of ["done", "error", "cancelled"] as const) {
+      const onDismiss = vi.fn(() => Promise.resolve());
+      const { unmount } = render(
+        <ActiveRunPanel
+          status="ok"
+          snapshot={{
+            ...ERROR_SNAP,
+            status,
+            result:
+              status === "done"
+                ? { run_id: "r1", experiment_index: 1, in_sample_repeat: 1 }
+                : null,
+          }}
+          onCancel={() => Promise.resolve()}
+          onDismiss={onDismiss}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "닫기" }));
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      unmount();
+    }
+  });
+
+  it("acknowledged된 종료 스냅샷은 아무것도 그리지 않는다", () => {
+    const { container } = render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{ ...ERROR_SNAP, acknowledged: true }}
+        onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("running 바에는 ✕가 없다 — 그 자리는 [취소]뿐(오클릭 금지)", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{ ...ERROR_SNAP, status: "running", error: null }}
+        onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "닫기" })).toBeNull();
+    expect(screen.getByRole("button", { name: /취소/ })).toBeInTheDocument();
+  });
+
+  it("running 바는 승격 스타일(.running 클래스)을 가진다", () => {
+    render(
+      <ActiveRunPanel
+        status="ok"
+        snapshot={{ ...ERROR_SNAP, status: "running", error: null }}
+        onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
+      />,
+    );
+    expect(screen.getByRole("status", { name: "백테스트 진행" }).className).toMatch(
+      /running/,
+    );
   });
 });
 
@@ -251,6 +334,7 @@ describe("ActiveRunPanel — 오류·취소 종료", () => {
           error: "스펙이 백테스트가 아니다",
         }}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/백테스트 실패/)).toBeInTheDocument();
@@ -263,6 +347,7 @@ describe("ActiveRunPanel — 오류·취소 종료", () => {
         status="ok"
         snapshot={{ ...EMPTY, job_id: "job-1", workspace: "ai/exp-1", status: "cancelled" }}
         onCancel={() => Promise.resolve()}
+        onDismiss={() => Promise.resolve()}
       />,
     );
     expect(screen.getByText(/취소했습니다/)).toBeInTheDocument();
