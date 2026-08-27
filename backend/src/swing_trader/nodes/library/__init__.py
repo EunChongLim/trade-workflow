@@ -31,6 +31,7 @@ from .intraday import (
     VWAPPullbackFilterNode,
 )
 from .issue import IssueScoreNode
+from .news_score import NewsScoreNode
 from .liquidation import LiquidationSignalNode
 from .notify import TelegramNotifyOutputNode
 from .outputs import ExcelDownloadOutputNode, ResultListOutputNode
@@ -84,6 +85,7 @@ ALL_LIBRARY_NODES = [
     DemandScoreNode,
     TotalScoreNode,
     IssueScoreNode,
+    NewsScoreNode,
     ScoreThresholdFilterNode,
     TradingValueThresholdFilterNode,
     RSIRangeFilterNode,
@@ -131,6 +133,7 @@ __all__ = [
     "GoldenCrossFilterNode",
     "InstitutionNetBuyFilterNode",
     "IssueScoreNode",
+    "NewsScoreNode",
     "ListedPeriodFilterNode",
     "LiquidationSignalNode",
     "MarketCapRangeFilterNode",
