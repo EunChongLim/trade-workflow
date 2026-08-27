@@ -49,7 +49,9 @@ from .user_data import UserStoreRegistry
 
 # backend/.env 우선 로드 — KIS_DATA_APP_KEY/SECRET 등 비밀 값을 파일로 관리.
 # 이미 셸 환경변수가 설정돼 있으면 그대로 유지(override=False).
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+# EnvKeyStore 삭제 시 .env 폴백 복원(이슈 07)도 같은 파일을 본다.
+_DOTENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+load_dotenv(_DOTENV_PATH, override=False)
 
 # 무인 EOD 스케줄러의 배선 로그 — 틱마다 무엇을 했는지 남긴다(감사 P0 #7).
 _scheduler_logger = logging.getLogger("swing_trader.autotrade.tick")
@@ -336,7 +338,9 @@ app.state.accounts = AccountService(resolve_cache_dir())
 # (이슈 14 B항)이 스토어 조립 **전에** 한 번 돈다.
 # 런타임 API 키(설정 모달 표) — load_dotenv **뒤에** 적용해 스토어가 .env를
 # 덮는다(UI에서 고친 값 = 최신 의도). 동적 노드(ADR 0015)의 키 등록 면.
-app.state.env_keys = EnvKeyStore(resolve_cache_dir() / "env_keys.json")
+app.state.env_keys = EnvKeyStore(
+    resolve_cache_dir() / "env_keys.json", dotenv_path=_DOTENV_PATH
+)
 app.state.env_keys.apply_to_environ()
 
 # 노드 빌드 레지스트리(ADR 0015) — 저장소가 하나라 프로세스 전역 1개. import

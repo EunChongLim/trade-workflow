@@ -8,8 +8,8 @@
 - 저장: 로컬 플레인텍스트 JSON(KIS ``.env``와 동일 신뢰 모델 — ADR 0009의
   oauth_token.json과 같은 결).
 - 우선순위: **이 스토어가 .env보다 나중에 적용**된다(UI에서 고친 값 = 최신 의도).
-  같은 키가 .env에도 있으면 스토어 값이 덮고, 스토어에서 삭제하면 os.environ에서
-  빠진다(.env 값 복귀는 다음 재시작 — delete docstring 참조).
+  같은 키가 .env에도 있으면 스토어 값이 덮고, 스토어에서 삭제하면 .env 값이
+  즉시 복귀한다(이슈 07 — dotenv_path 배선 시; delete docstring 참조).
 - 조회는 마스킹 미리보기만 — 값 전문은 API로 되돌려주지 않는다(수정 = 덮어쓰기).
 - ``ANTHROPIC_API_KEY``는 등록 거부: 이 앱은 Claude를 OAuth(키 0원)로 쓰고
   채팅 어댑터가 이 키를 프로세스에서 제거한다(ADR 0010) — 등록을 허용하면
@@ -23,6 +23,8 @@ import os
 import re
 import threading
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 _NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _VALUE_MAX = 4096
@@ -44,8 +46,10 @@ def _preview(value: str) -> str:
 
 
 class EnvKeyStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, dotenv_path: Path | None = None) -> None:
         self._path = Path(path)
+        # 삭제 시 .env 폴백 복원용(이슈 07) — 없으면 복원 없이 unset만 한다.
+        self._dotenv_path = Path(dotenv_path) if dotenv_path is not None else None
         self._lock = threading.Lock()
         self._data: dict[str, str] = self._load()
 
@@ -97,17 +101,31 @@ class EnvKeyStore:
             os.environ[name] = value
 
     def delete(self, name: str) -> None:
-        """삭제 — os.environ에서도 뺀다.
+        """삭제 — 같은 키가 .env에 있으면 즉시 그 값으로 되돌리고(이슈 07,
+        재시작 불필요 계약을 삭제에도 지킨다), 없으면 os.environ에서 뺀다.
 
-        같은 키가 .env에도 있었다면 다음 재시작 때 .env 값이 돌아온다
-        (load_dotenv는 기동 시 1회 — 프로세스 생존 중엔 복원 경로가 없다).
+        스토어가 덮기 전에 셸 환경변수로 들어온 값은 복원할 수 없다 — set()이
+        os.environ을 직접 덮어 원래 값이 남지 않는다(.env와 달리 재독 경로 없음).
         """
         with self._lock:
             if name not in self._data:
                 raise ValueError(f"등록된 키 {name!r}이 없다")
             del self._data[name]
             self._save()
-            os.environ.pop(name, None)
+            fallback = self._dotenv_fallback(name)
+            if fallback is not None:
+                os.environ[name] = fallback
+            else:
+                os.environ.pop(name, None)
+
+    def _dotenv_fallback(self, name: str) -> str | None:
+        if self._dotenv_path is None:
+            return None
+        try:
+            value = dotenv_values(self._dotenv_path).get(name)
+        except OSError:
+            return None
+        return value if isinstance(value, str) else None
 
     def apply_to_environ(self) -> None:
         """기동 시 1회 — 저장된 키 전부를 os.environ에 반영 (load_dotenv 뒤에)."""

@@ -69,3 +69,37 @@ def test_anthropic_api_key_refused(store):
 def test_delete_unknown_raises(store):
     with pytest.raises(ValueError):
         store.delete("NOPE")
+
+
+def test_delete_restores_dotenv_fallback(tmp_path, monkeypatch):
+    """이슈 07 — 같은 키가 .env에도 있으면 삭제 즉시 .env 값으로 되돌린다.
+
+    예전엔 os.environ에서 빼기만 해서 다음 재시작까지 .env 값이 죽어 있었다
+    (스토어로 덮은 순간부터 재시작 전까지 원래 키가 무효) — 재시작 불필요가
+    이 스토어의 존재 이유라 삭제도 같은 계약을 지킨다.
+    """
+    monkeypatch.delenv("TEST_DYN_KEY3", raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("TEST_DYN_KEY3=from-dotenv\n", encoding="utf-8")
+    store = EnvKeyStore(tmp_path / "k.json", dotenv_path=dotenv)
+
+    store.set("TEST_DYN_KEY3", "from-store")
+    import os
+    assert os.environ["TEST_DYN_KEY3"] == "from-store"
+
+    store.delete("TEST_DYN_KEY3")
+    assert os.environ["TEST_DYN_KEY3"] == "from-dotenv"
+    monkeypatch.delenv("TEST_DYN_KEY3", raising=False)
+
+
+def test_delete_without_dotenv_fallback_unsets(tmp_path, monkeypatch):
+    """.env에 없는 키의 삭제는 지금처럼 os.environ에서 빠진다."""
+    monkeypatch.delenv("TEST_DYN_KEY4", raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("OTHER_KEY=x\n", encoding="utf-8")
+    store = EnvKeyStore(tmp_path / "k.json", dotenv_path=dotenv)
+
+    store.set("TEST_DYN_KEY4", "v")
+    store.delete("TEST_DYN_KEY4")
+    import os
+    assert "TEST_DYN_KEY4" not in os.environ
