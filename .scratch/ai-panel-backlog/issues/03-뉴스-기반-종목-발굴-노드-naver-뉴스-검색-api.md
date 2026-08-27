@@ -1,6 +1,6 @@
 # 뉴스 기반 종목 발굴 노드 — Naver 뉴스 검색 API
 
-Status: needs-triage
+Status: resolved
 Source: 앱 내 AI 패널 (ADR 0010)
 
 # 뉴스 기반 종목 발굴 노드
@@ -24,3 +24,7 @@ Source: 앱 내 AI 패널 (ADR 0010)
 ## 우선순위
 뉴스 기반 단타 전략의 핵심 발굴 수단 — 현재 노드 부재로 전략 구성 불가.
 
+
+---
+
+**Resolved (2026-08-27)**: ADR 0015 노드 빌드 파이프라인 라이브 E2E로 구현 완료 — 빌드 잡이 `news_score` 노드 + `naver_news` 어댑터를 worktree에서 구현, 게이트(pytest 1967·ruff·diff 경계) 통과 후 master 머지 (`a530c10`).
