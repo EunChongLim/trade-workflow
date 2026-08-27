@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -25,8 +26,20 @@ _GATES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def _default_runner(argv, *, cwd):
+    # Windows 라이브 실측(E2E 3차): pytest가 콘솔 인코딩(cp949)으로 한글을 찍으면
+    # utf-8 디코더 스레드가 UnicodeDecodeError로 죽어 **출력 전체가 증발**했다 —
+    # 게이트 실패 사유가 빈 문자열이 된다. 자식에 UTF-8을 강제하고(PYTHONUTF8·
+    # PYTHONIOENCODING), 그래도 섞여 드는 바이트는 replace로 살린다 — 출력은
+    # 진단 자료라 한 글자 깨짐이 전체 증발보다 낫다.
+    env = os.environ | {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     return subprocess.run(  # noqa: S603 — argv는 내부 구성(게이트 커맨드)이라 신뢰
-        list(argv), cwd=cwd, capture_output=True, text=True, encoding="utf-8"
+        list(argv),
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
     )
 
 

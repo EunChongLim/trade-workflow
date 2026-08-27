@@ -18,6 +18,7 @@ write(finish) 하나를 가진다 — 스레드가 죽었는데 슬롯이 "build
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +31,19 @@ from .worktree import GitWorktree
 logger = logging.getLogger(__name__)
 
 _MAX_ATTEMPTS = 2  # 최초 1회 + 재시도 1회 (스펙 §3.5 — 토큰 낭비 상한)
+
+
+def _seed_runtime_files(repo_root: Path, worktree: Path) -> None:
+    """gitignore된 런타임 파일을 worktree에 심는다.
+
+    라이브 실측(E2E 3차): worktree에는 ``backend/.env``(KIS·DART 키)가 없어서
+    **깨끗한 master조차** 게이트 pytest의 lifespan 계열이 92 error로 죽었다 —
+    빌더가 무엇을 만들었든 게이트가 항상 실패하는 구조였다. .env는 gitignore라
+    diff 경계·머지에 실리지 않는다(빌더 규약도 키 하드코딩을 금지한다).
+    """
+    src = Path(repo_root) / "backend" / ".env"
+    if src.exists():
+        shutil.copy2(src, Path(worktree) / "backend" / ".env")
 
 
 def start_build_job(
@@ -54,6 +68,7 @@ def start_build_job(
         wt = worktree_factory(repo_root=repo_root, build_id=build_id)
         try:
             worktree = wt.create()
+            _seed_runtime_files(repo_root, worktree)
             builder.build(worktree, requirement_md, retry_context)
             registry.set_stage(build_id, "testing")
             violations = check_boundary(wt.changed_files())

@@ -158,6 +158,30 @@ def test_builder_exception_fails_after_retry(repo, registry):
     assert "크래시" in snap["error"]
 
 
+def test_env_seeded_into_worktree(repo, registry):
+    """gitignore된 backend/.env가 worktree에 심어진다 — 라이브 실측: 없으면
+    게이트 pytest의 lifespan 계열이 KIS 키 부재로 92 error(깨끗한 master도 실패)."""
+    (repo / "backend").mkdir()
+    (repo / "backend" / "keep.txt").write_text("x", encoding="utf-8")
+    (repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "backend dir")
+    (repo / "backend" / ".env").write_text("KEY=1\n", encoding="utf-8")
+
+    seen = {}
+
+    class EnvCheckBuilder(FakeBuilder):
+        def build(self, worktree, requirement_md, retry_context):
+            seen["env"] = (Path(worktree) / "backend" / ".env").exists()
+            super().build(worktree, requirement_md, retry_context)
+
+    snap = _run(registry, repo, EnvCheckBuilder(), _gates_seq([(True, "")]))
+    assert seen["env"] is True
+    assert snap["status"] == "ready"
+    # .env는 gitignore라 머지에 실리지 않는다 — 원본 그대로
+    assert (repo / "backend" / ".env").read_text(encoding="utf-8") == "KEY=1\n"
+
+
 def test_no_commits_is_failure(repo, registry):
     builder = FakeBuilder(commit=False)
     # 미커밋 변경은 diff 경계는 통과하지만 머지할 커밋이 없다 → 실패

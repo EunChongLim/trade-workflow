@@ -73,6 +73,8 @@ class GitWorktree:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            # cp949 바이트가 섞여도 출력이 증발하지 않게 (gates._default_runner와 동일 실측)
+            errors="replace",
         )
         if proc.returncode != 0:
             raise RuntimeError(
