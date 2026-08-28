@@ -295,10 +295,20 @@ export const PipelineCanvas = forwardRef<PipelineCanvasHandle, PipelineCanvasPro
       </ReactFlow>
       {nodes.length === 0 && (
         <div className={styles.emptyHint}>
-          <p className={styles.emptyHintLine}>
-            왼쪽 라이브러리에서 노드를 끌어다 놓거나, 캔버스를 더블클릭해 추가하세요.
-          </p>
-          <p className={styles.emptyHintLine}>단축키는 <kbd>?</kbd></p>
+          {readOnly ? (
+            // 읽기전용(연구실 거울 등)에는 라이브러리도 편집도 없다 —
+            // 편집용 안내를 그대로 내보내면 있지도 않은 조작을 시키게 된다.
+            <p className={styles.emptyHintLine}>
+              아직 노드가 없습니다 — 스펙이 만들어지면 그래프가 여기에 나타납니다.
+            </p>
+          ) : (
+            <>
+              <p className={styles.emptyHintLine}>
+                왼쪽 라이브러리에서 노드를 끌어다 놓거나, 캔버스를 더블클릭해 추가하세요.
+              </p>
+              <p className={styles.emptyHintLine}>단축키는 <kbd>?</kbd></p>
+            </>
+          )}
         </div>
       )}
       {addPopover && (
