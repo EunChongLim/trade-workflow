@@ -74,6 +74,11 @@ export interface AppSettings {
 // ── 런타임 API 키 (설정 모달 표, owner 전용) — 동적 노드의 키 등록 ──────────
 
 export interface EnvKeyEntry {
+  /** 실제로 쓰이는 값의 출처 — 스토어(설정에서 저장)가 .env보다 우선한다.
+   *  .env 키를 숨기면 "키가 없다"로 읽혀 유효한 키를 덮는 사고가 난다. */
+  source: "store" | "dotenv";
+  /** 스토어 값이 같은 이름의 .env 값을 덮는 중 — 삭제하면 .env 값 복원. */
+  overrides_dotenv: boolean;
   name: string;
   /** 마스킹 미리보기 — 값 전문은 서버가 내려주지 않는다(수정=덮어쓰기). */
   preview: string;

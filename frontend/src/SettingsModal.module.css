@@ -261,3 +261,16 @@
   border-bottom: 1px solid var(--border, #3333);
   vertical-align: middle;
 }
+
+/* 키 출처 라벨 — ".env"(파일에서 옴) / ".env 값을 덮는 중"(스토어 우선). */
+.envKeySourceBadge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  vertical-align: middle;
+}

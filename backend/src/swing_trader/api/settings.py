@@ -256,8 +256,12 @@ class EnvKeyBody(BaseModel):
 
 @router.get("/settings/env-keys")
 def list_env_keys(request: Request, _owner=Depends(require_owner)) -> list[dict]:
-    """등록된 키 목록 — 이름 + 마스킹 미리보기(값 전문은 내려가지 않는다)."""
-    return _env_keys_or_503(request).list()
+    """실효 키 목록 — 스토어 키 + .env 키(출처 라벨), 마스킹 미리보기만.
+
+    .env 키를 숨기면 "키가 하나도 없다"로 읽혀, 이미 유효한 키를 새 (잘못된)
+    값으로 조용히 덮는 사고가 난다(2026-08-28 NAVER 401 실사고).
+    """
+    return _env_keys_or_503(request).list_effective()
 
 
 @router.put("/settings/env-keys")
@@ -273,7 +277,7 @@ def put_env_key(
     # os.environ 반영이 끝난 뒤 — KIS 키면 살아있는 클라이언트를 재조립한다
     # (이슈 07 후속: KIS만 기동 시 from_env 1회 조립이라 핫 반영이 안 통했다).
     maybe_reload_kis(request.app, body.name)
-    return store.list()
+    return store.list_effective()
 
 
 @router.delete("/settings/env-keys/{name}")
@@ -288,4 +292,4 @@ def delete_env_key(
     # 삭제도 자격증명 변경이다 — .env 폴백이 복원됐으면 그 키로, 없으면 데이터는
     # 마지막 유효 클라이언트 유지·거래는 None (kis_reload 모듈 docstring).
     maybe_reload_kis(request.app, name)
-    return store.list()
+    return store.list_effective()

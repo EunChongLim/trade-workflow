@@ -763,8 +763,10 @@ export function EnvKeysSection() {
       <h4 className={styles.sectionTitle}>API 키 (환경변수)</h4>
       <p className={styles.hint}>
         노드가 쓰는 외부 API 키를 등록합니다 — 저장 즉시 적용되며 재시작이
-        필요 없습니다. 값은 보안상 끝 4자리만 표시되고, 수정은 새 값을 입력해
-        덮어씁니다. (Claude는 구독 인증이라 ANTHROPIC_API_KEY는 등록 불가)
+        필요 없습니다. <code>.env</code> 파일의 키도 함께 표시되며, 여기서
+        저장한 값이 <code>.env</code>보다 우선합니다. 값은 보안상 끝 4자리만
+        표시되고, 수정은 새 값을 입력해 덮어씁니다. (Claude는 구독 인증이라
+        ANTHROPIC_API_KEY는 등록 불가)
       </p>
       {keys !== null && keys.length > 0 && (
         <table className={styles.envKeysTable}>
@@ -780,7 +782,20 @@ export function EnvKeysSection() {
             {keys.map((k) => (
               <tr key={k.name}>
                 <td>
-                  <code>{k.name}</code>
+                  <code>{k.name}</code>{" "}
+                  {/* 출처 — .env의 기존 키가 안 보이면 "키가 없다"로 읽혀
+                      유효한 키를 덮는 사고가 난다(2026-08-28 NAVER 401). */}
+                  {k.source === "dotenv" && (
+                    <span className={styles.envKeySourceBadge}>.env</span>
+                  )}
+                  {k.overrides_dotenv && (
+                    <span
+                      className={styles.envKeySourceBadge}
+                      title="설정에서 저장한 값이 .env의 같은 키보다 우선 적용되고 있습니다 — 삭제하면 .env 값으로 복원됩니다"
+                    >
+                      .env 값을 덮는 중
+                    </span>
+                  )}
                 </td>
                 <td>{k.preview}</td>
                 <td>
@@ -805,14 +820,23 @@ export function EnvKeysSection() {
                   >
                     저장
                   </button>{" "}
-                  <button
-                    type="button"
-                    className={styles.authButton}
-                    disabled={busy}
-                    onClick={() => apply(deleteEnvKey(k.name))}
-                  >
-                    삭제
-                  </button>
+                  {/* .env 파일 키는 스토어 항목이 아니라 삭제 대상이 아니다 —
+                      .env는 파일에서 직접 관리한다. */}
+                  {k.source === "store" && (
+                    <button
+                      type="button"
+                      className={styles.authButton}
+                      disabled={busy}
+                      title={
+                        k.overrides_dotenv
+                          ? "삭제하면 .env 값으로 즉시 복원됩니다"
+                          : undefined
+                      }
+                      onClick={() => apply(deleteEnvKey(k.name))}
+                    >
+                      삭제
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

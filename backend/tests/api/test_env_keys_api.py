@@ -23,14 +23,35 @@ def test_put_list_delete_roundtrip(tmp_path, monkeypatch):
     c = TestClient(_app(tmp_path))
     r = c.put("/settings/env-keys", json={"name": "TEST_API_DYN", "value": "secret1234"})
     assert r.status_code == 200
-    assert r.json() == [{"name": "TEST_API_DYN", "preview": "****1234"}]
+    assert r.json() == [
+        {"name": "TEST_API_DYN", "preview": "****1234", "source": "store",
+         "overrides_dotenv": False}
+    ]
     assert os.environ["TEST_API_DYN"] == "secret1234"  # 핫 반영
 
     assert c.get("/settings/env-keys").json() == [
-        {"name": "TEST_API_DYN", "preview": "****1234"}
+        {"name": "TEST_API_DYN", "preview": "****1234", "source": "store",
+         "overrides_dotenv": False}
     ]
     assert c.delete("/settings/env-keys/TEST_API_DYN").json() == []
     assert "TEST_API_DYN" not in os.environ
+
+
+def test_get_lists_dotenv_keys_and_delete_of_dotenv_key_is_404(tmp_path):
+    """설정 화면이 .env의 기존 키도 보여준다(출처 라벨) — "키가 없다"로 읽혀
+    유효한 키를 덮어쓰는 실사고 재발 방지. .env 키는 스토어에 없으므로
+    DELETE 대상은 아니다(404) — 삭제는 스토어 항목에만 있다."""
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("NAVER_API_T=dotenv-value-7777\n", encoding="utf-8")
+    app, _stores = scoped_app(settings_router, root=tmp_path)
+    app.state.env_keys = EnvKeyStore(tmp_path / "env_keys.json", dotenv_path=dotenv)
+    c = TestClient(app)
+
+    assert c.get("/settings/env-keys").json() == [
+        {"name": "NAVER_API_T", "preview": "****7777", "source": "dotenv",
+         "overrides_dotenv": False}
+    ]
+    assert c.delete("/settings/env-keys/NAVER_API_T").status_code == 404
 
 
 def test_validation_and_forbidden(tmp_path):

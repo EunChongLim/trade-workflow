@@ -82,6 +82,43 @@ class EnvKeyStore:
                 for name, value in sorted(self._data.items())
             ]
 
+    def list_effective(self) -> list[dict[str, object]]:
+        """실효 키 목록 — 스토어 키와 .env 키를 한 표로.
+
+        설정 화면이 스토어만 보여주면 .env에 이미 유효한 키가 있어도 "키가
+        하나도 없다"로 읽힌다 — 그 상태에서 새로 입력한 (잘못된) 값이 유효한
+        .env 값을 조용히 덮은 실사고(2026-08-28 NAVER 401)의 뿌리 교정.
+        source가 실제로 쓰이는 값의 출처(스토어가 .env보다 우선)이고,
+        overrides_dotenv는 스토어 값이 .env 값을 덮는 중임을 알린다.
+        _FORBIDDEN 키는 .env에 있어도 안 싣는다 — 프로세스에서 제거되는 키를
+        '실효'로 보여주면 거짓말이 된다(ADR 0010의 ANTHROPIC_API_KEY).
+        """
+        dotenv: dict[str, str] = {}
+        if self._dotenv_path is not None:
+            try:
+                dotenv = {
+                    k: v
+                    for k, v in dotenv_values(self._dotenv_path).items()
+                    if isinstance(v, str) and k not in _FORBIDDEN
+                }
+            except OSError:
+                dotenv = {}
+        with self._lock:
+            rows: list[dict[str, object]] = []
+            for name in sorted(set(self._data) | set(dotenv)):
+                in_store = name in self._data
+                rows.append(
+                    {
+                        "name": name,
+                        "preview": _preview(
+                            self._data[name] if in_store else dotenv[name]
+                        ),
+                        "source": "store" if in_store else "dotenv",
+                        "overrides_dotenv": in_store and name in dotenv,
+                    }
+                )
+            return rows
+
     def set(self, name: str, value: str) -> None:
         """추가/수정 — 저장과 동시에 os.environ 핫 반영."""
         if not _NAME_PATTERN.fullmatch(name or ""):
