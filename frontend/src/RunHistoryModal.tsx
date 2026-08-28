@@ -527,7 +527,20 @@ export function RunHistoryModal({
                         />
                       </td>
                       <td className={styles.experimentIndex}>
-                        {it.experiment_index > 0 ? it.experiment_index : "—"}
+                        {/* workspace ≠ origin = 이 캔버스의 대화에서 AI가 다른
+                            캔버스(ai/*)에서 돌린 대리 실행 (이슈 09) — 순번은
+                            그 캔버스의 것이라 대신 출처를 밝힌다. */}
+                        {it.origin != null && it.origin !== it.workspace ? (
+                          <span
+                            title={`AI가 이 캔버스의 대화에서 시켜 ${it.workspace ?? "?"}에서 실행한 런`}
+                          >
+                            AI
+                          </span>
+                        ) : it.experiment_index > 0 ? (
+                          it.experiment_index
+                        ) : (
+                          "—"
+                        )}
                       </td>
                       <td>
                         {fmtAt(it.at)}

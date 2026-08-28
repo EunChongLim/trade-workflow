@@ -69,6 +69,7 @@ class BacktestRunner:
         spec: PipelineSpec,
         *,
         workspace: str,
+        origin: str | None = None,
         cancel_event: threading.Event | None = None,
         progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> RunRecord:
@@ -163,5 +164,9 @@ class BacktestRunner:
             cancel_event=cancel_event,
         )
         return self._run_history.record(
-            spec, result, workspace=workspace, daily_node_counts=daily_counts or None
+            spec,
+            result,
+            workspace=workspace,
+            daily_node_counts=daily_counts or None,
+            origin=origin,
         )

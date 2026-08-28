@@ -188,6 +188,66 @@ def test_list_for_returns_newest_first_filtered():
     assert h.list_for("user/none") == []
 
 
+def test_record_with_origin_appears_in_origin_canvas_list():
+    """AI 대리 실행(ai/*) 런은 실행을 요청한 대화 캔버스의 목록에도 나타난다.
+
+    캔버스 스코프화가 만든 UX 맹점(이슈 ai-panel-backlog/09): AI가 ai/exp-1에서
+    돌린 런을 draft 대화에서 시켰다면, 사용자는 draft 실험 목록에서 그 결과를
+    찾을 수 있어야 한다. ai/ 캔버스 자신의 목록에서도 그대로 보인다.
+    """
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="ai/exp-1", origin="draft")
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+
+    recs = h.list_for("draft")
+    assert len(recs) == 2  # 자기 런 + 대리 실행 런, 최신순
+    assert recs[0].workspace == "draft"
+    assert recs[1].workspace == "ai/exp-1" and recs[1].origin == "draft"
+    assert len(h.list_for("ai/exp-1")) == 1
+    # 무관한 캔버스에는 새지 않는다
+    assert h.list_for("user/other") == []
+
+
+def test_latest_for_includes_origin_matched_run():
+    """read_backtest_result의 '현재 캔버스 최신 런' 경로도 대리 실행을 본다 —
+    draft 대화에서 시킨 ai/ 런이 끝난 직후 "결과 어때?"가 바로 답해진다."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="ai/exp-1", origin="draft")
+    rec = h.latest_for("draft", 0)
+    assert rec is not None and rec.workspace == "ai/exp-1"
+
+
+def test_origin_survives_persistence_and_legacy_lines_default_none(tmp_path: Path):
+    """origin은 JSONL 왕복에서 보존되고, 필드가 없던 구 라인은 None으로 로드된다."""
+    import json as _json
+
+    p = tmp_path / "run_history.jsonl"
+    h = RunHistory(maxlen=5, path=p)
+    h.record(_spec_with_trade(), _result(), workspace="ai/exp-1", origin="draft")
+    h2 = RunHistory(maxlen=5, path=p)
+    assert h2.latest(0).origin == "draft"
+    assert len(h2.list_for("draft")) == 1  # 재시작 후에도 편입 유지
+
+    d = _json.loads(p.read_text(encoding="utf-8").strip().splitlines()[-1])
+    d.pop("origin", None)
+    p.write_text(_json.dumps(d, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert RunHistory(maxlen=5, path=p).latest(0).origin is None
+
+
+def test_experiment_counter_counts_by_target_workspace_not_origin():
+    """순번·in-sample 반복은 실행된 캔버스의 사실 — 대리 실행이 원 캔버스의
+    카운터를 밀지 않고, ai/ 캔버스는 자기 순번을 갖는다."""
+    h = RunHistory(maxlen=10)
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+    h.record(_spec_with_trade(), _result(), workspace="ai/exp-1", origin="draft")
+    h.record(_spec_with_trade(), _result(), workspace="draft")
+
+    draft_runs = [r for r in h.list_for("draft") if r.workspace == "draft"]
+    assert [r.experiment_index for r in draft_runs] == [2, 1]  # 최신순
+    ai_run = h.list_for("ai/exp-1")[0]
+    assert ai_run.experiment_index == 1
+
+
 def test_record_binds_workspace_and_run_id():
     h = RunHistory(maxlen=5)
     h.record(_spec_with_trade(), _result(), workspace="user/gc")

@@ -30,7 +30,7 @@ class _BlockingProgressRunner:
         self._release_event = release_event
         self.progress_calls: list[dict] = []
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         if progress is not None:
             payload = {
                 "tool": "run_backtest", "workspace": workspace, "node_id": "bt",

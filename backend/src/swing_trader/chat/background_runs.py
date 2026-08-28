@@ -200,6 +200,7 @@ def start_background_run(
     spec: Any,
     *,
     workspace: str,
+    origin: str | None = None,
 ) -> dict[str, Any]:
     """``runner.run()``을 데몬 스레드로 감싸 턴 밖에서 계속 돌린다. 반환은 즉시.
 
@@ -224,6 +225,7 @@ def start_background_run(
                 rec = runner.run(
                     spec,
                     workspace=workspace,
+                    origin=origin,
                     cancel_event=run.cancel_event,
                     progress=_progress,
                 )

@@ -36,6 +36,11 @@ class RunRecord:
     workspace: str | None  # 캔버스 키 — None=외부 호출(워크스페이스 미상)
     reference_time: date | None
     node_row_counts: dict[str, int]
+    # 실행을 **요청한** 대화의 캔버스 키 — AI가 draft 대화에서 ai/exp-1을 돌리면
+    # workspace="ai/exp-1", origin="draft". 원 캔버스 실험 목록 편입의 근거
+    # (.scratch/ai-panel-backlog/issues/09). None=사용자 직접 실행(요청 주체 =
+    # workspace 자신)이거나 이 필드가 없던 시절의 기록.
+    origin: str | None = None
     trade_summaries: list[dict[str, Any]] = field(default_factory=list)
     # 스펙 스냅샷 — 노드별 {id, type, params} + edges (구 스키마 라인은 빈 리스트).
     # edges는 이력 모달 플로우 시각화용 (.scratch/history-monitor-merge/issues/01).
@@ -118,6 +123,7 @@ def _from_json_line(line: str) -> RunRecord | None:
                 date.fromisoformat(d["reference_time"]) if d.get("reference_time") else None
             ),
             node_row_counts=d.get("node_row_counts") or {},
+            origin=d.get("origin"),
             trade_summaries=d.get("trade_summaries") or [],
             spec_nodes=d.get("spec_nodes") or [],
             spec_edges=d.get("spec_edges") or [],
@@ -232,12 +238,18 @@ class RunHistory:
         result: PipelineResult,
         workspace: str | None = None,
         daily_node_counts: dict[str, list[dict[str, Any]]] | None = None,
+        origin: str | None = None,
     ) -> RunRecord:
         """실행 결과를 기록한다.
 
         ``daily_node_counts``: API 계층이 진행 이벤트에서 누적한 trade 노드별
         일별 카운트 — 거래 0건 런은 trade 결과 행이 없어 행-lift가 유실되므로
         그 폴백. 행에 실려 있으면(정상 런) 행-lift가 단일 진실로 우선한다.
+
+        ``origin``: 실행을 요청한 대화의 캔버스 키(AI 대리 실행) — 조회
+        (``list_for``/``latest_for``)에서 그 캔버스의 목록에 편입된다.
+        실험 카운터는 여기 관여하지 않는다: 순번·in-sample 반복은 실행된
+        캔버스(workspace)의 사실이다.
         """
         trade_ids = [n.id for n in spec.nodes if n.type == "trade"]
         spec_dump = spec.model_dump(mode="json")
@@ -261,6 +273,7 @@ class RunHistory:
                 node_row_counts={
                     nid: len(rows) for nid, rows in result.node_results.items()
                 },
+                origin=origin,
                 trade_summaries=_build_summaries(result, trade_ids, daily_node_counts),
                 spec_nodes=spec_nodes,
                 spec_edges=spec_edges,
@@ -322,18 +335,26 @@ class RunHistory:
                 return None
             return self._records[len(self._records) - 1 - index]
 
+    @staticmethod
+    def _belongs_to(rec: RunRecord, workspace: str) -> bool:
+        """이 런이 해당 캔버스의 목록에 속하는가 — 실행된 캔버스이거나, 그
+        캔버스의 대화에서 요청된 대리 실행(origin)이거나 (이슈 09). 사용자
+        표면(GET /run-history)과 AI 도구(list_runs·read_backtest_result)가
+        같은 술어를 타야 둘이 다른 목록을 보지 않는다."""
+        return rec.workspace == workspace or rec.origin == workspace
+
     def latest_for(self, workspace: str, index: int = 0) -> RunRecord | None:
         """해당 캔버스 키의 최신 — index=0이 가장 최근. 없으면 None."""
         if index < 0:
             return None
         with self._lock:
-            matched = [r for r in reversed(self._records) if r.workspace == workspace]
+            matched = [r for r in reversed(self._records) if self._belongs_to(r, workspace)]
         return matched[index] if index < len(matched) else None
 
     def list_for(self, workspace: str) -> list[RunRecord]:
         """해당 캔버스 키의 전체 이력 — 최신순. 실행 이력 REST의 데이터원."""
         with self._lock:
-            return [r for r in reversed(self._records) if r.workspace == workspace]
+            return [r for r in reversed(self._records) if self._belongs_to(r, workspace)]
 
     def find(self, run_id: str) -> RunRecord | None:
         """run_id로 단건 조회 — 이력 상세 API용. 없으면 None."""

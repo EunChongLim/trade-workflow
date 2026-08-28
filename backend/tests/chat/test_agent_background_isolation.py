@@ -37,7 +37,7 @@ class _FakeRunner:
         self.received_cancel_events: list[threading.Event] = []
         self.release = threading.Event()
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         self.received_cancel_events.append(cancel_event)
         self.release.wait(timeout=_WAIT)
         return RunRecord(

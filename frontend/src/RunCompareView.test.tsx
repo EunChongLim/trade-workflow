@@ -53,6 +53,7 @@ function detail(over: Partial<RunRecordDetail> = {}, summary: Record<string, unk
     run_id: "20260101T000000",
     at: "2026-01-01T00:00:00+00:00",
     workspace: "user/x",
+    origin: null,
     reference_time: null,
     node_row_counts: {},
     trade_summaries: [

@@ -45,6 +45,9 @@ def _summary_item(rec: RunRecord, fallback_index: int) -> dict[str, Any]:
         "run_id": rec.run_id,
         "at": rec.at.isoformat(),
         "workspace": rec.workspace,
+        # 실행을 요청한 대화의 캔버스 — workspace와 다르면 AI 대리 실행이라
+        # 프론트가 출처 배지를 단다 (이슈 ai-panel-backlog/09).
+        "origin": rec.origin,
         "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
         "start_date": start,
         "end_date": end,
@@ -59,6 +62,7 @@ def _full_record(rec: RunRecord) -> dict[str, Any]:
         "run_id": rec.run_id,
         "at": rec.at.isoformat(),
         "workspace": rec.workspace,
+        "origin": rec.origin,
         "reference_time": rec.reference_time.isoformat() if rec.reference_time else None,
         "node_row_counts": rec.node_row_counts,
         "trade_summaries": rec.trade_summaries,

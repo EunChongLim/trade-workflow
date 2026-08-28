@@ -136,7 +136,7 @@ class _CancelAwareRunner:
     def __init__(self) -> None:
         self.started = threading.Event()
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         self.started.set()
         while not cancel_event.is_set():
             threading.Event().wait(0.01)
@@ -167,7 +167,7 @@ def test_result_field_survives_a_normal_completion(tmp_path):
     app, stores = _app(tmp_path)
 
     class _InstantRunner:
-        def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
             return RunRecord(
                 at=datetime.now(timezone.utc), run_id="rec-1", workspace=workspace,
                 reference_time=None, node_row_counts={}, experiment_index=1,

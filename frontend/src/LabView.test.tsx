@@ -16,6 +16,7 @@ function run(runId: string, overrides: Partial<RunHistoryItem> = {}): RunHistory
     run_id: runId,
     at: "2026-08-20T01:00:00+00:00",
     workspace: "user/x",
+    origin: null,
     reference_time: null,
     start_date: "2023-01-01",
     end_date: "2024-12-31",
@@ -40,6 +41,7 @@ function detail(runId: string): RunRecordDetail {
     run_id: runId,
     at: "2026-08-20T01:00:00+00:00",
     workspace: "user/x",
+    origin: null,
     reference_time: null,
     node_row_counts: {},
     trade_summaries: [
@@ -101,6 +103,27 @@ describe("연구실 — 실험 목록과 거울", () => {
     await user.click(screen.getByRole("button", { name: "실험 목록" }));
     await user.click(screen.getByRole("button", { name: /3번째/ }));
     expect(onSelectRun).toHaveBeenCalledWith("r1");
+  });
+
+  it("AI 대리 실행(ai/*) 런은 순번 대신 출처를 밝힌다 (이슈 09)", async () => {
+    // workspace ≠ origin = 이 대화에서 시켜 다른 캔버스(ai/exp-1)에서 돈 런.
+    // "1번째"는 ai/ 캔버스의 순번이라 이 목록에선 오해를 부른다 — 대신
+    // 어디서 돌았는지를 말한다. 클릭·선택은 일반 런과 동일하게 동작한다.
+    const user = userEvent.setup();
+    const onSelectRun = vi.fn();
+    render(
+      <LabView
+        runs={[run("r9", { workspace: "ai/exp-1", origin: "user/x", experiment_index: 1 })]}
+        runsStatus="ok"
+        selectedRun={null}
+        onSelectRun={onSelectRun}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "실험 목록" }));
+    const item = screen.getByRole("button", { name: /AI 실행 · ai\/exp-1/ });
+    expect(screen.queryByRole("button", { name: /1번째/ })).not.toBeInTheDocument();
+    await user.click(item);
+    expect(onSelectRun).toHaveBeenCalledWith("r9");
   });
 
   it("같은 구간을 반복 실행한 런은 몇 회째인지 보여준다 (과최적화 단서)", async () => {

@@ -63,6 +63,27 @@ def test_started_run_actually_completes_in_background(svc_with_runner, saved_ai_
     assert status["result"]["in_sample_repeat"] == 1
 
 
+def test_run_records_origin_thread_so_it_appears_in_that_canvas_history(
+    svc_with_runner, saved_ai_spec
+):
+    """draft 대화에서 시킨 ai/ 대리 실행은 draft 실험 목록에 편입된다 (이슈 09).
+
+    어댑터가 매 턴 set_current_workspace로 대화 캔버스를 알려주므로, 그 키가
+    런 기록의 origin으로 남아 GET /run-history?workspace=draft·AI list_runs
+    양쪽에서 같은 목록을 만든다.
+    """
+    svc_with_runner.set_current_workspace("draft")
+    out = svc_with_runner.run_backtest("ai", "exp-1")
+    assert svc_with_runner._active_runs.wait_until_finished(out["job_id"], timeout=_WAIT)
+
+    recs = svc_with_runner._run_history.list_for("draft")
+    assert len(recs) == 1
+    assert recs[0].workspace == "ai/exp-1" and recs[0].origin == "draft"
+    # AI 도구 목록도 같은 술어 — workspace 인자 없이 현재 대화 캔버스 기준
+    listed = svc_with_runner.list_runs()
+    assert [r["workspace"] for r in listed] == ["ai/exp-1"]
+
+
 def test_read_run_status_reports_no_run_when_nothing_ever_started(svc_with_runner):
     assert svc_with_runner.read_run_status() == {"message": "실행 중인 백테스트가 없습니다"}
 
@@ -151,7 +172,7 @@ class _BlockingRunner:
     def __init__(self) -> None:
         self.release = threading.Event()
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         self.release.wait(timeout=_WAIT)
         return RunRecord(
             at=datetime.now(timezone.utc), run_id="fake-run", workspace=workspace,
@@ -190,7 +211,7 @@ class _CancelAwareRunner:
     def __init__(self) -> None:
         self.started = threading.Event()
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         self.started.set()
         while not cancel_event.is_set():
             time.sleep(0.01)

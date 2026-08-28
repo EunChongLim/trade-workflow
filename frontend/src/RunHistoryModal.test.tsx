@@ -18,11 +18,16 @@ vi.mock("./api", () => ({
   getRunRecord: (...args: unknown[]) => getRunRecord(...args),
 }));
 
-function item(runId: string, index: number): RunHistoryItem {
+function item(
+  runId: string,
+  index: number,
+  overrides: Partial<RunHistoryItem> = {},
+): RunHistoryItem {
   return {
     run_id: runId,
     at: `2026-06-0${index}T01:00:00+00:00`,
     workspace: "user/x",
+    origin: null,
     reference_time: null,
     start_date: "2023-01-01",
     end_date: "2024-12-31",
@@ -38,6 +43,7 @@ function item(runId: string, index: number): RunHistoryItem {
       trade_count: 40,
       metrics_version: 2,
     },
+    ...overrides,
   };
 }
 
@@ -46,6 +52,7 @@ function detail(runId: string): RunRecordDetail {
     run_id: runId,
     at: "2026-06-01T01:00:00+00:00",
     workspace: "user/x",
+    origin: null,
     reference_time: null,
     node_row_counts: {},
     trade_summaries: [
@@ -148,5 +155,28 @@ describe("RunHistoryModal — 비교 선택", () => {
     expect(screen.queryByText(/런 A\/B 비교 ·/)).toBeNull();
     // 목록으로 돌아오면 선택은 그대로 — 다른 조합으로 바꿔 다시 비교할 수 있다.
     expect(within(screen.getAllByRole("row")[1]).getByRole("checkbox")).toBeChecked();
+  });
+});
+
+describe("RunHistoryModal — AI 대리 실행 표기 (이슈 09)", () => {
+  beforeEach(() => {
+    listRunHistory.mockReset();
+    getRunRecord.mockReset();
+  });
+
+  it("workspace≠origin 런은 # 순번 대신 AI 표기와 실행 캔버스를 밝힌다", async () => {
+    // 순번(experiment_index)은 실행된 ai/ 캔버스의 것이라 이 캔버스 목록에선
+    // 오해를 부른다 — 어디서 돌았는지를 대신 말한다.
+    listRunHistory.mockResolvedValue([
+      item("r1", 2),
+      item("r9", 1, { workspace: "ai/exp-1", origin: "user/x" }),
+    ]);
+    render(<RunHistoryModal {...PROPS} />);
+    await screen.findByRole("button", { name: /비교/ });
+
+    const mark = screen.getByTitle(/ai\/exp-1/);
+    expect(mark).toHaveTextContent("AI");
+    // 자기 캔버스 런은 기존 그대로 순번을 보여준다
+    expect(screen.getByText("2")).toBeInTheDocument();
   });
 });

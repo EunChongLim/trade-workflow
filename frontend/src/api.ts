@@ -310,6 +310,9 @@ export interface RunHistoryItem {
   run_id: string;
   at: string;
   workspace: string | null;
+  /** 실행을 요청한 대화의 캔버스 키 — workspace와 다르면 AI 대리 실행(ai/*)이
+   *  원 캔버스 목록에 편입된 항목이다 (이슈 ai-panel-backlog/09). */
+  origin: string | null;
   reference_time: string | null;
   /** 백테스트 구간 — 스펙 스냅샷에서 읽는다. 라이브 런·구간 없는 런은 null.
    *  (.scratch/product-benchmark/issues/06 C — 기간이 다른 런의 구분점) */
@@ -337,6 +340,8 @@ export interface RunRecordDetail {
   run_id: string;
   at: string;
   workspace: string | null;
+  /** 목록 항목과 같은 의미 — AI 대리 실행이면 요청한 대화의 캔버스 키. */
+  origin: string | null;
   reference_time: string | null;
   node_row_counts: Record<string, number>;
   trade_summaries: Array<Record<string, unknown>>;

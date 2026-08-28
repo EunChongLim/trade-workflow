@@ -408,7 +408,14 @@ class ChatToolService:
             raise ValueError(denied)
         workspace = f"{namespace}/{name}" if namespace != DRAFT else DRAFT
         started = start_background_run(
-            self._backtest_runner, self._active_runs, ws.spec, workspace=workspace
+            self._backtest_runner,
+            self._active_runs,
+            ws.spec,
+            workspace=workspace,
+            # 실행을 요청한 대화의 캔버스 — ai/ 대리 실행이 원 캔버스 실험
+            # 목록에 편입되는 근거다 (이슈 ai-panel-backlog/09). 대상과 같은
+            # 키여도 그대로 남긴다(조회 술어가 or라 중복되지 않는다).
+            origin=self._current_workspace,
         )
         self._on_action({"kind": "backtest_started", **started})
         return started
@@ -456,6 +463,7 @@ class ChatToolService:
                 "run_id": rec.run_id,
                 "at": rec.at.isoformat(),
                 "workspace": rec.workspace,
+                "origin": rec.origin,
                 "experiment_index": rec.experiment_index,
                 "in_sample_repeat": rec.in_sample_repeat,
                 "period": list(backtest_period(rec.spec_nodes)),

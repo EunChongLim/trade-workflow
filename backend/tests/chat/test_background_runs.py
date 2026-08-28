@@ -161,7 +161,7 @@ class _FakeRunner:
         self._raises = raises
         self.calls: list[dict] = []
 
-    def run(self, spec, *, workspace, cancel_event=None, progress=None):
+    def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
         self.calls.append({"workspace": workspace, "cancel_event": cancel_event})
         if self._raises is not None:
             raise self._raises
@@ -195,7 +195,7 @@ def test_start_background_run_second_call_is_refused_before_any_thread_work():
     release = threading.Event()
 
     class _BlockingRunner:
-        def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
             release.wait(timeout=5.0)
             from datetime import datetime, timezone
 
@@ -247,7 +247,7 @@ def test_worker_dying_by_base_exception_still_leaves_terminal_status():
     """
 
     class _BaseExceptionRunner:
-        def run(self, spec, *, workspace, cancel_event=None, progress=None):
+        def run(self, spec, *, workspace, origin=None, cancel_event=None, progress=None):
             raise SystemExit("데몬 스레드가 강제 종료됐다")
 
     registry = ActiveRunRegistry()

@@ -114,6 +114,25 @@ def test_list_summary_marks_legacy_runs_with_missing_version(tmp_path):
     assert s["cagr"] is None
 
 
+def test_list_includes_ai_proxy_runs_with_origin(tmp_path):
+    """draft 목록 조회는 그 대화에서 시킨 ai/ 대리 실행도 담는다 (이슈 09).
+
+    프론트가 '이 캔버스 런'과 'AI 대리 실행'을 가를 수 있도록 항목에
+    origin이 실린다 — workspace(실행된 캔버스)는 기존 계약 그대로.
+    """
+    app = _app(tmp_path)
+    h: RunHistory = app.state.user_stores.for_user(TEST_OWNER_ID).run_history
+    h.record(_spec(), _result(0.05), workspace="draft")
+    h.record(_spec(), _result(0.11), workspace="ai/exp-1", origin="draft")
+    c = TestClient(app)
+
+    items = c.get("/run-history", params={"workspace": "draft"}).json()
+
+    assert len(items) == 2
+    assert items[0]["workspace"] == "ai/exp-1" and items[0]["origin"] == "draft"
+    assert items[1]["workspace"] == "draft" and items[1]["origin"] is None
+
+
 def test_list_empty_workspace_returns_empty_list(tmp_path):
     c = TestClient(_app(tmp_path))
     r = c.get("/run-history", params={"workspace": "user/none"})

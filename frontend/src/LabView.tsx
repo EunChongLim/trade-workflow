@@ -398,7 +398,12 @@ export function LabView({
                     }`}
                     onClick={() => onSelectRun?.(r.run_id)}
                   >
-                    {r.experiment_index}번째 · {r.at}
+                    {/* workspace ≠ origin = 이 캔버스의 대화에서 시켜 다른
+                        캔버스(ai/*)에서 돈 대리 실행 (이슈 09). 순번은 그
+                        캔버스의 것이라 여기선 오해를 부른다 — 출처를 말한다. */}
+                    {r.origin != null && r.origin !== r.workspace
+                      ? `AI 실행 · ${r.workspace ?? "?"} · ${r.at}`
+                      : `${r.experiment_index}번째 · ${r.at}`}
                     {r.in_sample_repeat >= 2 && ` · 같은 구간 ${r.in_sample_repeat}회째`}
                   </button>
                 </li>
