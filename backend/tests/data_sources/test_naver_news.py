@@ -76,6 +76,129 @@ def test_navernews_empty_result_has_correct_columns():
     assert len(result) == 0
 
 
+# ── _fetch_live — 신규 API Hub / 구 개발자센터 이중 지원 (이슈 08) ───────────
+# 네이버가 검색 API를 API Hub(naverapihub.apigw.ntruss.com, X-NCP-APIGW-* 헤더)로
+# 이관 — 구 엔드포인트(openapi.naver.com)도 기존 키로는 아직 200이라 병존 중.
+# 실측(2026-08-28): API Hub 키→신규 200/구 401, 개발자센터 키→구 200/신규 401.
+# 파라미터·응답 구조는 동일하므로 인증 시도 순서만 다루면 된다.
+
+_APIHUB_URL = "https://naverapihub.apigw.ntruss.com/search/v1/news"
+_LEGACY_URL = "https://openapi.naver.com/v1/search/news.json"
+
+
+class _FakeResponse:
+    def __init__(self, status_code, items=None):
+        self.status_code = status_code
+        self._items = items or []
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"{self.status_code} Client Error")
+
+    def json(self):
+        return {"items": self._items}
+
+
+def _fake_get(routes, calls):
+    """routes: url → status(또는 (status, items)). 호출 기록은 calls에 쌓는다."""
+
+    def fake(url, *, params=None, headers=None, timeout=None):
+        calls.append({"url": url, "headers": headers, "params": params})
+        spec = routes[url]
+        if isinstance(spec, tuple):
+            return _FakeResponse(spec[0], spec[1])
+        return _FakeResponse(spec)
+
+    return fake
+
+
+def _set_keys(monkeypatch, cid="apihub-key-id", secret="apihub-key-secret-40chars"):
+    monkeypatch.setenv("NAVER_CLIENT_ID", cid)
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", secret)
+
+
+def test_fetch_live_tries_apihub_first_with_ncp_headers(monkeypatch):
+    _set_keys(monkeypatch)
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "swing_trader.data_sources.naver_news.requests.get",
+        _fake_get({_APIHUB_URL: (200, [{"title": "t"}])}, calls),
+    )
+    items = NaverNewsSource()._fetch_live("005930")
+
+    assert items == [{"title": "t"}]
+    assert [c["url"] for c in calls] == [_APIHUB_URL]
+    assert calls[0]["headers"]["X-NCP-APIGW-API-KEY-ID"] == "apihub-key-id"
+    assert calls[0]["headers"]["X-NCP-APIGW-API-KEY"] == "apihub-key-secret-40chars"
+
+
+def test_fetch_live_falls_back_to_legacy_on_401(monkeypatch):
+    """구 개발자센터 키 — API Hub가 401이면 구 엔드포인트·구 헤더로 폴백."""
+    _set_keys(monkeypatch, cid="legacy-id", secret="legacy-sec")
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "swing_trader.data_sources.naver_news.requests.get",
+        _fake_get({_APIHUB_URL: 401, _LEGACY_URL: (200, [{"title": "L"}])}, calls),
+    )
+    items = NaverNewsSource()._fetch_live("005930")
+
+    assert items == [{"title": "L"}]
+    assert [c["url"] for c in calls] == [_APIHUB_URL, _LEGACY_URL]
+    assert calls[1]["headers"]["X-Naver-Client-Id"] == "legacy-id"
+    assert calls[1]["headers"]["X-Naver-Client-Secret"] == "legacy-sec"
+
+
+def test_fetch_live_remembers_working_scheme(monkeypatch):
+    """폴백으로 성공한 뒤에는 같은 키로 매 종목 401 왕복을 반복하지 않는다 —
+    백테스트는 종목 루프라 실패 엔드포인트 재시도가 그대로 지연이 된다."""
+    _set_keys(monkeypatch, cid="legacy-id", secret="legacy-sec")
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "swing_trader.data_sources.naver_news.requests.get",
+        _fake_get({_APIHUB_URL: 401, _LEGACY_URL: (200, [])}, calls),
+    )
+    src = NaverNewsSource()
+    src._fetch_live("005930")
+    src._fetch_live("000660")
+
+    assert [c["url"] for c in calls] == [_APIHUB_URL, _LEGACY_URL, _LEGACY_URL]
+
+
+def test_fetch_live_raises_clear_error_when_both_reject(monkeypatch):
+    from swing_trader.data_sources.errors import DataSourceError
+
+    _set_keys(monkeypatch, cid="wrong", secret="wrong")
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "swing_trader.data_sources.naver_news.requests.get",
+        _fake_get({_APIHUB_URL: 401, _LEGACY_URL: 401}, calls),
+    )
+    try:
+        NaverNewsSource()._fetch_live("005930")
+        raise AssertionError("DataSourceError가 나야 한다")
+    except DataSourceError as e:
+        msg = str(e)
+        assert "API Hub" in msg
+        assert "401" in msg
+
+
+def test_fetch_live_missing_keys_raises_without_network(monkeypatch):
+    from swing_trader.data_sources.errors import DataSourceError
+
+    monkeypatch.delenv("NAVER_CLIENT_ID", raising=False)
+    monkeypatch.delenv("NAVER_CLIENT_SECRET", raising=False)
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "swing_trader.data_sources.naver_news.requests.get", _fake_get({}, calls)
+    )
+    try:
+        NaverNewsSource()._fetch_live("005930")
+        raise AssertionError("DataSourceError가 나야 한다")
+    except DataSourceError:
+        pass
+    assert calls == []
+
+
 # ── ClaudeNewsJudge ──────────────────────────────────────────────────────────
 
 

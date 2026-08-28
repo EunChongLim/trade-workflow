@@ -765,7 +765,8 @@ export function EnvKeysSection() {
         노드가 쓰는 외부 API 키를 등록합니다 — 저장 즉시 적용되며 재시작이
         필요 없습니다. <code>.env</code> 파일의 키도 함께 표시되며, 여기서
         저장한 값이 <code>.env</code>보다 우선합니다. 값은 보안상 끝 4자리만
-        표시되고, 수정은 새 값을 입력해 덮어씁니다. (Claude는 구독 인증이라
+        표시되고, 수정은 새 값을 입력해 덮어씁니다. NAVER 키는 신규 네이버 API
+        Hub와 구 개발자센터 발급분 모두 지원합니다. (Claude는 구독 인증이라
         ANTHROPIC_API_KEY는 등록 불가)
       </p>
       {keys !== null && keys.length > 0 && (

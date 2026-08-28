@@ -2,7 +2,15 @@
 
 종목 관련 최근 N시간 뉴스를 수집해 LLM 호재성 판단 → score_news (0~100).
 인증: NAVER_CLIENT_ID / NAVER_CLIENT_SECRET 환경변수.
-ClaudeNewsJudge는 ClaudeIssueJudge(ADR 0009)와 동일 캐시 패턴.
+
+엔드포인트 이중 지원(이슈 08, 2026-08-28): 네이버가 검색 API를 **API Hub**
+(naverapihub.apigw.ntruss.com, X-NCP-APIGW-* 헤더)로 이관했고 구 개발자센터
+엔드포인트(openapi.naver.com, X-Naver-Client-Id/Secret)는 기존 키로 아직
+병존한다 — 실측: API Hub 키→신규 200/구 401, 개발자센터 키→구 200/신규 401.
+파라미터·응답 구조는 동일해 인증만 다르다. 신규를 먼저 시도하고 401/403이면
+구로 폴백, 성공한 쪽을 키 조합별로 기억한다(종목 루프에서 401 왕복 반복 방지).
+ClaudeNewsJudge는 ClaudeIssueJudge(ADR 0009)와 동일 캐시 패턴 — 판단 캐시
+키는 뉴스 제목 내용 기반이라 엔드포인트 교체와 무관(캐시 bump 불필요).
 """
 
 from __future__ import annotations
@@ -22,7 +30,10 @@ import requests
 
 from .errors import DataSourceError
 
-_NAVER_SEARCH_URL = "https://openapi.naver.com/v1/search/news.json"
+# 신규(API Hub) 우선 — 새로 발급되는 키는 이쪽이다. 구는 기존 키 폴백.
+# https://api.ncloud-docs.com/docs/naver-api-hub-search-news
+_APIHUB_SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/news"
+_LEGACY_SEARCH_URL = "https://openapi.naver.com/v1/search/news.json"
 _NEWS_COLUMNS = ["ticker", "pub_date", "title", "link"]
 _NEUTRAL = 50
 _TIMEOUT_SEC = 120
@@ -53,6 +64,10 @@ class NaverNewsSource:
         self, *, fetcher: Callable[[str, int], list[dict]] | None = None
     ) -> None:
         self._fetcher = fetcher if fetcher is not None else self._fetch_live
+        # 성공한 인증 체계 기억 — (키 조합) → "apihub" | "legacy". 백테스트는
+        # 종목 루프라, 매 종목마다 실패 엔드포인트에 401 왕복을 반복하면
+        # 그대로 지연이 된다. 키가 바뀌면(설정 핫 반영) 조합이 달라져 재탐색.
+        self._known_scheme: tuple[tuple[str, str], str] | None = None
 
     def get_news(
         self, tickers: list[str], since_dt: datetime, until_dt: datetime
@@ -87,6 +102,25 @@ class NaverNewsSource:
     def _strip_bold(self, text: str) -> str:
         return text.replace("<b>", "").replace("</b>", "")
 
+    _SCHEMES: dict[str, dict] = {
+        "apihub": {
+            "url": _APIHUB_SEARCH_URL,
+            "headers": ("X-NCP-APIGW-API-KEY-ID", "X-NCP-APIGW-API-KEY"),
+        },
+        "legacy": {
+            "url": _LEGACY_SEARCH_URL,
+            "headers": ("X-Naver-Client-Id", "X-Naver-Client-Secret"),
+        },
+    }
+
+    def _scheme_order(self, creds: tuple[str, str]) -> list[str]:
+        # 기억한 체계를 앞에 — 단, 다른 쪽을 버리지는 않는다(키 revoke 등으로
+        # 기억이 낡아도 폴백이 살아 있어야 한다).
+        if self._known_scheme is not None and self._known_scheme[0] == creds:
+            known = self._known_scheme[1]
+            return [known] + [s for s in self._SCHEMES if s != known]
+        return list(self._SCHEMES)
+
     def _fetch_live(self, query: str, display: int = 100) -> list[dict]:
         client_id = os.environ.get("NAVER_CLIENT_ID", "")
         client_secret = os.environ.get("NAVER_CLIENT_SECRET", "")
@@ -95,20 +129,38 @@ class NaverNewsSource:
                 source="naver_news",
                 query=query,
                 cause=RuntimeError(
-                    "NAVER_CLIENT_ID / NAVER_CLIENT_SECRET 미설정 — backend/.env 확인"
+                    "NAVER_CLIENT_ID / NAVER_CLIENT_SECRET 미설정 — "
+                    "웹 설정의 API 키 표 또는 backend/.env 확인"
                 ),
             )
-        resp = requests.get(
-            _NAVER_SEARCH_URL,
-            params={"query": query, "display": display, "sort": "date"},
-            headers={
-                "X-Naver-Client-Id": client_id,
-                "X-Naver-Client-Secret": client_secret,
-            },
-            timeout=30,
+        creds = (client_id, client_secret)
+        rejected: list[str] = []
+        for scheme in self._scheme_order(creds):
+            spec = self._SCHEMES[scheme]
+            id_header, secret_header = spec["headers"]
+            resp = requests.get(
+                spec["url"],
+                params={"query": query, "display": display, "sort": "date"},
+                headers={id_header: client_id, secret_header: client_secret},
+                timeout=30,
+            )
+            if resp.status_code in (401, 403):
+                # 이 키는 이 체계의 것이 아니다 — 다른 체계로 폴백.
+                rejected.append(f"{scheme} {resp.status_code}")
+                continue
+            resp.raise_for_status()
+            self._known_scheme = (creds, scheme)
+            return resp.json().get("items", [])
+        raise DataSourceError(
+            source="naver_news",
+            query=query,
+            cause=RuntimeError(
+                "네이버 뉴스 검색 인증 거부 — 신규 API Hub와 구 개발자센터 "
+                f"엔드포인트 모두 거절({', '.join(rejected)}). 웹 설정의 "
+                "NAVER_CLIENT_ID/NAVER_CLIENT_SECRET이 네이버 API Hub "
+                "(또는 구 개발자센터)에서 발급된 짝이 맞는 키인지 확인"
+            ),
         )
-        resp.raise_for_status()
-        return resp.json().get("items", [])
 
 
 class ClaudeNewsJudge:
