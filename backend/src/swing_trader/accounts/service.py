@@ -121,6 +121,25 @@ class AccountService:
         # 비밀번호를 바꾼 순간 옛 세션은 전부 죽는다 — 탈취 대응 경로.
         self.sessions.revoke_user(user_id)
 
+    # ── 본인 비밀번호 변경(전 역할 — 라우터가 인증만 요구) ──
+
+    def change_own_password(
+        self, username: str, current_password: str, new_password: str
+    ) -> str | None:
+        """현재 비밀번호로 본인 확인 후 변경. 확인 실패면 None.
+
+        변경은 ``set_password``를 그대로 탄다 — 새 비밀번호 검증(약하면
+        WeakPasswordError가 세션을 건드리기 전에 던져진다)과 전 세션 폐기(탈취
+        대응)가 소유자 재설정 경로와 한 가지 규칙이어야 한다. 다만 방금 자기
+        비밀번호를 바꾼 사람까지 쫓아내는 것은 목적이 아니므로, 본인 기기용
+        새 세션 토큰을 발급해 돌려준다.
+        """
+        user = self.users.authenticate(username, current_password)
+        if user is None:
+            return None
+        self.set_password(user.id, new_password)
+        return self.sessions.issue(user.id)
+
 
 __all__ = [
     "AccountError",

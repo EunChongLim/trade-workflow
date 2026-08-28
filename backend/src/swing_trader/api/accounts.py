@@ -148,6 +148,37 @@ def me(user: PublicUser = Depends(get_current_user)) -> dict:
     return user.model_dump(mode="json")
 
 
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@router.post("/auth/password")
+def change_password(
+    body: PasswordChange,
+    response: Response,
+    user: PublicUser = Depends(get_current_user),
+    accounts: AccountService = Depends(get_accounts),
+) -> dict:
+    """본인 비밀번호 변경 — 전 역할, 현재 비밀번호 확인 필수.
+
+    성공하면 다른 기기의 세션은 전부 죽고(``set_password``의 탈취 대응 경로),
+    본인 기기는 응답의 새 세션 쿠키로 로그인이 유지된다. 확인 실패는 로그인과
+    같은 401 문구 규칙 — 다만 여기서는 대상이 자기 자신뿐이라 열거 우려가 없어
+    "현재 비밀번호"라고 정확히 말해 준다.
+    """
+    try:
+        token = accounts.change_own_password(
+            user.username, body.current_password, body.new_password
+        )
+    except AccountError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if token is None:
+        raise HTTPException(status_code=401, detail="현재 비밀번호가 올바르지 않습니다.")
+    _set_session_cookie(response, token, accounts)
+    return user.model_dump(mode="json")
+
+
 # ── 소유자 전용 (게이트의 OWNER_ONLY_ROUTES가 role을 강제) ──
 
 

@@ -203,3 +203,92 @@ def test_corrupt_user_store_locks_the_app_instead_of_opening_bootstrap(monkeypat
     assert state["locked_reason"]
     assert client.post("/auth/bootstrap", json={"username": "x", "password": PW}).status_code == 422
     assert client.get("/nodes").status_code == 401
+
+
+# ── 자기 비밀번호 변경 (POST /auth/password) ──
+
+
+NEW_PW = "changed-pass-5678"
+
+
+def test_logged_in_user_can_change_own_password(fresh):
+    """현재 비밀번호 확인 → 변경. 이후 옛 비번은 죽고 새 비번으로 로그인된다.
+
+    본인 세션은 유지된다(응답이 새 세션 쿠키를 재발급) — 다른 기기만 쫓아내는
+    것이 목적이지, 방금 비밀번호를 바꾼 사람을 로그아웃시키는 게 아니다.
+    """
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+
+    res = fresh.post(
+        "/auth/password", json={"current_password": PW, "new_password": NEW_PW}
+    )
+    assert res.status_code == 200
+    assert res.json()["id"] == "owner"
+
+    # 본인 세션 유지 — 재로그인 없이 데이터 라우트가 계속 열린다
+    assert fresh.get("/nodes").status_code == 200
+
+    # 옛 비밀번호는 죽었고 새 비밀번호로 로그인된다
+    other = TestClient(app)
+    other.cookies.clear()
+    assert other.post("/auth/login", json={"username": "owner", "password": PW}).status_code == 401
+    assert (
+        other.post("/auth/login", json={"username": "owner", "password": NEW_PW}).status_code == 200
+    )
+
+
+def test_wrong_current_password_is_401_and_changes_nothing(fresh):
+    """본인 확인 실패 — 비밀번호도 세션도 그대로다."""
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+
+    res = fresh.post(
+        "/auth/password", json={"current_password": "wrong-pass-999", "new_password": NEW_PW}
+    )
+    assert res.status_code == 401
+    assert "현재 비밀번호" in res.json()["detail"]
+
+    # 아무것도 안 바뀌었다 — 기존 세션 유지, 기존 비밀번호로 여전히 로그인
+    assert fresh.get("/nodes").status_code == 200
+    other = TestClient(app)
+    other.cookies.clear()
+    assert other.post("/auth/login", json={"username": "owner", "password": PW}).status_code == 200
+
+
+def test_weak_new_password_is_422_and_keeps_sessions(fresh):
+    """새 비밀번호 검증은 세션을 건드리기 전에 — 실패했는데 로그아웃되면 안 된다."""
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+
+    res = fresh.post("/auth/password", json={"current_password": PW, "new_password": "short"})
+    assert res.status_code == 422
+    assert fresh.get("/nodes").status_code == 200
+    other = TestClient(app)
+    other.cookies.clear()
+    assert other.post("/auth/login", json={"username": "owner", "password": PW}).status_code == 200
+
+
+def test_change_revokes_other_device_sessions(fresh):
+    """변경 성공 시 다른 기기(폰 등) 세션은 전부 죽는다 — 탈취 대응 경로 계승."""
+    fresh.post("/auth/bootstrap", json={"username": "owner", "password": PW})
+    phone = TestClient(app)
+    phone.cookies.clear()
+    phone.post("/auth/login", json={"username": "owner", "password": PW})
+    assert phone.get("/nodes").status_code == 200
+
+    assert (
+        fresh.post(
+            "/auth/password", json={"current_password": PW, "new_password": NEW_PW}
+        ).status_code
+        == 200
+    )
+
+    assert phone.get("/nodes").status_code == 401  # 다른 기기는 쫓겨났다
+    assert fresh.get("/nodes").status_code == 200  # 본인 기기는 유지
+
+
+def test_change_password_requires_login(fresh):
+    assert (
+        fresh.post(
+            "/auth/password", json={"current_password": PW, "new_password": NEW_PW}
+        ).status_code
+        == 401
+    )

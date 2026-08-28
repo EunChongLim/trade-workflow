@@ -86,6 +86,23 @@ export async function logout(): Promise<void> {
   await fetch(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => undefined);
 }
 
+/** 본인 비밀번호 변경 (`POST /auth/password`) — 전 역할, 현재 비밀번호 확인 필수.
+ *  성공 시 서버가 **다른 기기 세션은 전부 폐기**하고(탈취 대응), 본인 기기는
+ *  응답의 Set-Cookie 로 새 세션을 받아 로그인이 유지된다. */
+export function changeMyPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<AuthUser> {
+  return authJson<AuthUser>("/auth/password", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+}
+
 // ── 사용자 관리 (소유자 전용, 감사 D3) ──────────────────────────────────────
 //
 // 인가 판정은 **서버**가 한다 (`accounts.py`의 owner_router + require_owner).
