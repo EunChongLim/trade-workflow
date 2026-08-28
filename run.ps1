@@ -41,6 +41,13 @@
     .\run.ps1 -Prod -BindHost 0.0.0.0
     같은 네트워크의 다른 사람도 접속할 수 있게 연다. **명시적 opt-in**이다.
     이 앱은 HTTPS를 자체 종단하지 않으므로 리버스 프록시(nginx/Caddy) 뒤에 두세요.
+
+.EXAMPLE
+    .\run.ps1 -Tailscale
+    모바일 원격 접속 모드 (docs/mobile-remote.md). -Prod 를 함의하고, 이 PC의
+    Tailscale 주소(100.x.x.x)에만 바인드한다 — 내 Tailscale 계정 기기(폰 등)만
+    접속할 수 있고, 인터넷은 물론 집 공유기 LAN 에도 열리지 않는다.
+    터널 자체가 WireGuard 암호화라 리버스 프록시 없이 http 로 안전하다.
 #>
 [CmdletBinding()]
 param(
@@ -48,6 +55,8 @@ param(
     [switch] $NoBrowser,
     [switch] $Install,
     [switch] $Prod,
+    # 모바일 원격 접속 (docs/mobile-remote.md) — -Prod 함의 + Tailscale IP 바인드.
+    [switch] $Tailscale,
     [ValidateSet('all', 'backend', 'frontend')]
     [string] $Only = 'all',
     [int] $BackendPort = 8000,
@@ -61,6 +70,45 @@ $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $Root
+
+# ---------------------------------------------------------------
+# Tailscale 모드 — 폰(내 Tailscale 계정 기기)에서 접속하는 원격 모드.
+# 단일 오리진이어야 하므로 -Prod 를 함의하고, 바인드는 Tailscale IP **에만**
+# 건다 — 0.0.0.0 과 달리 집 공유기 LAN 에도 열리지 않는다.
+# ---------------------------------------------------------------
+if ($Tailscale) {
+    $Prod = $true
+
+    $tsExe = $null
+    $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+    if ($null -ne $tsCmd) { $tsExe = $tsCmd.Source }
+    elseif (Test-Path -LiteralPath "$env:ProgramFiles\Tailscale\tailscale.exe") {
+        $tsExe = "$env:ProgramFiles\Tailscale\tailscale.exe"
+    }
+
+    if ($null -eq $tsExe) {
+        Write-Host ''
+        Write-Host '[중단] Tailscale 이 설치되어 있지 않습니다.' -ForegroundColor Red
+        Write-Host '       1) https://tailscale.com/download 에서 PC 용을 설치하고 로그인하세요.' -ForegroundColor Red
+        Write-Host '       2) 폰에도 Tailscale 앱을 설치해 같은 계정으로 로그인하세요.' -ForegroundColor Red
+        Write-Host '       자세한 순서: docs/mobile-remote.md' -ForegroundColor Red
+        Write-Host ''
+        exit 1
+    }
+
+    # PS 5.1 은 네이티브 stderr 를 ErrorRecord 로 승격시키므로 cmd 로 감싼다
+    # (Invoke-TaskKill 과 같은 이유). 미로그인/데몬 정지면 stdout 이 비어 있다.
+    $tsIp = (cmd /c "`"$tsExe`" ip -4 2>nul" | Select-Object -First 1)
+    if ($null -ne $tsIp) { $tsIp = $tsIp.Trim() }
+    if ([string]::IsNullOrEmpty($tsIp) -or $tsIp -notmatch '^100\.') {
+        Write-Host ''
+        Write-Host '[중단] Tailscale IP 를 얻지 못했습니다. 로그인이 안 됐거나 연결이 꺼져 있습니다.' -ForegroundColor Red
+        Write-Host '       트레이 아이콘에서 Tailscale 상태를 확인하거나 `tailscale status` 를 실행해 보세요.' -ForegroundColor Red
+        Write-Host ''
+        exit 1
+    }
+    $BindHost = $tsIp
+}
 
 # 프로덕션 모드는 백엔드 한 프로세스가 전부다 — 프론트 dev 서버가 없다.
 if ($Prod -and $Only -eq 'frontend') {
@@ -406,14 +454,26 @@ if ($Prod) {
 else {
     $appPort = $FrontendPort
 }
-$appUrl = "http://localhost:$appPort"
+# 특정 IP 에만 바인드하면(예: -Tailscale 의 100.x) localhost 로는 연결되지
+# 않는다 — PC 브라우저도 그 IP 로 접속해야 한다. 0.0.0.0 은 전부 듣는
+# 것이라 localhost 가 그대로 통한다.
+$connectHost = 'localhost'
+if ($BindHost -notin @('127.0.0.1', 'localhost', '::1', '0.0.0.0')) {
+    $connectHost = $BindHost
+}
+$appUrl = "http://${connectHost}:$appPort"
 
 Write-Step '서버 기동'
 if ($Prod) {
     Write-Ok "프로덕션(단일 오리진) — $appUrl"
     Write-Ok "API 문서 — $appUrl/docs"
     Write-Ok '워커 1개 고정 — 저장소 락이 프로세스 안에 있어 늘리면 데이터가 깨집니다.'
-    if ($BindHost -ne '127.0.0.1' -and $BindHost -ne 'localhost' -and $BindHost -ne '::1') {
+    if ($Tailscale) {
+        Write-Ok "바인드 $BindHost — 내 Tailscale 기기 전용 (LAN·인터넷 비공개)"
+        Write-Note "폰에서 접속: $appUrl  (폰의 Tailscale 이 연결돼 있어야 합니다)"
+        Write-Note '터널이 WireGuard 암호화라 http 그대로 안전합니다 (docs/mobile-remote.md).'
+    }
+    elseif ($BindHost -ne '127.0.0.1' -and $BindHost -ne 'localhost' -and $BindHost -ne '::1') {
         Write-Note "외부 노출 바인드($BindHost) — 이 앱은 HTTPS를 자체 종단하지 않습니다."
         Write-Note 'nginx/Caddy 같은 리버스 프록시 뒤에 두고 프록시에서 TLS를 끝내세요.'
         Write-Note 'https 로 서비스한다면 SWING_TRADER_COOKIE_SECURE=1 도 함께 켜세요.'
@@ -443,11 +503,13 @@ Write-Host ''
 $browserJob = $null
 if ((-not $NoBrowser) -and ($Prod -or ($Only -ne 'backend'))) {
     $browserJob = Start-Job -ScriptBlock {
-        param($Port, $Url)
+        param($ConnectHost, $Port, $Url)
         for ($attempt = 0; $attempt -lt 120; $attempt++) {
             try {
                 $client = New-Object System.Net.Sockets.TcpClient
-                $client.Connect('127.0.0.1', $Port)
+                # 특정 IP 바인드(-Tailscale 등)면 127.0.0.1 로는 열리지 않는다 —
+                # 실제 접속 주소로 준비 여부를 본다.
+                $client.Connect($ConnectHost, $Port)
                 $client.Close()
                 Start-Sleep -Milliseconds 500
                 Start-Process $Url
@@ -455,7 +517,7 @@ if ((-not $NoBrowser) -and ($Prod -or ($Only -ne 'backend'))) {
             }
             catch { Start-Sleep -Milliseconds 500 }
         }
-    } -ArgumentList $appPort, $appUrl
+    } -ArgumentList $connectHost, $appPort, $appUrl
 }
 
 try {
