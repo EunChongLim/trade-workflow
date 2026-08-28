@@ -25,17 +25,29 @@ tailscale ip -4
 
 ## 매번 쓰는 법
 
-PC에서:
+**그냥 평소처럼 실행하면 된다:**
+
+```bash
+powershell -File run.ps1
+```
+
+Tailscale이 연결돼 있으면 폰 접속 릴레이가 자동으로 함께 뜨고, 기동 로그에
+`폰(Tailscale): http://100.x.x.x:5173` 주소가 찍힌다. 폰 브라우저에서 그 주소로
+접속 → 평소 로그인 화면 → 사용. (폰의 Tailscale 스위치가 켜져 있어야 한다)
+폰 홈 화면에 바로가기로 추가해 두면 앱처럼 열 수 있다.
+
+- 릴레이는 Tailscale 주소에만 듣는다 — Vite를 0.0.0.0으로 여는 것과 달리 집
+  공유기 LAN에는 열리지 않는다 (`scripts/tailscale-dev-relay.mjs`).
+- 끄고 싶으면 `-LocalOnly`.
+
+**프로덕션 단일 오리진(빌드된 화면, :8000)으로 열고 싶으면:**
 
 ```bash
 powershell -File run.ps1 -Tailscale
 ```
 
-- 프론트를 빌드하고 백엔드 하나가 화면까지 서빙(-Prod 함의), **Tailscale 주소에만**
-  바인드한다. 기동 로그에 폰 접속 주소가 찍힌다.
-- 폰 브라우저에서 `http://<PC의 100.x 주소>:8000` → 평소 쓰던 로그인 화면 → 사용.
-  (폰의 Tailscale 스위치가 켜져 있어야 한다)
-- 폰 홈 화면에 바로가기로 추가해 두면 앱처럼 열 수 있다.
+프론트를 빌드하고 백엔드 하나가 화면까지 서빙(-Prod 함의), Tailscale 주소에만
+바인드한다. 폰 주소는 `http://<100.x 주소>:8000`.
 
 전제: **PC가 켜져 있고 이 서버가 떠 있어야 한다.** PC 절전 모드에 들어가면 접속이
 끊기므로, 외출 중 쓰려면 전원 옵션에서 절전을 꺼 두거나 "덮개 닫아도 계속" 설정.
@@ -44,7 +56,8 @@ powershell -File run.ps1 -Tailscale
 
 | 증상 | 확인 |
 |---|---|
-| 폰에서 접속 자체가 안 됨 | ① 폰 Tailscale이 연결 상태인가(앱에서 PC가 online으로 보이는가) ② PC에서 서버가 떠 있는가 ③ 주소를 `http://`로 쳤는가(https 아님) |
+| 폰에서 접속 자체가 안 됨 | ① 폰 Tailscale이 연결 상태인가(앱에서 PC가 online으로 보이는가) ② PC에서 서버가 떠 있는가 ③ 주소를 `http://`로 쳤는가(https 아님) ④ 포트가 맞는가(평소 실행=5173, `-Tailscale` 프로덕션=8000) |
+| 기동 로그에 폰 주소가 안 찍힘 | PC Tailscale 미연결이거나 `-LocalOnly`/`-Only backend`로 실행 — `tailscale ip -4`가 100.x를 내는지 확인 |
 | `tailscale ip -4`가 빈 값 | PC Tailscale 미로그인/일시정지 — 트레이 아이콘에서 로그인·연결 |
 | 로그인 화면은 뜨는데 로그인만 403 | Host 헤더 문제 — `backend/.env`에 `SWING_TRADER_ALLOWED_ORIGINS=http://<100.x 주소>:8000` 추가 후 재기동 |
 | 처음 접속에 "프론트 빌드 없음" 안내 | `-Tailscale`이 빌드를 포함하므로 정상적으론 안 뜸 — 수동 기동했다면 `pnpm --dir frontend build` |

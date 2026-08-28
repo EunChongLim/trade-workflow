@@ -18,6 +18,12 @@
 .EXAMPLE
     .\run.ps1
     실행(또는 재실행). Ctrl+C 로 두 서버 모두 종료.
+    Tailscale 이 연결돼 있으면 폰 접속 릴레이도 자동으로 함께 뜬다
+    (http://<Tailscale IP>:5173, docs/mobile-remote.md). 끄려면 -LocalOnly.
+
+.EXAMPLE
+    .\run.ps1 -LocalOnly
+    Tailscale 이 있어도 폰 접속 릴레이 없이 이 머신 전용으로만 띄운다.
 
 .EXAMPLE
     .\run.ps1 -Stop
@@ -57,6 +63,9 @@ param(
     [switch] $Prod,
     # 모바일 원격 접속 (docs/mobile-remote.md) — -Prod 함의 + Tailscale IP 바인드.
     [switch] $Tailscale,
+    # 기본(개발) 실행은 Tailscale이 연결돼 있으면 폰 접속 릴레이를 자동으로
+    # 함께 띄운다 — 이 스위치는 그 자동 활성만 끈다(이 머신 전용).
+    [switch] $LocalOnly,
     [ValidateSet('all', 'backend', 'frontend')]
     [string] $Only = 'all',
     [int] $BackendPort = 8000,
@@ -72,6 +81,26 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $Root
 
 # ---------------------------------------------------------------
+# Tailscale 감지 — 이 PC 의 Tailscale IPv4(100.x). 미설치/미연결이면 $null.
+# PS 5.1 은 네이티브 stderr 를 ErrorRecord 로 승격시키므로 cmd 로 감싼다
+# (Invoke-TaskKill 과 같은 이유). 미로그인/데몬 정지면 stdout 이 비어 있다.
+# ---------------------------------------------------------------
+function Get-TailscaleIp {
+    $tsExe = $null
+    $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+    if ($null -ne $tsCmd) { $tsExe = $tsCmd.Source }
+    elseif (Test-Path -LiteralPath "$env:ProgramFiles\Tailscale\tailscale.exe") {
+        $tsExe = "$env:ProgramFiles\Tailscale\tailscale.exe"
+    }
+    if ($null -eq $tsExe) { return $null }
+
+    $tsIp = (cmd /c "`"$tsExe`" ip -4 2>nul" | Select-Object -First 1)
+    if ($null -ne $tsIp) { $tsIp = $tsIp.Trim() }
+    if ([string]::IsNullOrEmpty($tsIp) -or $tsIp -notmatch '^100\.') { return $null }
+    return $tsIp
+}
+
+# ---------------------------------------------------------------
 # Tailscale 모드 — 폰(내 Tailscale 계정 기기)에서 접속하는 원격 모드.
 # 단일 오리진이어야 하므로 -Prod 를 함의하고, 바인드는 Tailscale IP **에만**
 # 건다 — 0.0.0.0 과 달리 집 공유기 LAN 에도 열리지 않는다.
@@ -79,31 +108,14 @@ Set-Location -LiteralPath $Root
 if ($Tailscale) {
     $Prod = $true
 
-    $tsExe = $null
-    $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
-    if ($null -ne $tsCmd) { $tsExe = $tsCmd.Source }
-    elseif (Test-Path -LiteralPath "$env:ProgramFiles\Tailscale\tailscale.exe") {
-        $tsExe = "$env:ProgramFiles\Tailscale\tailscale.exe"
-    }
-
-    if ($null -eq $tsExe) {
+    $tsIp = Get-TailscaleIp
+    if ($null -eq $tsIp) {
         Write-Host ''
-        Write-Host '[중단] Tailscale 이 설치되어 있지 않습니다.' -ForegroundColor Red
+        Write-Host '[중단] Tailscale 을 찾지 못했습니다 (미설치이거나 로그인/연결이 꺼져 있음).' -ForegroundColor Red
         Write-Host '       1) https://tailscale.com/download 에서 PC 용을 설치하고 로그인하세요.' -ForegroundColor Red
         Write-Host '       2) 폰에도 Tailscale 앱을 설치해 같은 계정으로 로그인하세요.' -ForegroundColor Red
+        Write-Host '       이미 설치했다면 트레이 아이콘에서 연결 상태를 확인하세요 (tailscale status).' -ForegroundColor Red
         Write-Host '       자세한 순서: docs/mobile-remote.md' -ForegroundColor Red
-        Write-Host ''
-        exit 1
-    }
-
-    # PS 5.1 은 네이티브 stderr 를 ErrorRecord 로 승격시키므로 cmd 로 감싼다
-    # (Invoke-TaskKill 과 같은 이유). 미로그인/데몬 정지면 stdout 이 비어 있다.
-    $tsIp = (cmd /c "`"$tsExe`" ip -4 2>nul" | Select-Object -First 1)
-    if ($null -ne $tsIp) { $tsIp = $tsIp.Trim() }
-    if ([string]::IsNullOrEmpty($tsIp) -or $tsIp -notmatch '^100\.') {
-        Write-Host ''
-        Write-Host '[중단] Tailscale IP 를 얻지 못했습니다. 로그인이 안 됐거나 연결이 꺼져 있습니다.' -ForegroundColor Red
-        Write-Host '       트레이 아이콘에서 Tailscale 상태를 확인하거나 `tailscale status` 를 실행해 보세요.' -ForegroundColor Red
         Write-Host ''
         exit 1
     }
@@ -279,7 +291,8 @@ function Stop-StrayDevProcess {
         '\concurrently\dist\bin\concurrently.js',
         '\vite\bin\vite.js',
         'dev:backend',
-        'dev:frontend'
+        'dev:frontend',
+        'tailscale-dev-relay.mjs'
     )
     # 그 자체로 이 저장소를 특정하는 표식.
     # uvicorn 은 backend/ 에서 실행돼 명령줄에 저장소 경로가 없을 수 있어,
@@ -463,6 +476,49 @@ if ($BindHost -notin @('127.0.0.1', 'localhost', '::1', '0.0.0.0')) {
 }
 $appUrl = "http://${connectHost}:$appPort"
 
+# ---------------------------------------------------------------
+# 기본(개발) 실행의 폰 접속 자동 활성 (docs/mobile-remote.md)
+# ---------------------------------------------------------------
+# Tailscale 이 연결돼 있으면 릴레이(scripts/tailscale-dev-relay.mjs)를 함께
+# 띄워 100.x:5173 → localhost:5173 으로 넘긴다. Vite 를 0.0.0.0 으로 여는
+# 대신 릴레이를 쓰는 이유: 그러면 집 공유기 LAN 에도 노출되는데, LAN 노출은
+# 이 저장소에서 명시적 opt-in(-BindHost)이다. 릴레이는 Tailscale 주소에만
+# 듣는다 — 접속 가능한 것은 내 Tailscale 계정 기기뿐.
+$devTailscaleIp = $null
+$relayProc = $null
+if (-not $Prod -and -not $LocalOnly -and $Only -eq 'all') {
+    $devTailscaleIp = Get-TailscaleIp
+}
+if ($null -ne $devTailscaleIp) {
+    # 백엔드 CSRF Origin 허용 — 폰에서 온 요청의 Origin(http://100.x:5173)은
+    # 루프백도, 자기 자신(vite 프록시가 Host 를 localhost:8000 으로 바꾼다)도
+    # 아니라서 명시로 허용해야 로그인·WS 가 403 나지 않는다. 셸 env 가 .env 를
+    # 이기므로(load_dotenv override=False) 덮기 전에 .env 값을 읽어 병합한다.
+    $originParts = @()
+    if (-not [string]::IsNullOrEmpty($env:SWING_TRADER_ALLOWED_ORIGINS)) {
+        $originParts += ($env:SWING_TRADER_ALLOWED_ORIGINS -split ',')
+    }
+    else {
+        $envFile = Join-Path $Root 'backend\.env'
+        if (Test-Path -LiteralPath $envFile) {
+            $line = Select-String -LiteralPath $envFile -Pattern '^\s*SWING_TRADER_ALLOWED_ORIGINS\s*=\s*(.+)$' |
+                Select-Object -First 1
+            if ($null -ne $line) { $originParts += ($line.Matches[0].Groups[1].Value -split ',') }
+        }
+    }
+    $originParts += "http://${devTailscaleIp}:$FrontendPort"
+    $originParts = @($originParts | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    $env:SWING_TRADER_ALLOWED_ORIGINS = ($originParts -join ',')
+
+    # 타깃은 127.0.0.1 이 아니라 localhost — Node 20 에서 Vite 는 localhost 를
+    # ::1(IPv6)로 해석해 **v6 에만** 듣는다(실측: netstat [::1]:5173 뿐).
+    # 릴레이의 net.connect 는 localhost 면 v6/v4 를 모두 시도한다.
+    $relayProc = Start-Process node -ArgumentList @(
+        (Join-Path $Root 'scripts\tailscale-dev-relay.mjs'),
+        $devTailscaleIp, "$FrontendPort", 'localhost', "$FrontendPort"
+    ) -WindowStyle Hidden -PassThru
+}
+
 Write-Step '서버 기동'
 if ($Prod) {
     Write-Ok "프로덕션(단일 오리진) — $appUrl"
@@ -492,6 +548,12 @@ else {
         default {
             Write-Ok "백엔드  http://localhost:$BackendPort/docs"
             Write-Ok "프론트  $appUrl"
+            if ($null -ne $devTailscaleIp) {
+                Write-Note "폰(Tailscale): http://${devTailscaleIp}:$FrontendPort — 폰의 Tailscale 이 켜져 있어야 합니다"
+            }
+            elseif (-not $LocalOnly) {
+                Write-Ok '폰 접속: Tailscale 미감지 — 이 머신 전용 (설정법: docs/mobile-remote.md)'
+            }
         }
     }
 }
@@ -542,6 +604,12 @@ finally {
     if ($null -ne $browserJob) {
         Stop-Job   -Job $browserJob -ErrorAction SilentlyContinue
         Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $relayProc) {
+        # 폰 접속 릴레이도 서버와 함께 끝낸다 — 남으면 다음 실행의 포트 정리
+        # (Stop-Port / Stop-StrayDevProcess)가 걷어내긴 하지만, 여기서 정상
+        # 종료하는 것이 원칙이다.
+        try { Stop-Process -Id $relayProc.Id -Force -ErrorAction Stop } catch { }
     }
     Write-Host ''
     Write-Host '서버가 종료되었습니다.' -ForegroundColor DarkGray
