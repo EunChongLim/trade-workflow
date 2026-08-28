@@ -83,6 +83,11 @@ export function LabView({
 }: Props) {
   const [pane, setPane] = useState<Pane>("metrics");
   const [detailState, setDetailState] = useState<DetailState>(DETAIL_UNKNOWN);
+  // 폰 폭에서 어느 열을 보여줄지 (모바일 원격 접속 스펙) — CSS가 루트의
+  // data-mobile-pane으로 반대쪽 열을 숨긴다. 데스크톱에선 탭바가 CSS로
+  // 숨고 두 열이 모두 렌더되므로 이 상태는 화면에 영향이 없다 — 컴포넌트가
+  // 뷰포트 폭을 알 필요가 없는 이유.
+  const [mobilePane, setMobilePane] = useState<"chat" | "mirror">("chat");
 
   // ── 지금 도는 백테스트 (Task C1/C2) ──────────────────────────────────────
   // 채팅 액션(backtest_started)은 시작만 알린다 — 진행·완료·과최적화 경고는
@@ -310,7 +315,12 @@ export function LabView({
   );
 
   return (
-    <div className={styles.lab} role="region" aria-label="연구실">
+    <div
+      className={styles.lab}
+      role="region"
+      aria-label="연구실"
+      data-mobile-pane={mobilePane}
+    >
       <section className={styles.chatColumn} aria-label="대화">
         {chatSlot}
       </section>
@@ -440,6 +450,31 @@ export function LabView({
           )}
         </div>
       </section>
+      {/* 폰 전용 하단 탭 — 데스크톱에선 CSS가 통째로 숨긴다(2열이 이미 다
+          보이므로). 채팅 입력창을 온전히 쓰는 메신저 UX가 목적이라 [대화]가
+          기본이다 (모바일 원격 접속 스펙). */}
+      <nav className={styles.mobileNav} aria-label="모바일 화면 전환">
+        <button
+          type="button"
+          className={`${styles.mobileNavTab}${
+            mobilePane === "chat" ? ` ${styles.mobileNavTabActive}` : ""
+          }`}
+          onClick={() => setMobilePane("chat")}
+          aria-current={mobilePane === "chat" ? "page" : undefined}
+        >
+          대화
+        </button>
+        <button
+          type="button"
+          className={`${styles.mobileNavTab}${
+            mobilePane === "mirror" ? ` ${styles.mobileNavTabActive}` : ""
+          }`}
+          onClick={() => setMobilePane("mirror")}
+          aria-current={mobilePane === "mirror" ? "page" : undefined}
+        >
+          결과
+        </button>
+      </nav>
     </div>
   );
 }

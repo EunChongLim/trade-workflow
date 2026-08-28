@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -81,6 +81,33 @@ describe("연구실", () => {
   it("이번 대화 실행 횟수를 보여준다", () => {
     render(<LabView runs={[]} runsStatus="ok" selectedRun={null} runCountThisSession={4} />);
     expect(screen.getByText(/이번 대화 실행 4회/)).toBeInTheDocument();
+  });
+});
+
+describe("연구실 — 모바일 [대화]↔[결과] 전환 (모바일 원격 접속 스펙)", () => {
+  // 폰 폭에서는 2열이 안 들어가 하단 탭으로 한 열씩 보여준다. 어느 열이
+  // 보이는지는 루트의 data-mobile-pane 속성이 결정하고(CSS가 이 속성으로
+  // 반대쪽 열을 숨긴다), 데스크톱에서는 탭바 자체가 CSS로 숨어 이 상태가
+  // 화면에 영향을 주지 않는다 — 그래서 컴포넌트는 뷰포트를 몰라도 된다.
+  it("기본은 [대화]이고, [결과]를 누르면 거울 열로 전환된다", async () => {
+    const user = userEvent.setup();
+    render(<LabView runs={[]} runsStatus="ok" selectedRun={null} />);
+
+    const region = screen.getByRole("region", { name: "연구실" });
+    expect(region).toHaveAttribute("data-mobile-pane", "chat");
+
+    const nav = screen.getByRole("navigation", { name: "모바일 화면 전환" });
+    const chatTab = within(nav).getByRole("button", { name: "대화" });
+    const mirrorTab = within(nav).getByRole("button", { name: "결과" });
+    expect(chatTab).toHaveAttribute("aria-current", "page");
+
+    await user.click(mirrorTab);
+    expect(region).toHaveAttribute("data-mobile-pane", "mirror");
+    expect(mirrorTab).toHaveAttribute("aria-current", "page");
+    expect(chatTab).not.toHaveAttribute("aria-current");
+
+    await user.click(chatTab);
+    expect(region).toHaveAttribute("data-mobile-pane", "chat");
   });
 });
 

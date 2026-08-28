@@ -308,6 +308,14 @@
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
+/* 모바일 (모바일 원격 접속 스펙) — iOS 사파리는 16px 미만 입력창에
+   포커스하면 화면을 자동 확대해 버린다. 폰에서만 16px로 올린다. */
+@media (max-width: 767px) {
+  .input {
+    font-size: 16px;
+  }
+}
+
 .input:disabled {
   background: var(--bg-app);
   color: var(--text-faint);

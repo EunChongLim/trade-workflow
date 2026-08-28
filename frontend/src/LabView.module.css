@@ -149,3 +149,63 @@
   background: var(--accent-tint);
   border-bottom: 1px solid var(--border-soft);
 }
+
+/* ── 모바일 (모바일 원격 접속 스펙) ─────────────────────────────────────
+   폰 폭에서는 2열이 안 들어간다 — 하단 탭 [대화]↔[결과]로 한 열씩.
+   어느 열이 보이는지는 루트의 data-mobile-pane 속성이 결정한다(컴포넌트가
+   뷰포트를 몰라도 되는 이유). 데스크톱에선 탭바만 숨기면 기존 2열 그대로다. */
+.mobileNav {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .lab {
+    display: flex;
+    flex-direction: column;
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .chatColumn,
+  .mirrorColumn {
+    flex: 1 1 auto;
+  }
+
+  .lab[data-mobile-pane="chat"] .mirrorColumn {
+    display: none;
+  }
+
+  .lab[data-mobile-pane="mirror"] .chatColumn {
+    display: none;
+  }
+
+  /* 폰에서 그래프 미니어처는 세로 공간만 먹는다 — 결과(지표·진단·실험 목록)
+     를 앞세운다. 그래프는 데스크톱 전용(캔버스와 같은 판단). */
+  .graph {
+    display: none;
+  }
+
+  .mobileNav {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .mobileNavTab {
+    flex: 1 1 0;
+    padding: 10px 0;
+    font-size: 14px;
+    font-weight: 600;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-raised);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .mobileNavTabActive {
+    background: var(--brand-navy);
+    border-color: var(--brand-navy);
+    color: var(--accent-fg);
+  }
+}
